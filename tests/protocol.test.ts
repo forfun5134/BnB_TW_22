@@ -203,7 +203,227 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
     // Known test vector check: CCRC8 over MTUDP probe "03 00 05" -> 0xA6, "03 00 02" -> 0xB3
     expect(ccrc8(0, new Uint8Array([0x03, 0x00, 0x05]))).toBe(0xa6);
     expect(ccrc8(0, new Uint8Array([0x03, 0x00, 0x02]))).toBe(0xb3);
-    expect(ccrc32(5, new Uint8Array([1, 2, 3, 4, 5]))).toBeGreaterThanOrEqual(0);
+    expect(ccrc32(5, new Uint8Array([1, 2, 3, 4, 5]))).toBe(0x32a2106a);
+  });
+
+  test("CA.exe TCP handshake, cipher, plaintext CRC and frame vectors match the decompilation", () => {
+    const payload = new Uint8Array([0x12, 0x34, 0x56, 0x78, 0x9a]);
+    const encryptedKey40 = new Uint8Array([0xa6, 0x29, 0x63, 0x2b, 0x88]);
+
+    // sub_699AB0 receives S2C with base 102; sub_699B20 sends C2S with base 192.
+    expect(computeWireByte0(5, 40, "server-to-client")).toBe(0x62);
+    expect(computeWireByte0(5, 40, "client-to-server")).toBe(0x04);
+    expect(computeWireByte0(5, 43, "server-to-client")).toBe(0x7d);
+    expect(computeWireByte0(5, 43, "client-to-server")).toBe(0x07);
+    expect(recoverSeedFromWireByte0(0x62, 40)).toBe(5);
+
+    // sub_695B00 / sub_695BA0 use the current directional rolling key, not seed_byte.
+    expect(Array.from(encryptStream(payload, 40))).toEqual(Array.from(encryptedKey40));
+    // sub_695E20 checks the plaintext source; sub_6963B0 checks its decrypted destination.
+    expect(ccrc8(40, payload)).toBe(0xe6);
+    expect(ccrc32(40, payload)).toBe(0x4432fef4);
+
+    // Formula-derived fixed wire vectors (not CA.exe captures): Base deg2/deg1 C2S, Connect deg0 hello, Base deg3 S2C.
+    const c2sDeg2 = Buffer.from("0400a56ca629632b88e6", "hex");
+    expect(
+      Array.from(
+        encodeTcpFrame(payload, {
+          degree: 2,
+          seedByte: 5,
+          rollingKey: 40,
+          direction: "client-to-server",
+        }),
+      ),
+    ).toEqual(Array.from(c2sDeg2));
+    const c2sDeg2Decoder = new TcpFrameDecoder({ isServerSide: true, seedByte: 5, initialKey: 40, degree: 2 });
+    const decodedC2sDeg2 = c2sDeg2Decoder.push(c2sDeg2);
+    expect(Array.from(decodedC2sDeg2[0]!.payload)).toEqual(Array.from(payload));
+    expect(c2sDeg2Decoder.currentKey).toBe(43);
+    const badC2sDeg2 = Buffer.from(c2sDeg2);
+    badC2sDeg2[badC2sDeg2.length - 1] = badC2sDeg2[badC2sDeg2.length - 1]! ^ 1;
+    const badC2sDeg2Decoder = new TcpFrameDecoder({ isServerSide: true, seedByte: 5, initialKey: 40, degree: 2 });
+    expect(() => badC2sDeg2Decoder.push(badC2sDeg2)).toThrow("CRC8 mismatch");
+    expect(badC2sDeg2Decoder.currentKey).toBe(40);
+    const wrongKeyDecoder = new TcpFrameDecoder({ isServerSide: true, seedByte: 5, initialKey: 43, degree: 2 });
+    expect(() => wrongKeyDecoder.push(c2sDeg2)).toThrow("Rolling key mismatch");
+
+    const c2sDeg1 = Buffer.from("0400a56ca629632b884432fef4", "hex");
+    expect(
+      Array.from(
+        encodeTcpFrame(payload, {
+          degree: 1,
+          seedByte: 5,
+          rollingKey: 40,
+          direction: "client-to-server",
+        }),
+      ),
+    ).toEqual(Array.from(c2sDeg1));
+    const c2sDeg1Decoder = new TcpFrameDecoder({ isServerSide: true, seedByte: 5, initialKey: 40, degree: 1 });
+    expect(Array.from(c2sDeg1Decoder.push(c2sDeg1)[0]!.payload)).toEqual(Array.from(payload));
+    const badC2sDeg1 = Buffer.from(c2sDeg1);
+    badC2sDeg1[badC2sDeg1.length - 1] = badC2sDeg1[badC2sDeg1.length - 1]! ^ 1;
+    const badC2sDeg1Decoder = new TcpFrameDecoder({ isServerSide: true, seedByte: 5, initialKey: 40, degree: 1 });
+    expect(() => badC2sDeg1Decoder.push(badC2sDeg1)).toThrow("CRC32 mismatch");
+
+    const greeting = encodeTcpFrame(new Uint8Array([CONNECT_OP.SERVER_HELLO]), {
+      degree: 0,
+      seedByte: 5,
+      rollingKey: 40,
+      direction: "server-to-client",
+      isConnect: true,
+    });
+    expect(Array.from(greeting)).toEqual([0x62, 0x00, 0x01, 0x00]);
+    expect(() =>
+      encodeTcpFrame(payload, {
+        degree: 2,
+        seedByte: 5,
+        rollingKey: 40,
+        direction: "server-to-client",
+        isConnect: true,
+      }),
+    ).toThrow("Connect framing is only supported for the degree-0 initial greeting");
+
+    const s2cDeg3 = Buffer.from("7d0096ca5390a529632b8840", "hex");
+    expect(
+      Array.from(
+        encodeTcpFrame(payload, {
+          degree: 3,
+          seedByte: 5,
+          rollingKey: 43,
+          direction: "server-to-client",
+        }),
+      ),
+    ).toEqual(Array.from(s2cDeg3));
+
+    const s2cDecoder = new TcpFrameDecoder({ isServerSide: false, initialKey: 40, isConnect: true });
+    const s2cFrames = s2cDecoder.push(Buffer.concat([greeting, s2cDeg3]));
+    expect(s2cFrames).toHaveLength(2);
+    expect(s2cFrames[0]!.seedByte).toBe(5);
+    expect(s2cFrames[1]!.rollingKey).toBe(43);
+    expect(Array.from(s2cFrames[1]!.payload)).toEqual(Array.from(payload));
+    expect(s2cDecoder.currentKey).toBe(46);
+
+    const baseGreeting = encodeTcpFrame(new Uint8Array([0x00, 0x00]), {
+      degree: 0,
+      seedByte: 5,
+      rollingKey: 40,
+      direction: "server-to-client",
+    });
+    expect(Array.from(baseGreeting)).toEqual([0x62, 0x00, 0x00, 0x02, 0x00, 0x00]);
+    const baseGreetingDecoder = new TcpFrameDecoder({ isServerSide: false, initialKey: 40, isConnect: false });
+    const baseGreetingFrames = baseGreetingDecoder.push(Buffer.concat([baseGreeting, s2cDeg3]));
+    expect(baseGreetingFrames.map((frame) => frame.degree)).toEqual([0, 3]);
+    expect(baseGreetingFrames[0]!.opcode).toBe(0);
+    expect(baseGreetingFrames[1]!.rollingKey).toBe(43);
+    expect(Array.from(baseGreetingFrames[1]!.payload)).toEqual(Array.from(payload));
+    expect(baseGreetingDecoder.currentKey).toBe(46);
+
+    // Full Shop Base-deg0 greeting (two versions, socket key, IP, then extension tag 11).
+    const shopGreetingPayload = Buffer.from("000000160016424e000100093132372e302e302e310b", "hex");
+    const shopGreeting = encodeTcpFrame(shopGreetingPayload, {
+      degree: 0,
+      seedByte: 5,
+      rollingKey: 40,
+      direction: "server-to-client",
+    });
+    expect(Buffer.from(shopGreeting).toString("hex")).toBe(
+      "62000016000000160016424e000100093132372e302e302e310b",
+    );
+    const shopGreetingDecoder = new TcpFrameDecoder({
+      isServerSide: false,
+      initialKey: 40,
+      degree: 3,
+      isConnect: false,
+    });
+    const shopGreetingFrames = shopGreetingDecoder.push(Buffer.concat([shopGreeting, s2cDeg3]));
+    expect(shopGreetingFrames.map((frame) => frame.degree)).toEqual([0, 3]);
+    const shopGreetingReader = new PacketReader(shopGreetingFrames[0]!.payload, 0);
+    expect([
+      shopGreetingReader.u16(),
+      shopGreetingReader.u16(),
+      shopGreetingReader.u16(),
+      shopGreetingReader.u32(),
+      shopGreetingReader.str(),
+      shopGreetingReader.u8(),
+      shopGreetingReader.remaining,
+    ]).toEqual([0, 22, 22, 0x424e0001, "127.0.0.1", 11, 0]);
+    expect(Array.from(shopGreetingFrames[1]!.payload)).toEqual(Array.from(payload));
+
+    expect(() =>
+      encodeTcpFrame(new Uint8Array(0), {
+        degree: 0,
+        seedByte: 5,
+        rollingKey: 40,
+        direction: "server-to-client",
+      }),
+    ).toThrow("payload must not be empty");
+    const emptyBaseDecoder = new TcpFrameDecoder({ isServerSide: false, initialKey: 40, isConnect: false });
+    expect(() => emptyBaseDecoder.push(Buffer.from("62000000", "hex"))).toThrow("payload must not be empty");
+
+    const maxU16Payload = new Uint8Array(0xffff);
+    for (const degree of [0, 1, 2] as const) {
+      const maxU16Frame = encodeTcpFrame(maxU16Payload, {
+        degree,
+        seedByte: 5,
+        rollingKey: 40,
+        direction: "client-to-server",
+      });
+      const overhead = degree === 0 ? 4 : degree === 1 ? 8 : 5;
+      expect(maxU16Frame.length).toBe(maxU16Payload.length + overhead);
+      const maxU16Decoder = new TcpFrameDecoder({
+        isServerSide: true,
+        seedByte: 5,
+        initialKey: 40,
+        degree,
+      });
+      const decodedMaxU16 = maxU16Decoder.push(maxU16Frame);
+      expect(decodedMaxU16).toHaveLength(1);
+      expect(decodedMaxU16[0]!.payload.length).toBe(0xffff);
+    }
+    const oversizedU16Payload = new Uint8Array(0x10000);
+    expect(() =>
+      encodeTcpFrame(oversizedU16Payload, {
+        degree: 2,
+        seedByte: 5,
+        rollingKey: 40,
+        direction: "client-to-server",
+      }),
+    ).toThrow("16-bit length field");
+
+    const maxBaseDeg3Payload = new Uint8Array(SOCKET_CONSTANTS.MAX_FRAME_SIZE - 7);
+    const maxBaseDeg3Frame = encodeTcpFrame(maxBaseDeg3Payload, {
+      degree: 3,
+      seedByte: 5,
+      rollingKey: 43,
+      direction: "server-to-client",
+    });
+    expect(maxBaseDeg3Frame.length).toBe(SOCKET_CONSTANTS.MAX_FRAME_SIZE);
+    const maxBaseDeg3Decoder = new TcpFrameDecoder({
+      isServerSide: false,
+      initialKey: 40,
+      degree: 3,
+      isConnect: false,
+    });
+    expect(maxBaseDeg3Decoder.push(baseGreeting)[0]!.degree).toBe(0);
+    const decodedMaxBaseDeg3 = maxBaseDeg3Decoder.push(maxBaseDeg3Frame);
+    expect(decodedMaxBaseDeg3).toHaveLength(1);
+    expect(decodedMaxBaseDeg3[0]!.payload.length).toBe(maxBaseDeg3Payload.length);
+    expect(() =>
+      encodeTcpFrame(new Uint8Array(maxBaseDeg3Payload.length + 1), {
+        degree: 3,
+        seedByte: 5,
+        rollingKey: 43,
+        direction: "server-to-client",
+      }),
+    ).toThrow("TCP frame too large");
+
+    const oversizedBaseDeg3Header = Buffer.alloc(6);
+    oversizedBaseDeg3Header[0] = 0x04; // C2S byte0 for seed 5 / rolling key 40
+    oversizedBaseDeg3Header[1] = 0x00;
+    const oversizedP = SOCKET_CONSTANTS.MAX_FRAME_SIZE - 7 + 1;
+    oversizedBaseDeg3Header.writeUInt32BE((oversizedP ^ SOCKET_CONSTANTS.MASK_U32) >>> 0, 2);
+    const oversizedDecoder = new TcpFrameDecoder({ isServerSide: true, seedByte: 5, initialKey: 40, degree: 3 });
+    expect(() => oversizedDecoder.push(oversizedBaseDeg3Header)).toThrow("Frame too large");
   });
 
   test("CP950 / Big5 encoding roundtrips ASCII and Traditional Chinese strings", () => {
@@ -216,7 +436,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
 
   test("Connect deg0 + Base deg1/deg2/deg3 framing handles rolling keys, chunking & coalescing", () => {
     const seed = 11;
-    const w0 = computeWireByte0(seed, 40);
+    const w0 = computeWireByte0(seed, 40, "server-to-client");
     expect(recoverSeedFromWireByte0(w0, 40)).toBe(seed);
 
     const dec = new TcpFrameDecoder({ isServerSide: false, initialKey: 40, isConnect: true });
@@ -227,7 +447,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
       .str("127.0.0.1")
       .u8(0)
       .toUint8Array();
-    const greetFrame = encodeTcpFrame(greetPayload, { degree: 0, seedByte: seed, rollingKey: 40, isConnect: true });
+    const greetFrame = encodeTcpFrame(greetPayload, { degree: 0, seedByte: seed, rollingKey: 40, direction: "server-to-client", isConnect: true });
 
     // Feed greeting 1 byte at a time
     for (let i = 0; i < greetFrame.length - 1; i++) {
@@ -243,8 +463,8 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
     dec.setDegree(3);
     const p1 = PacketWriter.base(S2C_OP.LOGIN_RESULT, 3).u8(LOGIN_RESULT.OK).str("哈囉").toUint8Array();
     const p2 = PacketWriter.base(S2C_OP.CHAT_MESSAGE, 3).str("測試聊天").u8(0).toUint8Array();
-    const f1 = encodeTcpFrame(p1, { degree: 3, seedByte: seed, rollingKey: 43, isConnect: false });
-    const f2 = encodeTcpFrame(p2, { degree: 3, seedByte: seed, rollingKey: 46, isConnect: false });
+    const f1 = encodeTcpFrame(p1, { degree: 3, seedByte: seed, rollingKey: 43, direction: "server-to-client", isConnect: false });
+    const f2 = encodeTcpFrame(p2, { degree: 3, seedByte: seed, rollingKey: 46, direction: "server-to-client", isConnect: false });
     const coalesced = Buffer.concat([f1, f2]);
     const out = dec.push(coalesced);
     expect(out.length).toBe(2);
@@ -262,7 +482,12 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
       .encStr("idTW", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
       .encStr("pwTW", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
       .toUint8Array();
-    const c2sWire = encodeTcpFrame(c2s, { degree: 2, seedByte: seed, rollingKey: 40 });
+    const c2sWire = encodeTcpFrame(c2s, {
+      degree: 2,
+      seedByte: seed,
+      rollingKey: 40,
+      direction: "client-to-server",
+    });
     const c2sParsed = srvDec.push(c2sWire);
     expect(c2sParsed.length).toBe(1);
     const c2sReader = new PacketReader(c2sParsed[0]!.payload, 2);
@@ -277,6 +502,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
       degree: 1,
       seedByte: 4,
       rollingKey: 40,
+      direction: "client-to-server",
     });
     const outDeg1 = dec1.push(fDeg1);
     expect(outDeg1[0]!.opcode).toBe(C2S_OP.CLIENT_CHECKSUM_REPORT);
@@ -3876,15 +4102,17 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
 
     // 1. Shop socket greeting uses Base S2C 0 (isConnect=false, u16 opcode 0) with trailing u8 11
     const shopFrames: Array<{ opcode: number; reader: PacketReader }> = [];
+    let shopWire = Buffer.alloc(0);
     const shopDec = new TcpFrameDecoder({
       isServerSide: false,
       initialKey: SOCKET_CONSTANTS.INIT_KEY,
-      degree: 0,
+      degree: 3,
       isConnect: false,
     });
     const shopSock = {
       remoteAddress: "127.0.0.1",
       write: (chunk: Uint8Array) => {
+        shopWire = Buffer.from(chunk);
         for (const f of shopDec.push(new Uint8Array(chunk))) {
           shopFrames.push({ opcode: f.opcode, reader: new PacketReader(f.payload, f.degree) });
         }
@@ -3894,6 +4122,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
     } as unknown as NonNullable<ClientSession["socket"]>;
     const shopSess = new ClientSession(10, "shop", shopSock, { onFrame: () => {}, onClose: () => {} });
     shopSess.sendGreeting();
+    expect(shopWire.toString("hex")).toBe("7e000016000000160016424e000a00093132372e302e302e310b");
     expect(shopFrames.length).toBe(1);
     expect(shopFrames[0]!.opcode).toBe(0);
     const rg = shopFrames[0]!.reader;

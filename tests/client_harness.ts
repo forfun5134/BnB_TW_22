@@ -11,7 +11,8 @@ interface Waiter {
 }
 
 /**
- * Real-wire CA.exe client simulator speaking exact Connect/Base deg0 -> Base deg2 C2S / deg3 S2C over TCP.
+ * Protocol-level TCP test client that implements the decompilation-derived Connect/Base and rolling-key framing.
+ * These project tests exercise generated frames; they are not captures from, or interoperability tests with, CA.exe.
  */
 export class SimClient {
   private socket!: Socket<SimClient>;
@@ -133,6 +134,7 @@ export class SimClient {
       degree: 2,
       seedByte: this.seedByte,
       rollingKey: this.sendKey,
+      direction: "client-to-server",
       isConnect: false,
     });
     this.sendKey = (this.sendKey + SOCKET_CONSTANTS.KEY_STEP) >>> 0;

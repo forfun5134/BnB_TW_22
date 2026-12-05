@@ -198,6 +198,7 @@ export class ClientSession {
       degree,
       seedByte: this.seedByte,
       rollingKey: this.sendKey,
+      direction: "server-to-client",
       isConnect,
       useSboxOnDeg0: false,
     });

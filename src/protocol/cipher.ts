@@ -1,15 +1,20 @@
 /**
  * CA.exe Wire Cipher, Rolling Handshake Schedule, and Masked Field Buffer Codec
  * Verified against 0x695B00 / 0x695BA0, 0x699A30..0x699B46, and 0x6692F0 / 0x669490.
+ * TCP frame cipher/CRC use the per-direction rolling key; seedByte is for byte0/S-Box selection.
  */
 
 export const SOCKET_CONSTANTS = {
-  SEND_BASE: 102,
-  RECV_BASE: 102,
-  XOR_BIAS: 192,
-  MAGIC_231: 231,
+  /** CA.exe receive-side base used when validating server-to-client frames (`sub_699AB0`). */
+  CLIENT_RECV_BASE: 102,
+  /** CA.exe send-side base used when writing client-to-server frames (`sub_699B20`). */
+  CLIENT_SEND_BASE: 192,
+  /** Added to the session seed before XOR with the direction base and rolling key. */
+  SEED_BIAS: 231,
   INIT_KEY: 40,
   KEY_STEP: 3,
+  /** Maximum total frame size enforced by CClientSocket's CPacketSocket (`dwSize=0x1FFFE`). */
+  MAX_FRAME_SIZE: 0x1fffe,
   CLIENT_VERSION: 22,
   STREAM_SEED_MASK: 0x53351d9c,
   STREAM_DELTA: 0x63caace3,
@@ -22,12 +27,23 @@ export const SOCKET_CONSTANTS = {
   ENC_STR_KEY_GI: 0xaabbccdd >>> 0,
 } as const;
 
-export function computeWireByte0(seedByte: number, rollingKey: number): number {
-  return (((seedByte + SOCKET_CONSTANTS.XOR_BIAS) & 0xff) ^ ((SOCKET_CONSTANTS.SEND_BASE + rollingKey) & 0xff)) & 0xff;
+export type TcpFrameDirection = "client-to-server" | "server-to-client";
+
+/**
+ * CA.exe `sub_699B20` (C2S) and `sub_699AB0` (S2C receive) use different bases.
+ * The first byte is ((seed + 231) ^ (directionBase + rollingKey)) & 0xff.
+ */
+export function computeWireByte0(seedByte: number, rollingKey: number, direction: TcpFrameDirection): number {
+  const base =
+    direction === "client-to-server" ? SOCKET_CONSTANTS.CLIENT_SEND_BASE : SOCKET_CONSTANTS.CLIENT_RECV_BASE;
+  return (((seedByte + SOCKET_CONSTANTS.SEED_BIAS) & 0xff) ^ ((base + rollingKey) & 0xff)) & 0xff;
 }
 
+/** Recover the session seed from a server-to-client greeting byte (`sub_699AB0`). */
 export function recoverSeedFromWireByte0(wireByte0: number, rollingKey: number): number {
-  return (((wireByte0 ^ ((SOCKET_CONSTANTS.RECV_BASE + rollingKey) & 0xff)) - SOCKET_CONSTANTS.XOR_BIAS) & 0xff);
+  return (
+    ((wireByte0 ^ ((SOCKET_CONSTANTS.CLIENT_RECV_BASE + rollingKey) & 0xff)) - SOCKET_CONSTANTS.SEED_BIAS) & 0xff
+  );
 }
 
 /** 0x695B00 — Chained 32-bit LE stream encryption */

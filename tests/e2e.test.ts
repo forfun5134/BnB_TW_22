@@ -76,6 +76,7 @@ import { GameServer } from "../src/server/app.ts";
 import type { ClientSession } from "../src/server/session.ts";
 import { SimClient } from "./client_harness.ts";
 
+// SimClient-driven cases model the decompilation-derived wire format; no case is a live interoperability test with CA.exe.
 interface LoginCharSummary {
   charSn: number;
   charId: string;
@@ -171,7 +172,7 @@ async function performFullLogin(
     const s4 = await login.waitForOpcode(S2C_OP.LOGIN_RESULT);
     const chars = parseS2C4Success(s4);
 
-    // Real CA.exe flow: immediately sends C2S 9 -> receives S2C 10 + S2C 12 + S2C 11
+    // Decompilation-derived CA.exe flow: immediately sends C2S 9 -> receives S2C 10 + S2C 12 + S2C 11
     login.send(PacketWriter.base(C2S_OP.CLIENT_CHECKSUM_REPORT, 2).u32(0));
     const s10 = await login.waitForOpcode(S2C_OP.CHANNEL_LIST_SYNC);
     const r10 = new PacketReader(s10.payload, 3);
@@ -595,7 +596,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     await game1.waitForOpcode(S2C_OP.GAME_BOMB_EXPLODE_OR_LOAD_DONE);
     await game2.waitForOpcode(S2C_OP.GAME_BOMB_EXPLODE_OR_LOAD_DONE);
 
-    // Test C2S 149 -> S2C 125 relay assignment + both [0x01, senderSlot, ...] AND real CA.exe CUDPPeer 8B [senderCharSn, destCharSn] MTUDP relay!
+    // Test C2S 149 -> S2C 125 relay assignment + both [0x01, senderSlot, ...] AND decompilation-derived CA.exe CUDPPeer 8B [senderCharSn, destCharSn] MTUDP relay!
     game1.send(PacketWriter.base(C2S_OP.REQUEST_UDP_SERVER_RELAY, 2).u8(1));
     const s125 = await game1.waitForOpcode(S2C_OP.GAME_ENABLE_UDP_RELAY_PEER);
     const r125 = new PacketReader(s125.payload, 3);
@@ -641,7 +642,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       relayPayload[1] = 0;
       relayPayload.set(gameUdp, 2);
       udp1.send(encodeMtudpFrames([relayPayload]), ports.udpRelayPort, "127.0.0.1");
-      // 2) Send real CA.exe `CUDPPeer::sub_5EC374` 8-byte [senderCharSn=p1Sn, destCharSn=p2Sn, 0x01, 0, ...udp]
+      // 2) Send decompilation-derived CA.exe `CUDPPeer::sub_5EC374` 8-byte [senderCharSn=p1Sn, destCharSn=p2Sn, 0x01, 0, ...udp]
       udp1.send(encodeMtudpFrames([wrapMtudpRelay(p1Sn, p2Sn, relayPayload)]), ports.udpRelayPort, "127.0.0.1");
 
       await relayDone;
@@ -909,7 +910,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     expect(r16Shop.u32()).toBe(100300); // lucci
     await shop1.waitForOpcode(S2C_OP.CASH_BALANCE_UPDATE);
 
-    // Buy item 2001 using real CA.exe C2S 270 u32, u32 format (cost 2000 Lucci -> 100300 - 2000 = 98300; S2C 199 + S2C 198 Cash + S2C 194)
+    // Buy item 2001 using decompilation-derived CA.exe C2S 270 u32, u32 format (cost 2000 Lucci -> 100300 - 2000 = 98300; S2C 199 + S2C 198 Cash + S2C 194)
     shop1.drainQueue();
     shop1.send(PacketWriter.base(C2S_OP.SHOP_BUY_ITEM, 2).u32(2001).u32(1));
     const s199Buy = await shop1.waitForOpcode(S2C_OP.SHOP_BUY_RESULT);
@@ -937,7 +938,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     }
     expect(boughtSn).toBeGreaterThan(0);
 
-    // Equip bought item 2001 via real CA.exe C2S 274 (itemId OR sn -> S2C 194 only, no S2C 199!)
+    // Equip bought item 2001 via decompilation-derived CA.exe C2S 274 (itemId OR sn -> S2C 194 only, no S2C 199!)
     shop1.send(PacketWriter.base(C2S_OP.EQUIP_OR_UNEQUIP_ITEM, 2).u8(0).u8(1).u32(2001).str("經典水球造型"));
     const equip194 = await shop1.waitForOpcode(S2C_OP.INVENTORY_SYNC);
     expect(equip194.opcode).toBe(S2C_OP.INVENTORY_SYNC);
@@ -1133,7 +1134,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     expect(ackFrames[0]).toEqual(new Uint8Array([0x04]));
   });
 
-  test("Full CA.exe Compatibility: Populated fxstock.ini, Duplicate Login Kick, 2P Mode, Invite, Friends, Cart/Gift/EquipSync & In-Game Relays", async () => {
+  test("CA.exe Decompilation-Derived Protocol Regression: Populated fxstock.ini, Duplicate Login Kick, 2P Mode, Invite, Friends, Cart/Gift/EquipSync & In-Game Relays", async () => {
     const ports = server.ports;
 
     // 1. Verify S2C 53 serves filterstr.ssd, while Shop C2S 276 -> S2C 193 serves populated fxstock.ini and C2S 278 -> S2C 200 serves stringtable.ini
@@ -1722,7 +1723,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     const iconVer = r65.u16();
     expect(iconVer).toBe(1);
 
-    // Real CA.exe CMyPageDialog C2S 65 (`sub_5495CD`) -> replies S2C 224 (`sub_546C6B`)
+    // Decompilation-derived CA.exe CMyPageDialog C2S 65 (`sub_5495CD`) -> replies S2C 224 (`sub_546C6B`)
     game.send(
       PacketWriter.base(C2S_OP.SAVE_MY_PAGE_PROFILE, 2)
         .u8(0)
@@ -1903,7 +1904,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     const s50 = await g1.waitForOpcode(S2C_OP.PERMISSION_TABLE);
     expect(s50.opcode).toBe(S2C_OP.PERMISSION_TABLE);
 
-    // 2. Real CA.exe CNormalLobbyStrategy C2S 75 (`sub_4CD379`: str title, str pw, u8 subFlag, u8 cnt, cnt*u8, u8 mode=14, u32 ruleFlags)
+    // 2. Decompilation-derived CA.exe CNormalLobbyStrategy C2S 75 (`sub_4CD379`: str title, str pw, u8 subFlag, u8 cnt, cnt*u8, u8 mode=14, u32 ruleFlags)
     g1.drainQueue();
     g1.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("怪物大作戰").str("secret").u8(0).u8(1).u8(1).u8(14).u32(0x11223344));
     const s82Mon = await g1.waitForOpcode(S2C_OP.LOBBY_ROOM_ADDED);
@@ -1917,7 +1918,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     expect(monInfo.ruleFlags).toBe(0x11223344);
     await g1.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT);
 
-    // 3. Real CA.exe CPrepareStage C2S 21 (`InviteUser` with targetId != self) -> peer receives S2C 25 (`sub_4C7D37` normal channel)
+    // 3. Decompilation-derived CA.exe CPrepareStage C2S 21 (`InviteUser` with targetId != self) -> peer receives S2C 25 (`sub_4C7D37` normal channel)
     g1.send(PacketWriter.base(C2S_OP.INVITE_USER_TO_ROOM_OR_EXCHANGE, 2).u16(monIdx).u32(sn1).str("twGuest2"));
     const s25 = await g2.waitForOpcode(S2C_OP.ROOM_INVITE_RECEIVED);
     const r25 = new PacketReader(s25.payload, 3);
@@ -2804,7 +2805,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     expect(parseS2C19Chars(s19).length).toBe(2);
     await chan2P.waitForOpcode(S2C_OP.ENTER_LOBBY_STAGE);
 
-    // 2. Enter Practice room -> start WITHOUT sending C2S 127; trigger S2C 135/136/137 via real CA.exe UDP `sub_4ED400`
+    // 2. Enter Practice room -> start WITHOUT sending C2S 127; trigger S2C 135/136/137 via decompilation-derived CA.exe UDP `sub_4ED400`
     chan2P.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(0).u32(0));
     const s88 = await chan2P.waitForOpcode(S2C_OP.PRACTICE_ROOM_RESULT);
     const r88 = new PacketReader(s88.payload, 3);
@@ -8057,7 +8058,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       await cPeer.waitForOpcode(S2C_OP.GAME_PLAYER_EVENT);
 
       cPeer.drainQueue();
-      // Real CA.exe 13B DIE (subType=2 + 12B tail) and 5B ESCAPE_BUBBLE (subType=6 + 4B tail)
+      // Decompilation-derived CA.exe 13B DIE (subType=2 + 12B tail) and 5B ESCAPE_BUBBLE (subType=6 + 4B tail)
       cDual.send(
         PacketWriter.base(C2S_OP.GAME_PLAYER_EVENT_ACTION, 2)
           .u8((GAME_EVENT_SUB_OP.RESCUE_TEAMMATE << 4) | 1)
@@ -8492,7 +8493,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     }
   });
 
-  test("Pass-34 Real CA.exe Wire Parity: C2S 113(4) w/ drops, Kart C2S 128/127 -> S2C 164/148, C2S 141 LucciPocketGold -> S2C 180, C2S 143 ItemGoldFlag, & Practice Random(12)/Mine99 S2C 113", async () => {
+  test("Pass-34 Decompilation-derived CA.exe Wire Parity: C2S 113(4) w/ drops, Kart C2S 128/127 -> S2C 164/148, C2S 141 LucciPocketGold -> S2C 180, C2S 143 ItemGoldFlag, & Practice Random(12)/Mine99 S2C 113", async () => {
     const ports = server.ports;
     const lH = await performFullLogin(ports.loginPort, "p34Host", "pw34");
     const lG = await performFullLogin(ports.loginPort, "p34Guest", "pw34");

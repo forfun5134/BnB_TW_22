@@ -114,12 +114,12 @@ CA.exe (CMainSystem)
 
 ## 3. 封包訊框格式、密碼學、CRC 校驗與基礎型別
 
-`CA.exe` 封包內所有整數預設為 **Big-Endian（大端序）**，明確標註 `LE` 者例外。以下演算法皆直接反組譯 `CA.exe` 機器碼並通過自動化雙向測試驗證。
+`CA.exe` 封包內所有整數預設為 **Big-Endian（大端序）**，明確標註 `LE` 者例外。以下協定描述以 `CA.exe.c` 反組譯逐項交叉核對，並以依反組譯公式推導的固定封包向量及專案測試覆蓋；這些測試不等於以真實 `CA.exe` 擷取封包完成互通驗證。
 
 ### 3.1 Socket 參數與滾動金鑰握手（`CClientSocket`, `0x7BF61C`）
 `CClientSocket::possible_ctor_or_dtor`（`0x5789C0`）初始化 `CPacketSocket`：
 - 傳送緩衝區：`0x1FFFE`（131,070 B）；接收緩衝區：`0xC000`（49,152 B）
-- `sub_699A30(send_base=102, xor_bias=192, magic_231=231)`：設定 `recv_base = 102`、`send_base = 102`、`xor_bias = 192`、`magic = 231`。
+- `sub_699A30(this, 102, 192, 231)` 的三個值並非同一公式可互換的「send base / xor bias / magic」：依 `sub_699AB0` 與 `sub_699B20`，CA.exe **接收 S2C** 使用 base `102`，**傳送 C2S** 使用 base `192`，而 seed 加數是 `231`。
 - `sub_699A50(recv_key=40, send_key=40, recv_step=3, send_step=3)`：
   - `recv_key = 40`, `send_key = 40`, `recv_key_step = 3`, `send_key_step = 3`
   - 初始保護等級：**`recv_degree = 0`**、**`send_degree = 0`**
@@ -129,49 +129,47 @@ CA.exe (CMainSystem)
 
 > **重要限制（`0..15`）**：由於 `byte_923D10` 與 `byte_924D10` 各只有 **16 列 × 256 位元組**，伺服器選取的 `seed_byte` **必須落在 `[0, 15]`** 內，否則 S-Box 索引 `seed_byte * 256 + x` 會越界！
 
-1. **Server -> Client 初始問候（`Connect` op `0`, `deg = 0`, `recv_degree == 0`）**：
-   - 伺服器挑選 `seed_byte`（例如 `5`）並計算首個位元組 `byte0`：
+1. **Server -> Client 初始問候（`Connect` 或 `Base` op `0`, `deg = 0`）**：
+   - 伺服器挑選 `seed_byte`（例如 `5`）並按客戶端的接收公式（`sub_699AB0`）計算首位元組：
      ```ts
-     byte0 = ((seed_byte + 192) ^ (102 + 40)) & 0xFF; // 例如 seed=5 -> 0x4B
+     byte0 = ((seed_byte + 231) ^ (102 + 40)) & 0xFF; // seed=5 -> 0x62
      ```
-   - 客戶端收到問候封包（`use_sbox = (recv_degree != 0) = false`, `[+0x78] == 0`）：
-     - 反推出 `seed_byte = ((byte0 ^ (102 + 40)) - 192) & 0xFF`。
-     - 存入 `this->seed_byte` 並將 `[+0x78]` 設為 `1`。
-     - **關鍵細節**：即使問候封包本身是 `deg 0`，客戶端仍會**將 `recv_key += 3`（`40 -> 43`）**！（`0x699d49`）
-2. **後續所有 S2C 封包**：
-   - 伺服器輸出 `byte0 = ((seed_byte + 192) ^ (102 + srv_send_key)) & 0xFF`，接著 `srv_send_key += 3`。
-   - 客戶端驗證 `wire[0] == ((seed_byte + 192) ^ (102 + recv_key)) & 0xFF`（不符回傳錯誤碼 `6`），接著 `recv_key += 3`。
-3. **所有 C2S 封包**（客戶端 `send_key` 從 `40` 起跳，每發一個封包遞增 `3`）：
-   - 客戶端計算 `wire[0] = ((seed_byte + 192) ^ (102 + cli_send_key)) & 0xFF`（`0x699B20`），接著 `cli_send_key += 3`。
-   - 伺服器同步驗證並遞增 `srv_recv_key += 3`。
+   - 客戶端用同一方向的公式反推：`seed_byte = ((byte0 ^ (102 + 40)) - 231) & 0xFF`，並設定「已取得 seed」狀態。
+   - **關鍵細節**：即使問候封包本身是 `deg 0`，客戶端仍將 `recv_key += 3`（`40 -> 43`）；C2S 的 `send_key` 是另一個獨立計數器，仍從 `40` 開始。
+2. **所有 S2C 封包**（伺服器送出、CA.exe 接收）：
+   - `byte0 = ((seed_byte + 231) ^ (102 + s2c_key)) & 0xFF`；雙方各自每個有效封包後將該方向 key 加 `3`。
+3. **所有 C2S 封包**（CA.exe 送出、伺服器接收）：
+   - `byte0 = ((seed_byte + 231) ^ (192 + c2s_key)) & 0xFF`（CA.exe 寫首位元組的 `sub_699B20`）；雙方各自每個有效封包後將該方向 key 加 `3`。
 
 ### 3.2 收發加密等級不對稱與升級規則
 - **客戶端傳送（`C2S`）**：
   - `CSendPacket` 建構子（`0x57B628`, `0x57B65B`, `0x57B68E`, `0x57B69C`）固定使用 TCP **`deg = 2`**！
   - `CSendPacketUDP`（`0x57B6FA`, `0x57B72D`）固定使用 UDP **`deg = 0`**！
 - **伺服器傳送（`S2C`）**：
-  - **初始問候**（`Connect` op `0`, `sub_5D8B10`）：此時客戶端 `recv_degree == 0`，伺服器**必須**回傳 **`Connect` `deg = 0`**（總長 `P + 3`，`use_sbox = 0`）。GuildIcon 連線則預期 **`Base` `deg = 0`**（總長 `P + 4`，`use_sbox = 0`）。
-  - **問候結束後**（`sub_5D8B10` `L426174` / `sub_5A1E40` `L375913`）：客戶端會立即呼叫 `vtable[+28](3)` 將 **`recv_degree` 升為 `3`**。
+  - **初始問候**：Primary（`sub_5D8B10`）使用 **`Connect` op `0`, `deg = 0`**（總長 `P + 3`）；GuildIcon（`sub_5AC731`）與 Shop（`sub_52A23C`）使用 **`Base` op `0`, `deg = 0`**（總長 `P + 4`，Shop 另附 `u8 11`）。三種 greeting 均不使用 S-Box。
+  - **問候結束後**：Primary 在 `sub_5D86DD`（`L426171` / `L426191`）、GuildIcon 在 `sub_5AD559`（`L386324`）、Shop 在 `sub_52A23C`（`L269887`），以及 channel 在 `sub_5A1E40`（`L375913`）呼叫 `vtable[+28](3)`，將 **`recv_degree` 升為 `3`**。
   - 因此問候之後**所有 S2C TCP 封包都必須使用 `deg = 3`**（`Base` 訊框，總長 `P + 7`，附帶 CRC-8 結尾），否則客戶端無法解包。
 
 ### 3.3 訊框格式（`Base` vs `Connect`）
-設 `P` 為序列化後的 payload 長度（包含 opcode：`Base` 前 2 位元組為 `u16 BE`，`Connect` 前 1 位元組為 `u8`），`cipher_key = seed_byte`（`0..15`）。
+設 `P` 為序列化後的 payload 長度（包含 opcode：`Base` 前 2 位元組為 `u16 BE`，`Connect` 前 1 位元組為 `u8`）。封包串流 cipher 與 CRC 的 `key` 是**目前方向的 rolling key**（初始 `40`，每個有效封包後加 `3`）；`seed_byte`（`0..15`）用於首位元組排程與 S-Box 列索引，不是封包 cipher/CRC 的 key。`deg 1..3` 的 CRC 輸入是**明文 payload**：這裡的「明文」指 StreamCipher 前的序列化 payload bytes（`deg 1..3` primitive XOR 欄位遮罩已包含，不是遮罩前的語意值）。傳送端從原始 payload buffer 計算，接收端先將 wire ciphertext 解密到 packet buffer，再從該明文 buffer 驗證（`sub_695E20` / `sub_6963B0`）；header、ciphertext 和 CRC 欄位本身不納入 CRC。
+
+CA.exe `CPacketSocket` 以完整 frame 長度限制為 `0x1FFFE`（131,070 B；`sub_699C50` 比較解析後總長與 constructor `dwSize`）。`deg 0/1/2` 的 payload 長度欄位為 16-bit，因此 `P ≤ 0xFFFF`；Base `deg 3` 受總長限制，`P ≤ 0x1FFF7`，Connect `deg 3` 則 `P ≤ 0x1FFF8`。反組譯的 Connect parser/serializer 有 deg 0..3 分支，上述 Connect 上限是其格式算術界線；本專案的 stream API 將 `isConnect=true` 限定為初始 deg 0 greeting（encoder 會拒絕 nonzero Connect），收到後切回 Base。這與目前已確認的 CA.exe greeting 路徑一致；尚未在 CA.exe 呼叫路徑確認 nonzero Connect 實際網路使用，若未來需支援，須一併擴充 decoder 狀態，不可只生成 encoder-only frame。
 
 #### `Base` 訊框（`CReceivedPacketBase` / `CSendPacketBase` — 所有一般 TCP 通訊）
 | 等級 | 總封包長度 | 表頭（Header） | 內容區（Payload） | 檢查碼尾綴（Trailer） |
 | :--- | :--- | :--- | :--- | :--- |
 | **`deg = 0`** | `P + 4` | `[0]=byte0`, `[1]=0x00`, `[2..3]=BE u16(P)` | `[4 .. 4+P-1]` 明文（受 `use_sbox` 影響） | 無 |
-| **`deg = 1`** | `P + 8` | `[0]=byte0`, `[1]=0x00`, `[2..3]=BE u16(P ^ 0xA569)` | `[4 .. 4+P-1]` **StreamCipher(plain, key)** | `[4+P .. 7+P] = BE u32(CCRC32(key, encrypted))` |
-| **`deg = 2`** *(C2S)* | `P + 5` | `[0]=byte0`, `[1]=0x00`, `[2..3]=BE u16(P ^ 0xA569)` | `[4 .. 4+P-1]` **StreamCipher(plain, key)** | `[4+P] = CCRC8(key & 0xFF, encrypted)` |
-| **`deg = 3`** *(S2C)* | `P + 7` | `[0]=byte0`, `[1]=0x00`, `[2..5]=BE u32(P ^ 0x96CA5395)` | `[6 .. 6+P-1]` **StreamCipher(plain, key)** | `[6+P] = CCRC8(key & 0xFF, encrypted)` |
+| **`deg = 1`** | `P + 8` | `[0]=byte0`, `[1]=0x00`, `[2..3]=BE u16(P ^ 0xA569)` | `[4 .. 4+P-1]` **StreamCipher(plain, rolling_key)** | `[4+P .. 7+P] = BE u32(CCRC32(rolling_key, plain))` |
+| **`deg = 2`** *(C2S)* | `P + 5` | `[0]=byte0`, `[1]=0x00`, `[2..3]=BE u16(P ^ 0xA569)` | `[4 .. 4+P-1]` **StreamCipher(plain, rolling_key)** | `[4+P] = CCRC8(rolling_key & 0xFF, plain)` |
+| **`deg = 3`** *(S2C)* | `P + 7` | `[0]=byte0`, `[1]=0x00`, `[2..5]=BE u32(P ^ 0x96CA5395)` | `[6 .. 6+P-1]` **StreamCipher(plain, rolling_key)** | `[6+P] = CCRC8(rolling_key & 0xFF, plain)` |
 
-#### `Connect` 訊框（`CReceivedPacketConnect` / `CSendPacketConnect` — TCP 問候專用）
-結構與 `Base` 相同，但**省略 `[1] = 0x00`**，所有位移減 1（總長為 `P+3, P+7, P+4, P+6`）：
+#### `Connect` 訊框（`CReceivedPacketConnect` / `CSendPacketConnect` — 初始握手型別）
+結構與 `Base` 相同，但**省略 `[1] = 0x00`**，所有位移減 1（deg 0..3 總長依序為 `P+3, P+7, P+4, P+6`）。反組譯類別有各 degree 的讀寫分支；本專案 stream API 目前只支援初始 `Connect deg 0` greeting，後續封包採 `Base`：
 - **`Connect deg = 0`**（Server -> Client 問候）：`[0]=byte0`, `[1..2]=BE u16(P)`, `[3 .. 3+P-1]=plain_payload`（首個位元組為 `u8 op = 0x00`），總長 `P + 3`。
 - **`deg = 0` 與 `use_sbox` 細節**（`0x695e66` / `0x696410`）：當 `deg == 0` 且 `socket_degree != 0` 時，`Base` 會對 `[4..5]` 的 opcode 做 `SBox923[seed][op]` 查表替換；而當 `socket_degree == 0`（如問候階段）時則直接為明文。
 
 ### 3.4 串流加密演算法（`0x695B00` 加密 / `0x695BA0` 解密）
-以 **32-bit unsigned Little-Endian** dword 為單位就地運算（`key = seed_byte`）：
+以 **32-bit unsigned Little-Endian** dword 為單位就地運算；此處 `key` 是該 TCP 方向目前的 rolling key（初值 `40`，封包間步進 `3`），不是 `seed_byte`。每個封包的 cipher 內部會以該 key 重置 state。
 ```ts
 // 加密 (0x695B00)
 let k = (key ^ 0x53351D9C) >>> 0;
@@ -199,11 +197,13 @@ if (off < len) {
 ```
 解密（`0x695BA0`）為其精確逆運算（`off=0` 取 `p = c ^ k`；`off>=4` 執行 `k = (k - 0x63CAACE3) >>> 0; p = c ^ k ^ prevPlain`；尾端不足 4 位元組改用 `prevPlain` 或 `k`）。
 
+固定回歸向量（`tests/protocol.test.ts`，按反組譯公式獨立推導，並非真實客戶端擷取）：payload `12 34 56 78 9A`、key `40` 的密文是 `A6 29 63 2B 88`；對**明文 payload**計算得 `CCRC8(40)=E6`、`CCRC32(40)=4432FEF4`。C2S `deg 2`（seed `5`）完整 frame 為 `04 00 A5 6C A6 29 63 2B 88 E6`，C2S `deg 1` 為 `04 00 A5 6C A6 29 63 2B 88 44 32 FE F4`；S2C `deg 3`（seed `5`、key `43`）為 `7D 00 96 CA 53 90 A5 29 63 2B 88 40`。S2C 問候向量同樣是公式推導、不是擷取：Primary `Connect deg 0` 最小 payload `00` 為 `62 00 01 00`；GuildIcon 最小 `Base deg 0` payload `00 00` 為 `62 00 00 02 00 00`。完整 Shop `Base deg 0` greeting（seed `5`、key `40`、version/minVersion `22`、sockKey `0x424E0001`、IP `127.0.0.1`、尾端 tag `11`，`P=22`）為 `62 00 00 16 00 00 00 16 00 16 42 4E 00 01 00 09 31 32 37 2E 30 2E 30 2E 31 0B`。
+
 ### 3.5 CRC 校驗（`CCRC32` `0x668DE0` 與 `CCRC8` `0x668EF0`）
-> **常見陷阱提醒**：`CA.exe` 的 `CCRC32` 採用 **MSB-first（非反轉）**、**無結尾反相（no final ~crc）**、且 **`init = key`（`seed_byte`）**，與標準 `zlib.crc32` 完全不同！
+> **常見陷阱提醒**：`CA.exe` 的 `CCRC32` 採用 **MSB-first（非反轉）**、**無結尾反相（no final ~crc）**、且 **`init = rolling_key`**（整數 key，不是 `seed_byte`）；TCP 的 `CCRC8` 則以 `rolling_key & 0xFF` 初始化。與標準 `zlib.crc32` 完全不同！
 
 ```ts
-// CCRC32 (0x668DE0 / 0x668E80) — 多項式 0x04C11DB7 MSB-first，初始值 = key，無結尾 ~crc
+// CCRC32 (0x668DE0 / 0x668E80) — 多項式 0x04C11DB7 MSB-first，初始值 = rolling_key，無結尾 ~crc
 const crc32Table = new Uint32Array(256);
 for (let c = 0; c < 256; c++) {
   let a = (c << 24) >>> 0;
@@ -216,7 +216,7 @@ export function ccrc32(init: number, data: Uint8Array): number {
   return crc >>> 0;
 }
 
-// CCRC8 (0x668EF0 / 0x668F90) — 多項式 0x07 (0x107) MSB-first，初始值 = key & 0xFF（MTUDP 為 0）
+// CCRC8 (0x668EF0 / 0x668F90) — 多項式 0x07 (0x107) MSB-first，TCP 初始值 = rolling_key & 0xFF（MTUDP 為 0）
 const crc8Table = new Uint8Array(256);
 for (let c = 0; c < 256; c++) {
   let a = c;
@@ -230,7 +230,10 @@ export function ccrc8(init: number, data: Uint8Array): number {
 }
 ```
 
-### 3.6 基礎資料型別編解碼（`deg 0` vs `deg 1..3`）
+### 3.6 協定相容性與安全性界線
+以上 cipher、S-Box 與 CRC 是為重現舊版 `CA.exe` 線上格式，不代表現代安全加密：TCP frame key 是可預測的每方向計數器（`40 + 3n`），S-Box 固定，CRC8/CRC32 不是密碼學 MAC，也沒有 TLS 式金鑰協商或封包認證。因此本協定相容層可協助偵測部分傳輸錯誤，**不可作為對抗竄改、重放或竊聽的安全邊界**；不可信網路應在外層使用 TLS/VPN 等安全傳輸。
+
+### 3.7 基礎資料型別編解碼（`deg 0` vs `deg 1..3`）
 在解密後的 payload 中，若封包等級屬於 `deg in {1, 2, 3}`，每個基礎欄位的讀寫還會再套用一層**靜態 XOR 遮罩**（`deg == 0` 如 UDP 0..4 或問候封包則無遮罩）：
 
 | 型別 | `deg == 0` 格式 | `deg in {1, 2, 3}` 格式 | 備註 |
@@ -263,7 +266,7 @@ export function ccrc8(init: number, data: Uint8Array): number {
   - `+4..+7`：`u32 LE adler32(file[8:], 0)`
   - `+8..`：`0x18` Smart Stream（總長 `13 + rem`）。
 
-### 3.7 `MTUDP` 與 `CUDPPeerMan` UDP 訊框格式（`0x693100`, `0x5EBF73`, `0x5EC943`）
+### 3.8 `MTUDP` 與 `CUDPPeerMan` UDP 訊框格式（`0x693100`, `0x5EBF73`, `0x5EC943`）
 無論是登入/階級探測（`MTUDPClient`，`tcp_port + 1`）或對戰 P2P / 中繼（`MTUDPPeer`，`game_port + 1`），每個 UDP 封包皆由 1 個或多個連續的 **`MTUDP` 子訊框**組成：
 
 ```text
@@ -886,10 +889,10 @@ export function ccrc8(init: number, data: Uint8Array): number {
 ## 8. 伺服器架構與 `CA.exe` 一致性實作備忘
 
 ### 8.1 核心開發與實作 8 大常見陷阱
-1. **CRC32 演算法錯誤**：不可使用 `zlib.crc32` 或 `Bun.hash.crc32`。必須實作 MSB-first `0x04C11DB7`、`init = seed_byte`、無結尾 `~crc`（`ccrc32`）。
-2. **問候後金鑰步進與 GuildIcon 訊框差異**：即使問候封包為 `deg 0`，`CA.exe` 在收完問候後仍會將 `recv_key` 加 `3`（`40 -> 43`）。Primary/Shop 需使用 **`Connect 0`（`P + 3`）**，而 `GuildIcon`（`sub_5AC731`）需使用 **`Base 0`（`P + 4`）** 且 `useSbox = 0`。
+1. **CRC32 演算法／key／輸入錯誤**：不可使用 `zlib.crc32` 或 `Bun.hash.crc32`。必須實作 MSB-first `0x04C11DB7`、`init = rolling_key`（整數，不是 `seed_byte`）、無結尾 `~crc`，並對解密後／原始的明文 payload 計算（`ccrc32`）。
+2. **方向性首位元組、問候步進與 Base/Connect 差異**：S2C 使用 `((seed+231) ^ (102+key)) & 0xFF`，C2S 使用 `((seed+231) ^ (192+key)) & 0xFF`；兩方向 rolling key 各自從 `40` 起並每個有效封包加 `3`。即使問候封包為 `deg 0`，收完後 `recv_key` 仍由 `40` 加到 `43`。Primary 使用 **`Connect 0`（`P + 3`）**；GuildIcon 使用 **`Base 0`（`P + 4`）**，Shop 也使用 **`Base 0`** 並附 `u8 11`；問候皆不使用 S-Box。
 3. **`seed_byte` 範圍限制**：伺服器**必須**將 `seed_byte` 限制於 `0..15`（兩張 S-Box 僅有 16 列）。
-4. **問候後 `deg` 不對稱**：問候後 `CA.exe` 強制設 `recv_degree = 3`（`Base`、`P + 7`、`CRC8(seed_byte)`），而傳送 C2S 時固定為 `deg = 2`（`P + 5`）。
+4. **問候後 `deg` 不對稱**：問候後 `CA.exe` 強制設 `recv_degree = 3`（`Base`、`P + 7`、對明文 payload 計算 `CRC8(rolling_key & 0xFF)`），而傳送 C2S 時固定為 `deg = 2`（`P + 5`，同樣以明文 payload 計算 CRC8）。
 5. **練習室 `S2C 104` 的 `isAi` 欄位**：`CPrepareStagePractice::sub_4D0980` 會將 `S2C 104` 尾端位元組解讀為 `isAi`（非 0 會多讀 `u16 aiLevel`），而一般待機室則當成 `slotState`。因此練習室中的人類格位尾端必須傳 `0`！
 6. **OLE Automation 日期（`f64 LE`）**：`S2C 194, 204, 238` 的期限時間戳採用 8 位元組 Little-Endian IEEE 754 `VariantTime`：`oleDate = unixMs / 86400000 + 25569`。
 7. **2P 共用開局與 UDP `gamePort + 1`**：`CA.exe` 的 `CGameStage::sub_4F61B4` 與 `sub_55F830` 將對戰 / 進場 UDP 封包送往 `gamePort + 1`；本專案預設 Game TCP `27020`，因此預設 UDP relay 為 `27021`（不是協定固定 port）。2P 同機副角共用房主操作，不需也無法單獨按準備。

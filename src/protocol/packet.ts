@@ -6,6 +6,7 @@ import {
   encodeBufferMasked,
   encryptStream,
   recoverSeedFromWireByte0,
+  type TcpFrameDirection,
 } from "./cipher.ts";
 import { decodeCP950, encodeCP950 } from "./cp950.ts";
 import { ccrc8, ccrc32 } from "./crc.ts";
@@ -328,6 +329,8 @@ export interface FrameEncodeOptions {
   degree: PacketDegree;
   seedByte: number;
   rollingKey: number;
+  direction: TcpFrameDirection;
+  /** Initial degree-0 Connect greeting layout (no Base pad byte); unsupported for degrees 1..3. */
   isConnect?: boolean;
   useSboxOnDeg0?: boolean;
 }
@@ -336,9 +339,16 @@ export interface FrameEncodeOptions {
  * Serializes a decrypted payload (which begins with opcode bytes) into a complete wire TCP frame.
  */
 export function encodeTcpFrame(payload: Uint8Array, opts: FrameEncodeOptions): Uint8Array {
-  const { degree, seedByte, rollingKey, isConnect = false, useSboxOnDeg0 = false } = opts;
+  const { degree, seedByte, rollingKey, direction, isConnect = false, useSboxOnDeg0 = false } = opts;
   const pLen = payload.length;
-  const byte0 = computeWireByte0(seedByte, rollingKey);
+  if (pLen === 0) throw new Error("TCP frame payload must not be empty");
+  if (isConnect && degree !== 0) {
+    throw new Error("Connect framing is only supported for the degree-0 initial greeting");
+  }
+  if (degree !== 3 && pLen > 0xffff) {
+    throw new Error(`TCP frame payload exceeds 16-bit length field: ${pLen} bytes`);
+  }
+  const byte0 = computeWireByte0(seedByte, rollingKey, direction);
   const padZeroByte = isConnect ? 0 : 1;
 
   let lenFieldSize = 2;
@@ -349,6 +359,9 @@ export function encodeTcpFrame(payload: Uint8Array, opts: FrameEncodeOptions): U
   else if (degree === 2 || degree === 3) trailerSize = 1;
 
   const totalLen = 1 + padZeroByte + lenFieldSize + pLen + trailerSize;
+  if (totalLen > SOCKET_CONSTANTS.MAX_FRAME_SIZE) {
+    throw new Error(`TCP frame too large: ${totalLen} bytes (max ${SOCKET_CONSTANTS.MAX_FRAME_SIZE})`);
+  }
   const out = Buffer.allocUnsafe(totalLen);
   let pos = 0;
   out[pos++] = byte0;
@@ -370,33 +383,34 @@ export function encodeTcpFrame(payload: Uint8Array, opts: FrameEncodeOptions): U
     return Uint8Array.from(out);
   }
 
+  // CA.exe computes TCP CRC over plaintext: the send source and receive decrypt destination.
   if (degree === 1) {
     out.writeUInt16BE((pLen ^ SOCKET_CONSTANTS.MASK_U16) & 0xffff, pos);
     pos += 2;
-    const enc = encryptStream(payload, seedByte);
+    const enc = encryptStream(payload, rollingKey);
     out.set(enc, pos);
     pos += pLen;
-    out.writeUInt32BE(ccrc32(seedByte, enc), pos);
+    out.writeUInt32BE(ccrc32(rollingKey, payload), pos);
     return Uint8Array.from(out);
   }
 
   if (degree === 2) {
     out.writeUInt16BE((pLen ^ SOCKET_CONSTANTS.MASK_U16) & 0xffff, pos);
     pos += 2;
-    const enc = encryptStream(payload, seedByte);
+    const enc = encryptStream(payload, rollingKey);
     out.set(enc, pos);
     pos += pLen;
-    out[pos] = ccrc8(seedByte & 0xff, enc);
+    out[pos] = ccrc8(rollingKey & 0xff, payload);
     return Uint8Array.from(out);
   }
 
   // degree === 3
   out.writeUInt32BE((pLen ^ SOCKET_CONSTANTS.MASK_U32) >>> 0, pos);
   pos += 4;
-  const enc = encryptStream(payload, seedByte);
+  const enc = encryptStream(payload, rollingKey);
   out.set(enc, pos);
   pos += pLen;
-  out[pos] = ccrc8(seedByte & 0xff, enc);
+  out[pos] = ccrc8(rollingKey & 0xff, payload);
   return Uint8Array.from(out);
 }
 
@@ -412,8 +426,10 @@ export interface FrameDecoderOptions {
   isServerSide: boolean;
   seedByte?: number;
   initialKey?: number;
-  degree?: PacketDegree;
+  /** Expected layout of the first server greeting: Connect for primary, Base for GuildIcon/Shop. Later frames are Base. */
   isConnect?: boolean;
+  /** Starting degree for server-side decoding; client-side decoding consumes a degree-0 greeting then switches to 3. */
+  degree?: PacketDegree;
 }
 
 /**
@@ -468,7 +484,8 @@ export class TcpFrameDecoder {
 
       const wireByte0 = this.buf[0]!;
       if (!isFirstClientGreeting) {
-        const expectedByte0 = computeWireByte0(this.seedByte, this.rollingKey);
+        const direction: TcpFrameDirection = this.isServerSide ? "client-to-server" : "server-to-client";
+        const expectedByte0 = computeWireByte0(this.seedByte, this.rollingKey, direction);
         if (wireByte0 !== expectedByte0) {
           throw new Error(
             `Rolling key mismatch: expected 0x${expectedByte0.toString(16)} got 0x${wireByte0.toString(16)} (seed=${this.seedByte}, key=${this.rollingKey})`,
@@ -495,12 +512,14 @@ export class TcpFrameDecoder {
         pLen = (this.buf.readUInt32BE(lenOff) ^ SOCKET_CONSTANTS.MASK_U32) >>> 0;
       }
 
-      if (pLen > 0x100000) {
-        throw new Error(`Frame payload too large: ${pLen} bytes`);
+      if (pLen === 0) {
+        throw new Error("Frame payload must not be empty");
       }
-
       const trailerSize = deg === 0 ? 0 : deg === 1 ? 4 : 1;
       const totalSize = headerSize + pLen + trailerSize;
+      if (totalSize > SOCKET_CONSTANTS.MAX_FRAME_SIZE) {
+        throw new Error(`Frame too large: ${totalSize} bytes (max ${SOCKET_CONSTANTS.MAX_FRAME_SIZE})`);
+      }
       if (this.buf.length < totalSize) break;
 
       const rawPayload = Uint8Array.from(this.buf.subarray(headerSize, headerSize + pLen));
@@ -508,30 +527,32 @@ export class TcpFrameDecoder {
 
       if (deg === 0) {
         plain = rawPayload;
-        if (!expectConnect && this.degree !== 0 && plain.length >= 2) {
+        if (!isFirstClientGreeting && this.degree !== 0 && plain.length >= 2) {
           plain[0] = sboxDecodeByte(this.seedByte, plain[0]!);
           plain[1] = sboxDecodeByte(this.seedByte, plain[1]!);
         }
       } else if (deg === 1) {
         const wireCrc = this.buf.readUInt32BE(headerSize + pLen);
-        const calcCrc = ccrc32(this.seedByte, rawPayload);
+        plain = decryptStream(rawPayload, this.rollingKey);
+        const calcCrc = ccrc32(this.rollingKey, plain);
         if (wireCrc !== calcCrc) {
           throw new Error(`CRC32 mismatch: wire=0x${wireCrc.toString(16)} calc=0x${calcCrc.toString(16)}`);
         }
-        plain = decryptStream(rawPayload, this.seedByte);
       } else {
         const wireCrc = this.buf[headerSize + pLen]!;
-        const calcCrc = ccrc8(this.seedByte & 0xff, rawPayload);
+        plain = decryptStream(rawPayload, this.rollingKey);
+        const calcCrc = ccrc8(this.rollingKey & 0xff, plain);
         if (wireCrc !== calcCrc) {
           throw new Error(`CRC8 mismatch (deg ${deg}): wire=0x${wireCrc.toString(16)} calc=0x${calcCrc.toString(16)}`);
         }
-        plain = decryptStream(rawPayload, this.seedByte);
       }
 
       const usedKey = this.rollingKey;
       this.rollingKey = (this.rollingKey + SOCKET_CONSTANTS.KEY_STEP) >>> 0;
       if (isFirstClientGreeting) {
         this.initializedGreeting = true;
+        // CA.exe upgrades its receive degree immediately after the deg-0 hello.
+        this.degree = 3;
       }
 
       this.buf = Uint8Array.prototype.slice.call(this.buf, totalSize) as Buffer;
