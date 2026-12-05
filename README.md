@@ -82,36 +82,45 @@ tests/
 
 ## 快速啟動與測試
 
+本專案以 Bun 作為唯一的 JavaScript 執行環境、套件管理器與測試執行器；不需要另外安裝 Node.js 或其他工具。請先安裝 Bun **1.4.5 或更新版本**（[Bun 官方安裝指南](https://bun.sh/docs/installation)）。
+
+在專案根目錄執行以下指令；Windows PowerShell、macOS 與 Linux 都使用相同命令：
+
 ```bash
-# 安裝開發依賴（Bun 與 TypeScript）
-npm install
+# 安裝鎖定版本的依賴
+bun install --frozen-lockfile
 
-# 執行型別檢查
-npm run typecheck
+# 建立本機 .env（若已有 .env，會保留而不覆寫）
+bun run setup
 
-# 執行全部單元測試與端對端測試
-npm test
-
-# 本機執行時綁定 loopback（預設 0.0.0.0 且未設管理 Token 時會拒絕啟動）
-BNB_BIND_HOST=127.0.0.1 npm start
-# Windows PowerShell 可改用：$env:BNB_BIND_HOST = "127.0.0.1"; npm start
-
-# 若要在啟動時一併輸出 multisvr.ssd：
-BNB_BIND_HOST=127.0.0.1 npm start -- --emit-multisvr
-
-# 或單獨產生指向 BNB_PUBLIC_IP:BNB_LOGIN_PORT 的 multisvr.ssd（預設 127.0.0.1:3838）
-npm run gen:multisvr
+# 啟動伺服器
+bun run start
 ```
 
+`.env.example` 是安全的本機開發範本：只綁定 `127.0.0.1`，並在伺服器啟動時自動產生 `multisvr.ssd`。若要讓工作區內的 `CA.exe` 連線，請在伺服器啟動後直接執行 `CA.exe`（無參數時讀取 `multisvr.ssd`；傳入 `/wl` 時亦同）。瀏覽器可前往 `http://127.0.0.1:8080` 開啟管理台。
+
+常用開發指令：
+
+```bash
+bun run check          # 型別檢查 + 全部單元測試與端對端測試
+bun run typecheck      # 只做型別檢查
+bun test               # 只跑測試
+bun run dev            # 開發模式，變更時自動重啟
+bun run gen:multisvr   # 依目前環境設定重新產生 multisvr.ssd
+```
+
+> `bun run setup` 不會覆寫現有 `.env`；需要重設時請手動編輯或刪除 `.env` 後再執行。預設設定適用於本機測試，不適合直接公開到網際網路。正式部署請設定實際的 `BNB_PUBLIC_IP`、監聽位址及強 Bearer Token，詳見下方環境變數與管理台安全說明。
+
 啟動後：
-1. 若要啟動工作區內的 `CA.exe` 連線到本伺服器，請先執行 `npm run gen:multisvr`（或以上述 loopback 設定執行 `npm start -- --emit-multisvr`）產生 `multisvr.ssd` 指向 `127.0.0.1:3838`，再直接啟動 `CA.exe`（無參數時即讀取 `multisvr.ssd`；傳入 `/wl` 時亦同）。
-2. 開啟瀏覽器前往 `http://127.0.0.1:8080` 即可存取即時管理台。
-3. **內建測試帳號**：`player1 / pass1`、`player2 / pass2`
-4. **內建兌換序號**：`BNBTW2026`、`VIPCAP`
+1. `bun run start` 會顯示所有 TCP／UDP 埠與管理台位址；本機預設登入端點為 `127.0.0.1:3838`。
+2. **內建測試帳號**：`player1 / pass1`、`player2 / pass2`
+3. **內建兌換序號**：`BNBTW2026`、`VIPCAP`
 
 ---
 
 ## 連接埠與環境變數
+
+Bun 會自動載入專案根目錄的 `.env`。初次設定可執行 `bun run setup`，它會從 `.env.example` 建立 `.env`，但絕不覆寫既有設定；`.env` 已加入 Git 忽略清單，不會被提交。依賴版本由 `bun.lock` 固定，請使用 `bun install --frozen-lockfile` 安裝。
 
 | 環境變數 | 預設值 | 說明 |
 | :--- | :--- | :--- |
