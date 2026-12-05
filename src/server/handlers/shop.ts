@@ -1,0 +1,1464 @@
+import type { CharacterRow } from "../../db/store.ts";
+import {
+  AUTH_FLAG_MASK,
+  C2S_OP,
+  COUPON_RESULT,
+  EQUIP_SYNC_OP,
+  EXCHANGE_LUCCI_STATUS,
+  ITEM_PART_SLOT,
+  QMARK_RESULT_STATUS,
+  RESELL_STATUS,
+  ROOM_MODE,
+  S2C_OP,
+  SHOP_BUY_RESULT,
+  STAGE_ID,
+} from "../../protocol/opcodes.ts";
+import { type PacketReader, PacketWriter } from "../../protocol/packet.ts";
+import { smartStreamVersion } from "../../protocol/smartstream.ts";
+import {
+  buildS2C16ShopEnter,
+  buildS2C17ForceDisconnect,
+  buildS2C19EnterSuccess,
+  buildS2C26Announcement,
+  buildS2C49System,
+  buildS2C50PermissionTable,
+  buildS2C58GachaBroadcast,
+  buildS2C103ShopSync,
+  buildS2C185UserRestrict,
+  buildS2C191BannedByHack,
+  buildS2C193ShopCatalog,
+  buildS2C198CashUpdate,
+  buildS2C199EquipResult,
+  buildS2C200StringTable,
+  buildS2C203InventoryDelta,
+  buildS2C204BuyResult,
+  buildS2C207ChannelMode,
+  buildS2C210PackageMap,
+  buildS2C211LucciUpdate,
+  buildS2C212ResellResult,
+  buildS2C214QMarkResult,
+  buildS2C235PremiumSlotSync,
+  buildS2C238PresentResult,
+  buildS2C241LadderRankNotice,
+  buildS2C246NewMailFlag,
+  buildS2C255GachaponResult,
+  buildS2C257BasketResult,
+  buildS2C259BasketInfo,
+  buildS2C261LobbySync,
+  buildS2C264SlotPercent,
+  buildS2C269UserMarketStatus,
+  buildS2C276ExchangeLucciResult,
+  buildS2C289LadderRestrictStatus,
+} from "../packets.ts";
+import type { ClientSession } from "../session.ts";
+import { type RouterRuntime, toStageId } from "./context.ts";
+
+const RESERVED_PRIVILEGE_META_RE = /(?:superchief|超級房長|banreflex|防踢)/i;
+
+function isReservedPrivilegeMetaText(text: string): boolean {
+  return RESERVED_PRIVILEGE_META_RE.test(text);
+}
+
+function resolveItemOwner(
+  rt: RouterRuntime,
+  chars: CharacterRow[],
+  idOrSn: number,
+  preferChar?: CharacterRow,
+): CharacterRow | undefined {
+  const exact = chars.find((c) => rt.ctx.store.getInventoryItem(c.sn, idOrSn) !== null);
+  if (exact) return exact;
+  if (preferChar && rt.ctx.store.resolveInventoryItem(preferChar.sn, idOrSn) !== null) {
+    return preferChar;
+  }
+  return chars.find((c) => rt.ctx.store.resolveInventoryItem(c.sn, idOrSn) !== null);
+}
+
+function resolveShopInventoryTarget(
+  rt: RouterRuntime,
+  session: ClientSession,
+  first: number,
+  second?: number,
+): { targetChar: CharacterRow; idOrSn: number } {
+  const active = session.activeChar!;
+  const chars = session.activeChars;
+
+  if (second === undefined) {
+    return { targetChar: resolveItemOwner(rt, chars, first, active) ?? active, idOrSn: first };
+  }
+
+  // Exact DB `sn` checks first (`{ itemSn, localSlot }` or legacy `{ itemId, itemSn }`)
+  if (second < session.localChars.length) {
+    const slotChar = session.localChars[second]!;
+    if (rt.ctx.store.getInventoryItem(slotChar.sn, first) !== null) {
+      return { targetChar: slotChar, idOrSn: first };
+    }
+  }
+  const secondSnOwner = chars.find((c) => rt.ctx.store.getInventoryItem(c.sn, second) !== null);
+  if (secondSnOwner) {
+    return { targetChar: secondSnOwner, idOrSn: second };
+  }
+  if (rt.ctx.store.getInventoryItem(active.sn, first) !== null) {
+    return { targetChar: active, idOrSn: first };
+  }
+
+  // Real `CA.exe` (`sub_58013E` / `sub_58BFE0`) sends `{ u32 itemIdOrStockSn, [str secPass], u32 bagIndex }`.
+  // Check `activeChar`'s unequipped bag slot & `item_id` before falling back to `localChars[second]`!
+  const unequipped = rt.ctx.store.getInventory(active.sn).filter((it) => it.equipped === 0);
+  const bagMatch = unequipped[second];
+  if (bagMatch && bagMatch.item_id === first) {
+    return { targetChar: active, idOrSn: bagMatch.sn };
+  }
+  if (rt.ctx.store.resolveInventoryItem(active.sn, first) !== null) {
+    return { targetChar: active, idOrSn: first };
+  }
+  if (second < session.localChars.length) {
+    const slotChar = session.localChars[second]!;
+    if (rt.ctx.store.resolveInventoryItem(slotChar.sn, first) !== null) {
+      return { targetChar: slotChar, idOrSn: first };
+    }
+    return { targetChar: slotChar, idOrSn: first };
+  }
+  return { targetChar: resolveItemOwner(rt, chars, first, active) ?? active, idOrSn: first };
+}
+
+function pushShopLucciUpdate(
+  rt: RouterRuntime,
+  session: ClientSession,
+  targetChar: CharacterRow,
+  prevLucci: number,
+  newLucci: number,
+): void {
+  if (newLucci === prevLucci) return;
+  const isPrimary = (session.localChars[0]?.sn ?? session.activeChar?.sn) === targetChar.sn;
+  if (isPrimary) {
+    session.sendPacket(buildS2C211LucciUpdate(prevLucci, newLucci));
+  } else {
+    rt.refreshSessionCharState(session, targetChar.sn);
+    session.sendPacket(buildS2C19EnterSuccess(session.activeChars, session.account));
+  }
+  if (session.role === "shop") {
+    for (const peer of rt.ctx.getAllSessions()) {
+      if (peer.closed || peer.role !== "channel") continue;
+      const isLocal = peer.activeChar?.sn === targetChar.sn || peer.localChars.some((c) => c.sn === targetChar.sn);
+      if (!isLocal) continue;
+      rt.refreshSessionCharState(peer, targetChar.sn);
+      if ((peer.localChars[0]?.sn ?? peer.activeChar?.sn) === targetChar.sn) {
+        peer.sendPacket(buildS2C211LucciUpdate(prevLucci, newLucci));
+      } else {
+        peer.sendPacket(buildS2C19EnterSuccess(peer.activeChars, peer.account));
+      }
+    }
+  }
+}
+
+function broadcastRareGacha(
+  rt: RouterRuntime,
+  boxItemId: number,
+  prizeItemId: number,
+  winnerNick: string,
+  meta: string,
+): void {
+  for (const peer of rt.getOnlineCharSessions()) {
+    peer.sendPacket(buildS2C58GachaBroadcast(boxItemId, prizeItemId, winnerNick, meta));
+  }
+}
+
+function completeGachaSpin(
+  rt: RouterRuntime,
+  session: ClientSession,
+  targetChar: CharacterRow,
+  coinSn: number,
+  buildSuccess: (
+    singleSmart: Uint8Array,
+    prize: { sn: number; item_id: number; qty: number; meta: string },
+  ) => PacketWriter,
+  buildFailure: () => PacketWriter,
+  boxItemId = 3001,
+): void {
+  const res = rt.ctx.store.drawGachapon(targetChar.sn, undefined, coinSn > 0 ? coinSn : undefined);
+  if (!res.ok) {
+    session.sendPacket(buildFailure());
+    session.sendPacket(buildS2C198CashUpdate(session.account?.cash ?? 0, 1));
+    return;
+  }
+  const freshTarget = rt.refreshSessionCharState(session, targetChar.sn) ?? targetChar;
+  const singleSmart = rt.buildSingleShopItemBlob(res.prize.item_id, res.prize.meta, res.prize.sn);
+  session.sendPacket(buildSuccess(singleSmart, res.prize));
+  session.sendPacket(buildS2C198CashUpdate(session.account?.cash ?? 0, 0));
+  rt.syncAfterInventoryChange(session, freshTarget.sn);
+  if (res.isRare) {
+    broadcastRareGacha(rt, boxItemId, res.prize.item_id, freshTarget.nick, res.prize.meta);
+  }
+}
+
+function handleShopAuth(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  r.u8(); // mode
+  const cnt = Math.min(r.u8(), 8);
+  const entries: Array<{ id: string; sn: number }> = [];
+  for (let i = 0; i < cnt; i++) {
+    entries.push({ id: r.str(), sn: r.u32() });
+  }
+  const localSlot = r.remaining >= 1 ? r.u8() : 0;
+  const token = r.remaining >= 4 ? r.u32() : 0;
+
+  const primary = entries[0] ?? { id: "", sn: 0 };
+  let tokAllowedSns: Set<number> | null = null;
+  if (token !== 0) {
+    const tok = rt.consumeValidToken(token);
+    if (!tok) {
+      session.sendPacket(PacketWriter.base(S2C_OP.CHARACTER_INFO_SYNC).u8(1));
+      return;
+    }
+    const tokChar = rt.ctx.store.getCharacterBySn(tok.charSn);
+    const tokAcc = rt.ctx.store.getAccountById(tok.accountId);
+    if (!tokChar || !tokAcc) {
+      session.sendPacket(PacketWriter.base(S2C_OP.CHARACTER_INFO_SYNC).u8(1));
+      return;
+    }
+    tokAllowedSns = new Set(tok.authorizedCharSns ?? [tok.charSn]);
+    session.account = tokAcc;
+    session.activeChar = tokChar;
+  } else if (session.role === "shop" || !session.account) {
+    // Dedicated shop sockets must present a valid shop token, and unauthenticated channel sockets cannot bypass auth with token=0
+    session.sendPacket(PacketWriter.base(S2C_OP.CHARACTER_INFO_SYNC).u8(1));
+    return;
+  }
+
+  const ch =
+    (session.role === "channel" && session.account
+      ? session.characters.find((c) => c.sn === primary.sn || c.char_id === primary.id) ?? session.activeChar
+      : (primary.sn ? rt.ctx.store.getCharacterBySn(primary.sn) : null) ??
+        rt.ctx.store.getCharacterByCharId(primary.id) ??
+        session.activeChar) ?? null;
+  const acc = session.account ?? (ch ? rt.ctx.store.getAccountById(ch.account_id) : null);
+
+  if (!ch || !acc || acc.banned_until > Date.now()) {
+    session.sendPacket(PacketWriter.base(S2C_OP.CHARACTER_INFO_SYNC).u8(1));
+    return;
+  }
+
+  session.account = acc;
+  session.characters = rt.ctx.store.getCharactersByAccount(acc.id);
+  const existingLocalSns = new Set(session.localChars.map((c) => c.sn));
+  const nowMs = Date.now();
+  const localList = entries
+    .map((e) => {
+      const own =
+        session.characters.find((c) => c.sn === e.sn || c.char_id === e.id) ??
+        (e.id === ch.char_id ? ch : null);
+      if (own) return own;
+      const cross =
+        (e.sn > 0 ? rt.ctx.store.getCharacterBySn(e.sn) : null) ??
+        (e.id ? rt.ctx.store.getCharacterByCharId(e.id) : null);
+      if (!cross) return null;
+      if (tokAllowedSns ? !tokAllowedSns.has(cross.sn) : !existingLocalSns.has(cross.sn)) return null;
+      const crossAcc = rt.ctx.store.getAccountById(cross.account_id);
+      if (!crossAcc || crossAcc.banned_until > nowMs) return null;
+      return cross;
+    })
+    .filter((c): c is NonNullable<typeof c> => c !== null);
+  const seenSn = new Set(session.characters.map((c) => c.sn));
+  for (const lc of localList) {
+    if (!seenSn.has(lc.sn)) {
+      seenSn.add(lc.sn);
+      session.characters.push(lc);
+    }
+  }
+  session.localChars = localList.length > 0 ? localList : [ch];
+  const purgedCount = session.localChars.reduce((acc, c) => acc + rt.ctx.store.purgeExpiredInventory(c.sn), 0);
+  if (purgedCount > 0) {
+    session.localChars = session.localChars.map((c) => rt.ctx.store.getCharacterBySn(c.sn) ?? c);
+    session.characters = rt.ctx.store.getCharactersByAccount(acc.id);
+  }
+  const clampedSlot = localSlot < session.localChars.length ? localSlot : 0;
+  session.activeSlot = clampedSlot;
+  session.activeChar = session.localChars[clampedSlot] ?? session.localChars[0]!;
+  session.stage = STAGE_ID.SHOP;
+  session.inShop = true;
+
+  if (session.role === "shop") {
+    session.sendPacket(buildS2C19EnterSuccess(session.localChars, acc));
+    if ((acc.auth_flag & AUTH_FLAG_MASK.GM) !== 0) {
+      session.sendPacket(buildS2C50PermissionTable());
+    }
+  }
+  session.sendPacket(
+    buildS2C16ShopEnter({
+      localSlot: clampedSlot,
+      level: session.activeChar.level,
+      wp: 0,
+      lucci: session.activeChar.lucci,
+      fxstockCrc: smartStreamVersion(rt.ctx.smartData.fxstock),
+      stringtableCrc: smartStreamVersion(rt.ctx.smartData.stringtable),
+      packagemapCrc: smartStreamVersion(rt.ctx.smartData.packagemap),
+    }),
+  );
+  rt.sendItemTemplates(session);
+  rt.sendSessionInventory(session);
+  session.sendPacket(buildS2C193ShopCatalog(rt.ctx.smartData.fxstock));
+  session.sendPacket(buildS2C198CashUpdate(acc.cash, 0));
+}
+
+function handleShopBuy(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.account || !session.activeChar) {
+    session.sendPacket(buildS2C199EquipResult(SHOP_BUY_RESULT.ERROR_BUYING_5));
+    return;
+  }
+  let itemId: number;
+  let targetChar = session.activeChar;
+  let qtyOrPeriod = 1;
+  if (r.remaining === 9) {
+    // Legacy/synthetic `[u32 itemId, u8 localSlot, u32 opt]` layout
+    itemId = r.u32();
+    const slot = r.u8();
+    const opt = r.u32();
+    targetChar = session.localChars[slot] ?? session.activeChar;
+    qtyOrPeriod = opt >= 2 ? opt : 1;
+  } else if (r.remaining >= 8) {
+    // CA.exe sub_58B130 sends u32 itemId, u32 localSlot (0 or 1); synthetic clients may pass pack count >= 2
+    itemId = r.u32();
+    const opt = r.u32();
+    if (opt <= 1) {
+      targetChar = session.localChars[opt] ?? session.activeChar;
+    } else {
+      qtyOrPeriod = opt;
+    }
+  } else {
+    itemId = r.u16();
+    qtyOrPeriod = r.remaining >= 2 ? r.u16() || 1 : 1;
+  }
+  if (!Number.isFinite(qtyOrPeriod) || qtyOrPeriod < 1 || qtyOrPeriod > 99) {
+    session.sendPacket(buildS2C199EquipResult(SHOP_BUY_RESULT.ERROR_BUYING_5));
+    session.sendPacket(buildS2C198CashUpdate(session.account.cash, 1));
+    return;
+  }
+
+  const boughtCatalog = rt.ctx.store.getShopItem(itemId);
+  let periodChangerTargetSn: number | null = null;
+  if (boughtCatalog?.slot_type === 38) {
+    // CA.exe `BuyItemPeriodChanger` (`L278421` / `L358055` / `L359417`): validates timed target (`item_id` or `sn`) BEFORE charging
+    const targetIdOrSn = r.remaining >= 4 ? r.u32() : 0;
+    const targetInv =
+      targetIdOrSn > 0 ? rt.ctx.store.resolvePeriodChangerTarget(targetChar.sn, targetIdOrSn) : null;
+    if (!targetInv) {
+      session.sendPacket(buildS2C199EquipResult(SHOP_BUY_RESULT.ERROR_BUYING_5));
+      session.sendPacket(buildS2C198CashUpdate(session.account.cash, 1));
+      return;
+    }
+    periodChangerTargetSn = targetInv.sn;
+  }
+
+  const prevLucci = targetChar.lucci;
+  const res = rt.ctx.store.buyShopItem(session.account.id, targetChar.sn, itemId, qtyOrPeriod);
+  if (!res.ok) {
+    session.sendPacket(
+      buildS2C199EquipResult(
+        res.reason === "insufficient_funds" ? SHOP_BUY_RESULT.ERROR_BUYING : SHOP_BUY_RESULT.ERROR_BUYING_5,
+      ),
+    );
+    session.sendPacket(buildS2C198CashUpdate(session.account.cash, 1));
+    return;
+  }
+
+  if (r.remaining >= 2 && boughtCatalog?.slot_type === 36) {
+    const titleText = r.str().slice(0, 64);
+    if (titleText.length > 0 && !isReservedPrivilegeMetaText(titleText)) {
+      rt.ctx.store.updateInventoryMeta(targetChar.sn, res.item.sn, titleText);
+    }
+  } else if (periodChangerTargetSn !== null) {
+    if (rt.ctx.store.makeInventoryPermanent(targetChar.sn, periodChangerTargetSn)) {
+      rt.ctx.store.deleteInventoryItem(targetChar.sn, res.item.sn);
+    }
+  }
+
+  session.sendPacket(buildS2C199EquipResult(SHOP_BUY_RESULT.OK));
+  session.sendPacket(buildS2C198CashUpdate(res.newCash, 0));
+  rt.syncAfterInventoryChange(session, targetChar.sn);
+  pushShopLucciUpdate(rt, session, targetChar, prevLucci, res.newLucci);
+}
+
+function handleEquipItem(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.activeChar) return;
+  const slot = r.u8();
+  const equipSlot = r.u8();
+  const itemIdOrSn = r.u32();
+  const metaText = r.remaining >= 2 ? r.str().slice(0, 64) : undefined;
+
+  const targetChar = session.localChars[slot] ?? session.activeChar;
+  if (equipSlot === ITEM_PART_SLOT.UNEQUIPPED) {
+    rt.ctx.store.unequipItem(targetChar.sn, itemIdOrSn);
+  } else if (equipSlot <= ITEM_PART_SLOT.MAX_EQUIP_PART_SLOT) {
+    if (itemIdOrSn !== 0) {
+      const inv = rt.ctx.store.resolveInventoryItem(targetChar.sn, itemIdOrSn, false);
+      if (inv && inv.expires_at_ms > 0 && inv.expires_at_ms <= Date.now()) {
+        rt.sendSessionInventory(session);
+        return;
+      }
+    }
+    rt.ctx.store.equipItem(targetChar.sn, equipSlot, itemIdOrSn);
+    if (itemIdOrSn !== 0 && metaText && metaText.length > 0 && !isReservedPrivilegeMetaText(metaText)) {
+      rt.ctx.store.updateInventoryMeta(targetChar.sn, itemIdOrSn, metaText);
+    }
+  } else {
+    rt.sendSessionInventory(session);
+    return;
+  }
+  rt.syncAfterInventoryChange(session, targetChar.sn);
+}
+
+function handleShopCartBuy(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.account || !session.activeChar) {
+    session.sendPacket(buildS2C204BuyResult(COUPON_RESULT.OK_KR));
+    return;
+  }
+  const firstArg = r.u32();
+  const cnt = Math.min(r.u32(), 64);
+  const rawEntries: Array<{ a: number; b: number; c: number }> = [];
+  for (let i = 0; i < cnt && r.remaining >= 12; i++) {
+    rawEntries.push({ a: r.u32(), b: r.u32(), c: r.u32() });
+  }
+  const targetChar = session.localChars[firstArg] ?? session.activeChar;
+  // CA.exe `CShopStageNew::sub_53809C` (`SaveFxItem`) sends owned `inventory.sn` IDs (`CFxItem+8`).
+  // Check ownership across `session.activeChars` BEFORE consulting `shop_catalog.item_id` so catalog IDs
+  // colliding numerically with an inventory row `sn` are never misclassified as CartBuy purchases.
+  const looksLikeSaveFxItem =
+    rawEntries.length === 0 ||
+    rawEntries.every((e) =>
+      session.activeChars.some((c) => rt.ctx.store.getInventoryItem(c.sn, e.a) !== null),
+    );
+  if (looksLikeSaveFxItem) {
+    rt.syncAfterInventoryChange(session, targetChar.sn);
+    return;
+  }
+
+  const prevLucci = targetChar.lucci;
+  const res = rt.ctx.store.buyShopCart(
+    session.account.id,
+    targetChar.sn,
+    rawEntries.map((e) => ({ itemId: e.a })),
+  );
+  if (!res.ok) {
+    session.sendPacket(buildS2C204BuyResult(COUPON_RESULT.OK_KR));
+    session.sendPacket(buildS2C198CashUpdate(session.account.cash, 1));
+    return;
+  }
+  session.sendPacket(
+    buildS2C204BuyResult(
+      COUPON_RESULT.OK_TW,
+      res.items.map((it) => ({
+        sn: it.sn,
+        itemId: it.item_id,
+        periodDays: rt.ctx.store.getShopItem(it.item_id)?.period_days ?? 30,
+        qty: it.qty,
+      })),
+    ),
+  );
+  session.sendPacket(buildS2C198CashUpdate(res.newCash, 0));
+  rt.syncAfterInventoryChange(session, targetChar.sn);
+  pushShopLucciUpdate(rt, session, targetChar, prevLucci, res.newLucci);
+}
+
+function handleShopGift(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.account || !session.activeChar) {
+    session.sendPacket(buildS2C238PresentResult("", 0, Date.now(), SHOP_BUY_RESULT.ERROR_BUYING));
+    return;
+  }
+  const stockSn = r.u32();
+  const targetId = r.str();
+  const msg = (r.remaining >= 2 ? r.str() : "").slice(0, 256);
+  if (r.remaining >= 3 && 2 + r.peekU16At(0) <= r.remaining) r.str(); // optional KR sub_5CDBD9(1) gift password
+  const confirmFlag = r.remaining >= 1 ? r.u8() : 1; // CA.exe trailing confirm flag (0=initial check, 1=confirmed)
+  const isSelfBuy =
+    targetId.trim().length === 0 || targetId === session.activeChar.char_id || targetId === session.activeChar.nick;
+  const prevLucci = session.activeChar.lucci;
+  if (isSelfBuy) {
+    const res = rt.ctx.store.buyShopItem(session.account.id, session.activeChar.sn, stockSn, 1);
+    if (!res.ok) {
+      session.sendPacket(buildS2C238PresentResult(msg, stockSn, Date.now(), SHOP_BUY_RESULT.ERROR_BUYING));
+      session.sendPacket(buildS2C198CashUpdate(session.account.cash, 1));
+      return;
+    }
+    session.sendPacket(buildS2C238PresentResult(msg, stockSn, Date.now(), SHOP_BUY_RESULT.OK));
+    session.sendPacket(buildS2C198CashUpdate(res.newCash, 0));
+    rt.syncAfterInventoryChange(session, session.activeChar.sn);
+    pushShopLucciUpdate(rt, session, session.activeChar, prevLucci, res.newLucci);
+    return;
+  }
+
+  if (confirmFlag === 0) {
+    const recipient =
+      rt.ctx.store.getCharacterByCharId(targetId) ?? rt.ctx.store.getCharacterByNick(targetId);
+    const giftCat = rt.ctx.store.getShopItem(stockSn);
+    if (recipient && giftCat && giftCat.slot_type !== 1 && rt.ctx.store.hasActiveOwnedItem(recipient.sn, stockSn)) {
+      session.sendPacket(
+        buildS2C238PresentResult(msg, stockSn, Date.now(), SHOP_BUY_RESULT.DUPLICATED_OR_PRESENT, {
+          stockSn,
+          targetId,
+          msg,
+        }),
+      );
+      return;
+    }
+  }
+
+  const res = rt.ctx.store.giftShopItem(session.account.id, session.activeChar.sn, stockSn, targetId, msg);
+  if (!res.ok) {
+    const errCode =
+      res.reason === "target_not_found" ? SHOP_BUY_RESULT.NOT_REGISTERED_USER : SHOP_BUY_RESULT.ERROR_BUYING;
+    session.sendPacket(buildS2C238PresentResult(msg, stockSn, Date.now(), errCode));
+    session.sendPacket(buildS2C198CashUpdate(session.account.cash, 1));
+    return;
+  }
+  const hasLocalRecipient = session.localChars.some((c) => c.sn === res.recipientCharSn);
+  session.sendPacket(buildS2C238PresentResult(msg, stockSn, Date.now(), SHOP_BUY_RESULT.OK));
+  session.sendPacket(buildS2C198CashUpdate(res.newCash, 0));
+  rt.syncAfterInventoryChange(
+    session,
+    hasLocalRecipient ? res.recipientCharSn : session.activeChar.sn,
+    hasLocalRecipient,
+  );
+  pushShopLucciUpdate(rt, session, session.activeChar, prevLucci, res.newLucci);
+  for (const peer of rt.ctx.getAllSessions()) {
+    if (peer.closed || peer.id === session.id) continue;
+    const ownsRecipient =
+      peer.localChars.some((c) => c.sn === res.recipientCharSn) || peer.activeChar?.sn === res.recipientCharSn;
+    if (!ownsRecipient) continue;
+    rt.sendSessionInventory(peer);
+    if (!hasLocalRecipient && peer.role === "channel") {
+      peer.sendPacket(buildS2C246NewMailFlag(true));
+    }
+  }
+}
+
+function handleSyncEquips(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.activeChar) return;
+  const op = r.u8(); // op (`EQUIP_SYNC_OP`: 0|1|2|4)
+  const charSlot = r.u8();
+  const cnt = Math.min(r.u16(), 64);
+  const pairs: Array<{ partSlot: number; itemSn: number }> = [];
+  for (let i = 0; i < cnt && r.remaining >= 5; i++) {
+    pairs.push({ partSlot: r.u8(), itemSn: r.u32() });
+  }
+  const targetChar = session.localChars[charSlot] ?? session.activeChar;
+  const nowMs = Date.now();
+  const validPairs = pairs.filter((p) => {
+    if (p.partSlot === ITEM_PART_SLOT.UNEQUIPPED) return true;
+    if (p.partSlot > ITEM_PART_SLOT.MAX_EQUIP_PART_SLOT) return false;
+    if (p.itemSn === 0) return true;
+    const inv = rt.ctx.store.resolveInventoryItem(targetChar.sn, p.itemSn, false);
+    return !inv || inv.expires_at_ms === 0 || inv.expires_at_ms > nowMs;
+  });
+  rt.ctx.store.syncEquips(targetChar.sn, validPairs);
+  // Note: `C2S 273 op=1|4` trailing bytes (`sub_5363A0` L280222, `sub_54467A` L291922) are
+  // `{ u8 localPlayerCount (1|2), u8 shopExitFlag }`, NOT `charType` (`C2S 103` updates `charType`).
+  if ((op === EQUIP_SYNC_OP.SAVE_AND_EXIT_1 || op === EQUIP_SYNC_OP.SAVE_AND_EXIT_4) && r.remaining >= 1) {
+    if (r.remaining >= 2) r.u8(); // localPlayerCount (1|2)
+    const shopExitFlag = r.u8();
+    if (shopExitFlag === 1 && session.role === "channel") {
+      session.pendingShopExit = true;
+    }
+  }
+  rt.syncAfterInventoryChange(session, targetChar.sn);
+}
+
+function handleDeleteItem(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.activeChar || r.remaining < 4) return;
+  const first = r.u32();
+  // Real CA.exe (`sub_58013E`, `sub_5CEA88(26) != 0`) inserts `str secPass` before `u32 bagIndex`
+  if (r.remaining >= 6 && 2 + r.peekU16At(0) + 4 === r.remaining) {
+    r.str();
+  }
+  const second = r.remaining >= 4 ? r.u32() : undefined;
+  const { targetChar, idOrSn } = resolveShopInventoryTarget(rt, session, first, second);
+  rt.ctx.store.deleteInventoryItem(targetChar.sn, idOrSn);
+  rt.syncAfterInventoryChange(session, targetChar.sn);
+}
+
+function handleResellItem(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.activeChar || r.remaining < 4) return;
+  const first = r.u32();
+  const second = r.remaining >= 4 ? r.u32() : undefined;
+  const { targetChar, idOrSn } = resolveShopInventoryTarget(rt, session, first, second);
+  const prevLucci = targetChar.lucci;
+  const res = rt.ctx.store.resellInventoryItem(targetChar.sn, idOrSn);
+  if (!res.ok) {
+    session.sendPacket(buildS2C212ResellResult(RESELL_STATUS.FAIL));
+    return;
+  }
+  // `sub_546D3F` passes the u32 to `sub_583E41`, which searches `CInvenItem+0` (`item_id`), not DB `sn`
+  session.sendPacket(buildS2C212ResellResult(RESELL_STATUS.OK, res.itemName, res.itemId, 0, res.lucciGained));
+  session.sendPacket(buildS2C198CashUpdate(session.account?.cash ?? 0, 0));
+  rt.syncAfterInventoryChange(session, targetChar.sn);
+  pushShopLucciUpdate(rt, session, targetChar, prevLucci, res.newLucci);
+}
+
+function handleQMarkSpin(rt: RouterRuntime, session: ClientSession): void {
+  if (!session.activeChar) {
+    session.sendPacket(buildS2C214QMarkResult({ status: QMARK_RESULT_STATUS.FAIL }));
+    return;
+  }
+  // TW `feat 23 = 0` (`qmarksfn.ssd` absent): `S2C 214 status=1` null-derefs `dword_92AAF4` in `sub_5396F0` (`sub_5B8C86`),
+  // whereas `status=2` (`LUCCI_WON`) displays `"QMarkSysMsgGetLucci"` cleanly without `dword_92AAF4` lookup.
+  const tokenHolder = session.activeChars.find((c) => rt.ctx.store.consumeItemByItemId(c.sn, 3001));
+  const rewardChar = tokenHolder ?? session.activeChar;
+  const lucciGain = tokenHolder ? 2500 : 500;
+  const prevLucci = rewardChar.lucci;
+  const cur = rt.ctx.store.grantCurrency(rewardChar.sn, lucciGain, 0);
+  if (!cur) {
+    session.sendPacket(buildS2C214QMarkResult({ status: QMARK_RESULT_STATUS.FAIL }));
+    return;
+  }
+  session.sendPacket(buildS2C214QMarkResult({ status: QMARK_RESULT_STATUS.LUCCI_WON, lucciGained: lucciGain, unk: 0 }));
+  session.sendPacket(buildS2C198CashUpdate(cur.acc.cash, 0));
+  rt.syncAfterInventoryChange(session, cur.ch.sn, Boolean(tokenHolder));
+  pushShopLucciUpdate(rt, session, cur.ch, prevLucci, cur.ch.lucci);
+}
+
+function handleUseCouponBox(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.activeChar || r.remaining < 4) return;
+  const itemSn = r.u32();
+  const owner = resolveItemOwner(rt, session.activeChars, itemSn);
+  if (!owner || !rt.ctx.store.deleteInventoryItem(owner.sn, itemSn)) {
+    session.sendPacket(buildS2C204BuyResult(COUPON_RESULT.CANT_USE_TW));
+    return;
+  }
+  const reward = rt.ctx.store.grantItemToChar(owner.sn, 2002, 1, 30);
+  if (reward) {
+    session.sendPacket(
+      buildS2C204BuyResult(COUPON_RESULT.USE_ITEM_COUPON_OK_TW, [
+        { sn: reward.sn, itemId: reward.item_id, periodDays: 30, qty: reward.qty },
+      ]),
+    );
+  }
+  rt.syncAfterInventoryChange(session, owner.sn);
+}
+
+function handleGachaDraw(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.activeChar) return;
+  const coinSn = r.remaining >= 4 ? r.u32() : 0;
+  const chars = session.activeChars;
+  const targetChar =
+    (coinSn > 0 ? resolveItemOwner(rt, chars, coinSn, session.activeChar) : undefined) ??
+    resolveItemOwner(rt, chars, 3001, session.activeChar) ??
+    session.activeChar;
+  completeGachaSpin(
+    rt,
+    session,
+    targetChar,
+    coinSn,
+    (singleSmart, prize) => buildS2C255GachaponResult(true, coinSn, prize.meta, singleSmart, []),
+    () => buildS2C255GachaponResult(false),
+    3001,
+  );
+}
+
+function handleBasketSpin(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.activeChar) return;
+  let localSlot: number | undefined;
+  let coinSn = 0;
+  let candidateFields: number[] = [];
+  if (r.remaining >= 17) {
+    localSlot = r.u8();
+    const f1 = r.u32();
+    const f2 = r.u32();
+    const f3 = r.u32();
+    r.u32();
+    candidateFields = [f1, f2, f3];
+    coinSn = f1;
+  } else if (r.remaining >= 5) {
+    localSlot = r.u8();
+    coinSn = r.u32();
+    candidateFields = [coinSn];
+  } else if (r.remaining >= 4) {
+    coinSn = r.u32();
+    candidateFields = [coinSn];
+  }
+  const targetChar =
+    localSlot !== undefined
+      ? (session.localChars[localSlot] ?? session.activeChar)
+      : ((coinSn > 0 ? resolveItemOwner(rt, session.activeChars, coinSn, session.activeChar) : undefined) ??
+        session.activeChar);
+  const matchedBySn = candidateFields.find(
+    (v) => v > 0 && rt.ctx.store.getInventoryItem(targetChar.sn, v)?.item_id === 3001,
+  );
+  const nowMs = Date.now();
+  const matchedByItemId =
+    matchedBySn === undefined
+      ? candidateFields
+          .filter((v) => v === 3001)
+          .map(
+            (itemId) =>
+              rt.ctx.store
+                .getInventory(targetChar.sn)
+                .find((inv) => inv.item_id === itemId && inv.qty > 0 && (inv.expires_at_ms === 0 || inv.expires_at_ms > nowMs)) ??
+              null,
+          )
+          .find((inv) => inv !== null)
+      : null;
+  const consumeCoinSn = matchedBySn ?? matchedByItemId?.sn ?? 0;
+  const replyEchoId = matchedBySn ?? matchedByItemId?.item_id ?? coinSn;
+  completeGachaSpin(
+    rt,
+    session,
+    targetChar,
+    consumeCoinSn,
+    (singleSmart, prize) =>
+      buildS2C257BasketResult(true, replyEchoId, prize.meta, singleSmart, [{ itemId: prize.item_id, qty: prize.qty }]),
+    () => buildS2C257BasketResult(false),
+    3002,
+  );
+}
+
+const KNOWN_GM_CHAT_VERBS = new Set([
+  "sc",
+  "kickoff",
+  "notice",
+  "announce",
+  "all",
+  "mute",
+  "unmute",
+  "ban",
+  "unban",
+  "lucci",
+  "cash",
+  "rank",
+  "hackban",
+  "grant",
+  "slotpct",
+  "who",
+  "online",
+]);
+
+export function executeGmCommand(
+  rt: RouterRuntime,
+  session: ClientSession,
+  rawCmd: string,
+  rawArg = "",
+  fromChat = false,
+): boolean {
+  if (!session.account || !session.activeChar) return false;
+  let cmd = rawCmd.trim();
+  let arg = rawArg.trim();
+  if (!arg && cmd.includes(" ")) {
+    const idx = cmd.search(/\s+/);
+    arg = cmd.slice(idx).trim();
+    cmd = cmd.slice(0, idx).trim();
+  }
+  const verb = cmd.replace(/^\//, "").toLowerCase();
+
+  if (fromChat) {
+    if (!cmd.startsWith("/") || !KNOWN_GM_CHAT_VERBS.has(verb)) return false;
+    if ((session.account.auth_flag & AUTH_FLAG_MASK.GM) === 0) return false;
+  }
+
+  if (cmd === "/sc" && arg === "UpdateFxItem") {
+    for (const c of session.activeChars) {
+      rt.syncAfterInventoryChange(session, c.sn, false);
+    }
+    rt.sendSessionInventory(session);
+    session.sendPacket(buildS2C198CashUpdate(session.account.cash, 0));
+    return true;
+  }
+
+  if ((session.account.auth_flag & AUTH_FLAG_MASK.GM) === 0) {
+    session.sendPacket(buildS2C49System("權限不足：僅 GM 可執行此指令"));
+    return true;
+  }
+
+  switch (verb) {
+    case "kickoff": {
+      let kicked = 0;
+      if (arg) {
+        for (const peer of rt.ctx.getAllSessions()) {
+          if (peer.closed) continue;
+          const matched =
+            peer.localChars.some((c) => c.char_id === arg || c.nick === arg) ||
+            peer.activeChar?.char_id === arg ||
+            peer.activeChar?.nick === arg ||
+            peer.account?.username === arg;
+          if (matched) {
+            peer.sendPacket(buildS2C49System("您已被管理員強制下線"));
+            peer.sendPacket(buildS2C17ForceDisconnect());
+            peer.close();
+            kicked++;
+          }
+        }
+      }
+      session.sendPacket(
+        buildS2C49System(kicked > 0 ? `已踢除玩家 ${arg} (${kicked} 連線)` : `找不到在線玩家 ${arg}`),
+      );
+      return true;
+    }
+
+    case "notice":
+    case "announce":
+    case "all": {
+      const cleanNotice = arg.slice(0, 512);
+      if (!cleanNotice) return true;
+      for (const peer of rt.getOnlineCharSessions()) {
+        peer.sendPacket(buildS2C26Announcement(cleanNotice, false));
+        peer.sendPacket(buildS2C49System(`[GM 公告] ${cleanNotice}`));
+      }
+      return true;
+    }
+
+    case "mute": {
+      const [targetName = "", daysRaw] = arg.split(/\s+/);
+      const targetChar =
+        (targetName ? rt.ctx.store.getCharacterByCharId(targetName) : null) ??
+        (targetName ? rt.ctx.store.getCharacterByNick(targetName) : null);
+      const targetAcc = targetChar ? rt.ctx.store.getAccountById(targetChar.account_id) : null;
+      if (!targetAcc) {
+        session.sendPacket(buildS2C49System(`找不到角色 ${targetName}`));
+        return true;
+      }
+      const days =
+        daysRaw !== undefined && Number.isFinite(Number(daysRaw))
+          ? Math.min(3650, Math.max(0, Number(daysRaw)))
+          : 1;
+      const untilMs = Date.now() + (days > 0 ? days : 3650) * 86_400_000;
+      rt.ctx.store.setAccountMute(targetAcc.username, untilMs);
+      rt.syncAccountStateForSessions(targetAcc.id);
+      const restrictDays = Math.min(255, Math.max(0, days));
+      const noticeText = `[系統] 您已被管理員禁言 ${days > 0 ? `${days} 天` : "永久"}`;
+      for (const peer of rt.ctx.getAllSessions()) {
+        if (peer.closed) continue;
+        if (peer.account?.id === targetAcc.id || peer.localChars.some((c) => c.account_id === targetAcc.id)) {
+          peer.sendPacket(buildS2C49System(noticeText));
+          peer.sendPacket(buildS2C185UserRestrict(1, restrictDays));
+        }
+      }
+      session.sendPacket(buildS2C49System(`已禁言 ${targetChar!.char_id}`));
+      return true;
+    }
+
+    case "unmute": {
+      const targetName = arg.split(/\s+/)[0] ?? "";
+      const targetChar =
+        (targetName ? rt.ctx.store.getCharacterByCharId(targetName) : null) ??
+        (targetName ? rt.ctx.store.getCharacterByNick(targetName) : null);
+      const targetAcc = targetChar ? rt.ctx.store.getAccountById(targetChar.account_id) : null;
+      if (!targetAcc) {
+        session.sendPacket(buildS2C49System(`找不到角色 ${targetName}`));
+        return true;
+      }
+      rt.ctx.store.setAccountMute(targetAcc.username, 0);
+      rt.syncAccountStateForSessions(targetAcc.id);
+      for (const peer of rt.ctx.getAllSessions()) {
+        if (peer.closed) continue;
+        if (peer.account?.id === targetAcc.id || peer.localChars.some((c) => c.account_id === targetAcc.id)) {
+          peer.sendPacket(buildS2C49System("[系統] 您的禁言已解除"));
+        }
+      }
+      session.sendPacket(buildS2C49System(`已解除 ${targetChar!.char_id} 的禁言`));
+      return true;
+    }
+
+    case "ban": {
+      const [targetName = "", daysRaw] = arg.split(/\s+/);
+      const targetChar =
+        (targetName ? rt.ctx.store.getCharacterByCharId(targetName) : null) ??
+        (targetName ? rt.ctx.store.getCharacterByNick(targetName) : null);
+      const targetAcc =
+        (targetChar ? rt.ctx.store.getAccountById(targetChar.account_id) : null) ??
+        (targetName ? rt.ctx.store.getAccountByUsername(targetName) : null);
+      if (!targetAcc) {
+        session.sendPacket(buildS2C49System(`找不到帳號 ${targetName}`));
+        return true;
+      }
+      const days =
+        daysRaw !== undefined && Number.isFinite(Number(daysRaw))
+          ? Math.min(3650, Math.max(0, Number(daysRaw)))
+          : 7;
+      const untilMs = Date.now() + (days > 0 ? days : 3650) * 86_400_000;
+      rt.ctx.store.setAccountBan(targetAcc.username, untilMs);
+      for (const peer of rt.ctx.getAllSessions()) {
+        if (peer.closed) continue;
+        if (peer.account?.id === targetAcc.id || peer.localChars.some((c) => c.account_id === targetAcc.id)) {
+          peer.sendPacket(buildS2C49System("帳號已被管理員封鎖"));
+          peer.sendPacket(buildS2C17ForceDisconnect());
+          peer.close();
+        }
+      }
+      session.sendPacket(buildS2C49System(`已封鎖帳號 ${targetAcc.username}`));
+      return true;
+    }
+
+    case "unban": {
+      const targetName = arg.split(/\s+/)[0] ?? "";
+      const targetChar =
+        (targetName ? rt.ctx.store.getCharacterByCharId(targetName) : null) ??
+        (targetName ? rt.ctx.store.getCharacterByNick(targetName) : null);
+      const targetAcc =
+        (targetChar ? rt.ctx.store.getAccountById(targetChar.account_id) : null) ??
+        (targetName ? rt.ctx.store.getAccountByUsername(targetName) : null);
+      if (!targetAcc) {
+        session.sendPacket(buildS2C49System(`找不到帳號 ${targetName}`));
+        return true;
+      }
+      rt.ctx.store.setAccountBan(targetAcc.username, 0);
+      session.sendPacket(buildS2C49System(`已解除帳號封鎖 ${targetAcc.username}`));
+      return true;
+    }
+
+    case "lucci":
+    case "cash": {
+      const parts = arg.split(/\s+/).filter(Boolean);
+      let targetChar = session.activeChar;
+      let amountRaw = parts[0];
+      if (parts.length >= 2) {
+        const lookedUp =
+          rt.ctx.store.getCharacterByCharId(parts[0]!) ?? rt.ctx.store.getCharacterByNick(parts[0]!);
+        if (!lookedUp) {
+          session.sendPacket(buildS2C49System(`找不到角色 ${parts[0]}`));
+          return true;
+        }
+        targetChar = lookedUp;
+        amountRaw = parts[1];
+      }
+      const amount = Number.parseInt(amountRaw ?? "", 10);
+      if (!Number.isFinite(amount) || amount === 0) {
+        session.sendPacket(buildS2C49System("金額格式錯誤"));
+        return true;
+      }
+      const prevLucci = targetChar.lucci;
+      const updated = rt.ctx.store.grantCurrency(
+        targetChar.sn,
+        verb === "lucci" ? amount : 0,
+        verb === "cash" ? amount : 0,
+      );
+      if (updated) {
+        rt.syncAccountStateForSessions(updated.acc.id);
+        for (const peer of rt.ctx.getAllSessions()) {
+          if (peer.closed) continue;
+          const ownsAcc = peer.account?.id === updated.acc.id;
+          const ownsChar = peer.localChars.some((c) => c.sn === updated.ch.sn) || peer.activeChar?.sn === updated.ch.sn;
+          if (!ownsAcc && !ownsChar) continue;
+          if (ownsChar) {
+            rt.refreshSessionCharState(peer, updated.ch.sn);
+            if (verb === "lucci") {
+              const isPrimaryChar = (peer.localChars[0]?.sn ?? peer.activeChar?.sn) === updated.ch.sn;
+              if (isPrimaryChar) {
+                peer.sendPacket(buildS2C211LucciUpdate(prevLucci, updated.ch.lucci));
+              } else {
+                peer.sendPacket(buildS2C19EnterSuccess(peer.activeChars, peer.account));
+              }
+            }
+          }
+          if (ownsAcc) peer.sendPacket(buildS2C198CashUpdate(updated.acc.cash, 0));
+        }
+        session.sendPacket(
+          buildS2C49System(`已調整 ${updated.ch.char_id} ${verb === "lucci" ? "Lucci" : "Cash"} (${amount})`),
+        );
+      }
+      return true;
+    }
+
+    case "rank": {
+      const [targetName = "", rankRaw = "", levelRaw] = arg.split(/\s+/);
+      const rankFlag = Number.parseInt(rankRaw, 10);
+      const level = levelRaw !== undefined ? Number.parseInt(levelRaw, 10) : undefined;
+      if (
+        !targetName ||
+        !Number.isFinite(rankFlag) ||
+        rankFlag < 0 ||
+        rankFlag > 10 ||
+        (level !== undefined && (!Number.isFinite(level) || level < 1))
+      ) {
+        session.sendPacket(buildS2C49System("格式：/rank <charId> <0..10> [level]"));
+        return true;
+      }
+      const targetChar =
+        rt.ctx.store.getCharacterByCharId(targetName) ?? rt.ctx.store.getCharacterByNick(targetName);
+      if (!targetChar) {
+        session.sendPacket(buildS2C49System(`找不到角色 ${targetName}`));
+        return true;
+      }
+      const prevGrade = targetChar.rank_flag;
+      const updated = rt.ctx.store.setCharacterRank(targetChar.sn, rankFlag, level);
+      if (updated) {
+        const delta = updated.rank_flag - prevGrade;
+        const direction = delta > 0 ? 1 : delta < 0 ? -1 : 0;
+        for (const peer of rt.ctx.getAllSessions()) {
+          if (peer.closed) continue;
+          const ownsChar =
+            peer.activeChar?.sn === updated.sn ||
+            peer.localChars.some((c) => c.sn === updated.sn) ||
+            peer.characters.some((c) => c.sn === updated.sn);
+          if (!ownsChar) continue;
+          rt.refreshSessionCharState(peer, updated.sn);
+          if (peer.role === "channel" && direction !== 0) {
+            if (peer.stage === STAGE_ID.LOBBY) {
+              peer.sendPacket(
+                buildS2C241LadderRankNotice(updated.char_id, updated.rank_flag, prevGrade, delta, direction, 0, 0, 0),
+              );
+            } else {
+              peer.queueRankNotice({
+                charId: updated.char_id,
+                newGrade: updated.rank_flag,
+                prevGrade,
+                delta,
+                direction,
+              });
+            }
+          }
+        }
+        session.sendPacket(buildS2C49System(`已設定 ${updated.char_id} 階級為 ${updated.rank_flag}`));
+      }
+      return true;
+    }
+
+    case "hackban": {
+      const [targetName = "", minsRaw] = arg.split(/\s+/);
+      if (!targetName) {
+        session.sendPacket(buildS2C49System("格式：/hackban <target> [minutes]"));
+        return true;
+      }
+      const mins = minsRaw !== undefined ? Math.min(5_256_000, Math.max(0, Number.parseInt(minsRaw, 10) || 0)) : 0;
+      const targetChar =
+        rt.ctx.store.getCharacterByCharId(targetName) ?? rt.ctx.store.getCharacterByNick(targetName);
+      const targetAcc = targetChar
+        ? rt.ctx.store.getAccountById(targetChar.account_id)
+        : rt.ctx.store.getAccountByUsername(targetName);
+      if (mins > 0 && targetAcc) {
+        rt.ctx.store.setAccountBan(targetAcc.username, Date.now() + mins * 60_000);
+      }
+      let kicked = 0;
+      for (const peer of rt.ctx.getAllSessions()) {
+        if (peer.closed) continue;
+        const matchedSlot = peer.localChars.findIndex((c) => c.char_id === targetName || c.nick === targetName);
+        const matchedSession =
+          matchedSlot >= 0 ||
+          peer.activeChar?.char_id === targetName ||
+          peer.activeChar?.nick === targetName ||
+          peer.account?.username === targetName;
+        if (matchedSession) {
+          peer.sendPacket(buildS2C191BannedByHack(matchedSlot >= 0 ? matchedSlot : 0));
+          peer.sendPacket(buildS2C17ForceDisconnect());
+          peer.close();
+          kicked++;
+        }
+      }
+      session.sendPacket(buildS2C49System(`已執行 /hackban ${targetName} (踢除 ${kicked} 連線)`));
+      return true;
+    }
+
+    case "grant": {
+      const [targetName = "", itemRaw = "", qtyRaw, daysRaw] = arg.split(/\s+/);
+      const itemId = Number.parseInt(itemRaw, 10);
+      const qty = qtyRaw !== undefined ? Math.min(999, Math.max(1, Number.parseInt(qtyRaw, 10) || 1)) : 1;
+      const parsedDays = daysRaw !== undefined ? Number.parseInt(daysRaw, 10) : 30;
+      const days = Number.isFinite(parsedDays) && parsedDays >= 0 ? Math.min(3650, parsedDays) : 30;
+      if (!targetName || !Number.isFinite(itemId) || itemId <= 0) {
+        session.sendPacket(buildS2C49System("格式：/grant <charId> <itemId> [qty] [days]"));
+        return true;
+      }
+      const targetChar =
+        rt.ctx.store.getCharacterByCharId(targetName) ?? rt.ctx.store.getCharacterByNick(targetName);
+      if (!targetChar) {
+        session.sendPacket(buildS2C49System(`找不到角色 ${targetName}`));
+        return true;
+      }
+      rt.ctx.store.grantItemToChar(targetChar.sn, itemId, qty, days);
+      const needsCustomTemplate = !rt.ctx.store.getShopItem(itemId);
+      for (const peer of rt.ctx.getAllSessions()) {
+        if (peer.closed) continue;
+        const ownsChar = peer.localChars.some((c) => c.sn === targetChar.sn) || peer.activeChar?.sn === targetChar.sn;
+        if (!ownsChar) continue;
+        if (needsCustomTemplate) rt.sendItemTemplates(peer, [{ itemId }]);
+        rt.syncAfterInventoryChange(peer, targetChar.sn);
+        if (peer.role === "channel") {
+          peer.sendPacket(
+            buildS2C203InventoryDelta(
+              peer.activeChars.map((c) =>
+                c.sn === targetChar.sn
+                  ? [
+                      {
+                        kind: 201,
+                        itemId,
+                        qtyOrVal: qty,
+                        isReceive: true,
+                        senderOrTarget: `[GM] ${session.activeChar!.nick}`,
+                      },
+                    ]
+                  : [],
+              ),
+            ),
+          );
+        }
+      }
+      session.sendPacket(buildS2C49System(`已發放道具 ${itemId}x${qty} 給 ${targetChar.char_id}`));
+      return true;
+    }
+
+    case "slotpct": {
+      const firstSp = arg.indexOf(" ");
+      const slot = Number.parseInt(firstSp >= 0 ? arg.slice(0, firstSp) : arg, 10);
+      const rest = firstSp >= 0 ? arg.slice(firstSp + 1).trim() : "";
+      const secondSp = rest.indexOf(" ");
+      const pct = Number.parseInt(secondSp >= 0 ? rest.slice(0, secondSp) : rest, 10);
+      const msg = secondSp >= 0 ? rest.slice(secondSp + 1).trim().slice(0, 256) : "";
+      if (!Number.isFinite(slot) || slot < 0 || slot > 7 || !Number.isFinite(pct) || pct < 0 || pct > 255) {
+        session.sendPacket(buildS2C49System("格式：/slotpct <0..7> <0..255> [訊息]"));
+        return true;
+      }
+      for (const peer of rt.getOnlineCharSessions()) {
+        peer.sendPacket(buildS2C264SlotPercent(slot, pct, msg, false));
+      }
+      session.sendPacket(buildS2C49System(`已推播格位 ${slot} 加成 ${pct}%`));
+      return true;
+    }
+
+    case "who":
+    case "online": {
+      const online = rt.getOnlineCharSessions().filter((s) => s.activeChar);
+      const names = online
+        .slice(0, 20)
+        .map((s) => s.activeChar!.char_id)
+        .join(", ");
+      session.sendPacket(buildS2C49System(`線上人數：${online.length}${names ? ` (${names})` : ""}`));
+      return true;
+    }
+
+    default:
+      session.sendPacket(buildS2C49System(`未知 GM 指令：${cmd}`));
+      return true;
+  }
+}
+
+export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: number, r: PacketReader): boolean {
+  switch (op) {
+    case C2S_OP.SHOP_SERVER_AUTH:
+      handleShopAuth(rt, session, r);
+      return true;
+
+    case C2S_OP.SET_PREMIUM_ITEM_STATUS: {
+      const localSlot = r.remaining >= 1 ? r.u8() : 0;
+      const hasPremium = r.remaining >= 1 ? r.u8() !== 0 : false;
+      session.premiumStatusBySlot.set(localSlot, hasPremium);
+      session.sendPacket(buildS2C235PremiumSlotSync(localSlot, hasPremium ? 1 : 0));
+      return true;
+    }
+
+    case C2S_OP.LOBBY_VERIFY_ACK:
+      rt.ensureLobbyStageIfChannelSelect(session);
+      return true;
+
+    case C2S_OP.SERVER_PING_ECHO_REPLY: {
+      if (r.remaining >= 4) {
+        const sentTick = r.u32();
+        const token = r.remaining >= 2 ? r.str() : "";
+        const seq = r.remaining >= 4 ? r.u32() : 0;
+        if (
+          session.pendingPing &&
+          (session.pendingPing.seq === seq || seq === 0) &&
+          (session.pendingPing.token === token || token === "")
+        ) {
+          session.lastPingRttMs = Math.max(0, Date.now() - session.pendingPing.sentAtMs);
+          session.pendingPing = null;
+        }
+        void sentTick;
+      }
+      return true;
+    }
+
+    case C2S_OP.TELEMETRY_REPLY_332:
+      if (r.remaining >= 4) session.lastTelemetry332 = r.u32();
+      return true;
+
+    case C2S_OP.TELEMETRY_REPLY_333:
+      if (r.remaining >= 4) session.lastTelemetry333 = r.u32();
+      return true;
+
+    case C2S_OP.USER_MARKET_CATEGORY_FILTER:
+      if (r.remaining >= 1) r.u8();
+      session.sendPacket(buildS2C269UserMarketStatus(false));
+      return true;
+
+    case C2S_OP.USER_MARKET_BUY_OR_BID:
+    case C2S_OP.USER_MARKET_CANCEL_LISTING:
+    case C2S_OP.USER_MARKET_CLAIM_ITEM:
+      if (r.remaining >= 4) r.u32();
+      session.sendPacket(buildS2C269UserMarketStatus(false));
+      return true;
+
+    case C2S_OP.LOBBY_CREATE_READY_ACK:
+      rt.ensureLobbyStageIfChannelSelect(session);
+      session.sendPacket(buildS2C207ChannelMode(0));
+      return true;
+
+    case C2S_OP.CHANNEL_POST_SYNC_ACK:
+      session.sendPacket(buildS2C289LadderRestrictStatus(0));
+      return true;
+
+    case C2S_OP.LOBBY_STAGE_ENTER_ACK:
+    case C2S_OP.QUICK_ACTION_ACK:
+      return true;
+
+    case C2S_OP.CLOSE_GACHAPON_OR_BASKET_UI:
+      session.shopModalState = 0;
+      return true;
+
+    case C2S_OP.SHOP_MODE_2_NOTIFY:
+      session.shopModalState = 2;
+      return true;
+
+    case C2S_OP.SHOP_SLOT_CONFIRM: {
+      if (!session.activeChar) return true;
+      const localSlot = r.remaining >= 1 ? r.u8() : 0;
+      const targetChar = session.localChars[localSlot] ?? session.activeChar;
+      const purged = rt.ctx.store.purgeExpiredInventory(targetChar.sn);
+      if (purged > 0) {
+        rt.syncAfterInventoryChange(session, targetChar.sn);
+      }
+      return true;
+    }
+
+    case C2S_OP.MY_PAGE_AVATAR_OR_GUILD_REQ: {
+      if (!session.activeChar || r.remaining < 2) return true;
+      const localSlot = r.u8();
+      const charType = r.u8();
+      const target = session.localChars[localSlot] ?? session.activeChar;
+      rt.updateCharTypeAndSyncRoom(session, target.sn, charType);
+      return true;
+    }
+
+    case C2S_OP.REFRESH_INVENTORY:
+    case C2S_OP.STAGE_EQUIP_REFRESH_ACK:
+      rt.sendSessionInventory(session);
+      return true;
+
+    case C2S_OP.SHOP_OPEN_OR_TAB_READY:
+    case C2S_OP.REFRESH_CASH_BALANCE:
+      if (session.account) {
+        session.sendPacket(buildS2C198CashUpdate(session.account.cash, 0));
+      }
+      return true;
+
+    case C2S_OP.SHOP_BUY_ITEM:
+      handleShopBuy(rt, session, r);
+      return true;
+
+    case C2S_OP.SHOP_BUY_ITEM_WITH_PASSWORD: {
+      const pw = r.remaining >= 2 ? r.str() : "";
+      if (!session.account || !rt.ctx.store.verifyAccountPassword(session.account.id, pw)) {
+        session.sendPacket(buildS2C199EquipResult(SHOP_BUY_RESULT.NEXON_PASS_MISMATCH));
+        session.sendPacket(buildS2C198CashUpdate(session.account?.cash ?? 0, 1));
+        return true;
+      }
+      handleShopBuy(rt, session, r);
+      return true;
+    }
+
+    case C2S_OP.INVENTORY_DELETE_ITEM:
+      handleDeleteItem(rt, session, r);
+      return true;
+
+    case C2S_OP.EQUIP_BATCH_SYNC:
+      handleSyncEquips(rt, session, r);
+      return true;
+
+    case C2S_OP.EQUIP_OR_UNEQUIP_ITEM:
+      handleEquipItem(rt, session, r);
+      return true;
+
+    case C2S_OP.SET_CUSTOM_ITEM_META_TEXT: {
+      if (!session.activeChar || r.remaining < 2) return true;
+      const localSlot = r.u8();
+      const cnt = Math.min(r.u8(), 64);
+      const targetChar = session.localChars[localSlot] ?? session.activeChar;
+      let changed = false;
+      for (let i = 0; i < cnt && r.remaining >= 6; i++) {
+        const itemSn = r.u32();
+        const text = r.str().slice(0, 64);
+        if (isReservedPrivilegeMetaText(text)) continue;
+        if (rt.ctx.store.updateInventoryMeta(targetChar.sn, itemSn, text)) changed = true;
+      }
+      if (changed) rt.syncAfterInventoryChange(session, targetChar.sn);
+      return true;
+    }
+
+    case C2S_OP.REQUEST_SHOP_CATALOG_FXSTOCK:
+      rt.sendItemTemplates(session);
+      session.sendPacket(buildS2C193ShopCatalog(rt.ctx.smartData.fxstock));
+      return true;
+
+    case C2S_OP.REQUEST_STRING_TABLE:
+      session.sendPacket(buildS2C200StringTable(rt.ctx.smartData.stringtable));
+      return true;
+
+    case C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM:
+      handleShopGift(rt, session, r);
+      return true;
+
+    case C2S_OP.REDEEM_COUPON: {
+      const code = r.str();
+      const targetId = r.remaining >= 2 ? r.str() : "";
+      rt.redeemCouponForSession(session, code, targetId);
+      return true;
+    }
+
+    case C2S_OP.REQUEST_PACKAGE_MAP:
+      session.sendPacket(buildS2C210PackageMap(rt.ctx.smartData.packagemap));
+      return true;
+
+    case C2S_OP.INVENTORY_RESELL_ITEM:
+      handleResellItem(rt, session, r);
+      return true;
+
+    case C2S_OP.QMARK_SPIN_DRAW:
+      handleQMarkSpin(rt, session);
+      return true;
+
+    case C2S_OP.USE_BOX_OR_ITEM_COUPON:
+      handleUseCouponBox(rt, session, r);
+      return true;
+
+    case C2S_OP.SHOP_CART_CHECKOUT_SAVE_FXITEM:
+      handleShopCartBuy(rt, session, r);
+      return true;
+
+    case C2S_OP.SHOP_ENTRY_SYNC_ACK: {
+      if (!session.activeChar) return true;
+      const localSlot = r.remaining >= 1 ? r.u8() : 0;
+      const targetChar = session.localChars[localSlot] ?? session.activeChar;
+      rt.sendSessionInventory(session);
+      if (session.inShop || session.role === "shop") {
+        // `CShopStageNew::sub_53660B` (`L285378`) intercepts `S2C 103 { u8 slot, u32 charSn }` when inside Cash Shop
+        session.sendPacket(buildS2C103ShopSync(localSlot, targetChar.sn));
+      }
+      return true;
+    }
+
+    case C2S_OP.GACHAPON_SPIN:
+      handleGachaDraw(rt, session, r);
+      return true;
+
+    case C2S_OP.MAGIC_BASKET_SPIN:
+      handleBasketSpin(rt, session, r);
+      return true;
+
+    case C2S_OP.MAGIC_BASKET_QUERY_POOL:
+      rt.sendBasketPool(session);
+      return true;
+
+    case C2S_OP.MAGIC_BASKET_QUERY_CONTENTS:
+    case C2S_OP.MAGIC_BASKET_QUERY_ITEM: {
+      if (op === C2S_OP.MAGIC_BASKET_QUERY_ITEM && r.remaining >= 4) r.u32();
+      if (r.remaining >= 1) r.u8();
+      session.sendPacket(
+        buildS2C259BasketInfo([
+          { itemId: 2003, qty: 1 },
+          { itemId: 2002, qty: 1 },
+          { itemId: 2001, qty: 1 },
+          { itemId: 1001, qty: 10 },
+          { itemId: 1002, qty: 10 },
+        ]),
+      );
+      return true;
+    }
+
+    case C2S_OP.SINGLE_SERVER_ENTER_SHOP: {
+      const localSlot = r.remaining >= 1 ? r.u8() : 0;
+      if (!session.account || !session.activeChar) {
+        session.sendPacket(buildS2C261LobbySync(0));
+        return true;
+      }
+      if (localSlot < session.localChars.length) session.activeSlot = localSlot;
+      session.inShop = true;
+      session.sendPacket(buildS2C261LobbySync(1));
+      return true;
+    }
+
+    case C2S_OP.LEAVE_SHOP: {
+      session.pendingShopExit = false;
+      session.inShop = false;
+      const arg = r.remaining >= 1 ? r.u8() : 0;
+      const channelPeer =
+        session.role === "shop" && session.activeChar
+          ? rt.findOnlineByCharSn(session.activeChar.sn, session.id)
+          : undefined;
+      const activeRoomSn = session.roomSn ?? channelPeer?.roomSn ?? null;
+      let targetStage: ReturnType<typeof toStageId>;
+      if (arg >= STAGE_ID.SELECT_SERVER) {
+        targetStage = toStageId(arg);
+      } else if (activeRoomSn !== null) {
+        const rm = rt.ctx.rooms.getRoom(activeRoomSn);
+        targetStage = rm?.mode === ROOM_MODE.PRACTICE ? STAGE_ID.PREPARE_PRACTICE : STAGE_ID.PREPARE;
+      } else {
+        targetStage = STAGE_ID.LOBBY;
+      }
+      rt.redirectToStage(session, targetStage);
+      return true;
+    }
+
+    case C2S_OP.CHECK_USER_MARKET_AVAILABLE: {
+      if (r.remaining >= 1) r.u8();
+      if (r.remaining >= 1) r.u8();
+      session.sendPacket(buildS2C269UserMarketStatus(false)); // UserMarket disabled in TW feat 28=0
+      return true;
+    }
+
+    case C2S_OP.USER_MARKET_ENTER: {
+      if (r.remaining >= 1) r.u8();
+      if (r.remaining >= 1) r.u8();
+      session.sendPacket(buildS2C269UserMarketStatus(false));
+      return true;
+    }
+
+    case C2S_OP.USER_MARKET_LEAVE: {
+      if (r.remaining >= 1) r.u8();
+      const channelPeer =
+        session.role === "shop" && session.activeChar
+          ? rt.findOnlineByCharSn(session.activeChar.sn, session.id)
+          : undefined;
+      const activeRoomSn = session.roomSn ?? channelPeer?.roomSn ?? null;
+      let targetStage: ReturnType<typeof toStageId> = STAGE_ID.LOBBY;
+      if (activeRoomSn !== null) {
+        const rm = rt.ctx.rooms.getRoom(activeRoomSn);
+        targetStage = rm?.mode === ROOM_MODE.PRACTICE ? STAGE_ID.PREPARE_PRACTICE : STAGE_ID.PREPARE;
+      }
+      rt.redirectToStage(session, targetStage);
+      return true;
+    }
+
+    case C2S_OP.USER_MARKET_SEARCH: {
+      if (r.remaining >= 2) r.str();
+      if (r.remaining >= 2) r.u16();
+      if (r.remaining >= 1) r.u8();
+      session.sendPacket(buildS2C269UserMarketStatus(false));
+      return true;
+    }
+
+    case C2S_OP.EXCHANGE_CASH_TO_LUCCI: {
+      if (!session.account || !session.activeChar || r.remaining < 5) return true;
+      const localSlot = r.u8();
+      const cashToSpend = r.u32();
+      const targetChar = session.localChars[localSlot] ?? session.activeChar;
+      const prevLucci = rt.ctx.store.getCharacterBySn(targetChar.sn)?.lucci ?? targetChar.lucci;
+      const res = rt.ctx.store.exchangeCashForLucci(session.account.id, targetChar.sn, cashToSpend, 100);
+      if (!res.ok) {
+        const curCash = rt.ctx.store.getAccountById(session.account.id)?.cash ?? session.account.cash;
+        session.sendPacket(buildS2C198CashUpdate(curCash, 1));
+        session.sendPacket(buildS2C276ExchangeLucciResult(EXCHANGE_LUCCI_STATUS.ERROR, prevLucci, 0));
+        return true;
+      }
+      rt.syncAfterInventoryChange(session, targetChar.sn, false);
+      session.sendPacket(buildS2C198CashUpdate(res.newCash, 0));
+      session.sendPacket(buildS2C276ExchangeLucciResult(EXCHANGE_LUCCI_STATUS.OK, res.newLucci, 0));
+      pushShopLucciUpdate(rt, session, targetChar, prevLucci, res.newLucci);
+      return true;
+    }
+
+    case C2S_OP.GM_COMMAND: {
+      if (!session.account || !session.activeChar) return true;
+      const cmd = r.remaining >= 2 ? r.str() : "";
+      const arg = r.remaining >= 2 ? r.str() : "";
+      executeGmCommand(rt, session, cmd, arg, false);
+      return true;
+    }
+
+    default:
+      return false;
+  }
+}

@@ -1,0 +1,1053 @@
+# Crazy Arcade / 爆爆王 TW v22 (`CA.exe`) — 網路協定技術規格書
+
+- **伺服器實作技術棧**：**TypeScript + Bun 1.4.5 + SQLite**（統一常數/Opcode 權威註冊表：[`src/protocol/opcodes.ts`](src/protocol/opcodes.ts)）
+- **逆向工程分析來源**：`CA.exe` (x86 PE)、`CA.exe.c` (Hex-Rays 反編譯，714,339 行)、`DWK.dll`、`NDA.dll`、`NPA.dll`、`nmco3.dll`、`WFC.exe`、`NewPatcher.exe`、`stringtable.ini`、`esfn.ssd`、`filterstr.ssd`、`csysstr.ssd`、`Fx.idx`
+
+---
+
+## 快速目錄
+
+- [1. 客戶端建置資訊、區域旗標與輔助執行檔](#1-客戶端建置資訊區域旗標與輔助執行檔)
+- [2. 多 Socket 網路拓撲與封包路由規則](#2-多-socket-網路拓撲與封包路由規則)
+- [3. 封包訊框格式、密碼學、CRC 校驗與基礎型別](#3-封包訊框格式密碼學crc-校驗與基礎型別)
+- [4. Stage 狀態機與完整生命週期流程](#4-stage-狀態機與完整生命週期流程)
+- [5. 完整 S2C（Server -> Client）封包目錄](#5-完整-s2cserver---client封包目錄)
+  - [5.1 連線問候 / 型別化 / 握手封包](#51-連線問候--型別化--握手-s2c) · [5.2 登入與選服階段](#52-登入與選服階段cloginstage-cloginstagechina-cselectserverstage-ccreditstage) · [5.3 全域 CStage 處理器](#53-cstage-全域處理器與-5-大全域元件分派器) · [5.4 大廳 / 待機室 / 交易室](#54-cchatstage-csessionstage-cchattingstage-clobbystageguild-cpreparestageguildpractice) · [5.5 對戰階段 TCP 與 UDP](#55-cgamestage-tcpcnetsyncmanccomponent-觀察者與-cgamestage-udp) · [5.6 商城 / 市集 / 交易場](#56-cshopstagenew-cusermarketstage-與-cexchangestage)
+- [6. 完整 C2S（Client -> Server）封包目錄](#6-完整-c2sclient---server封包目錄)
+  - [6.1 認證與頻道切換 (0..47)](#61-認證重連角色與頻道切換-c2s-047) · [6.2 社交大廳與待機室 (64..106)](#62-社交大廳房間與對戰準備-c2s-64106-150-261) · [6.3 對戰中 TCP 與 UDP (107..153)](#63-對戰中-tcp-與-udp-c2s-107153-udp-05) · [6.4 商城、轉蛋與雜項 (269..338)](#64-商城轉蛋公會市集與雜項-c2s-269338)
+- [7. 核心共用封包結構](#7-核心共用封包結構)
+- [8. 伺服器架構與 `CA.exe` 一致性實作備忘](#8-伺服器架構與-caexe-一致性實作備忘)
+- [附錄 A：`CA.exe` 原始 S-Box 對照表 (`byte_923D10` & `byte_924D10`)](#附錄-acaexe-原始-s-box-對照表byte_923d10--byte_924d10)
+
+---
+
+## 1. 客戶端建置資訊、區域旗標與輔助執行檔
+
+### 1.1 台版 v22 基本識別與常數
+`CA.exe` 內所有網路分支、字串編碼與 UI 功能開關皆讀取自區域設定單例 `dword_974D78`：
+
+| 屬性 | 數值 | 對應來源 / 符號 |
+| :--- | :--- | :--- |
+| 區域名稱 | `"taiwan"` | `sub_5CE83C` (`L418024`) |
+| 區域位元遮罩 (`*dword_974D78`) | `8`（`1=韓國, 2=日本, 4=中國, 8=台灣, 16=英語, 32=泰國, 64=越南`） | `sub_5CDBD9(mask)` (`0x5CDBD9`) |
+| 協定 / 客戶端版本 | `22` | `sub_5A9E45()` (`L383078`) |
+| 字串編碼 | Windows Code Page `950`（繁體中文 Big5 / CP950） | `MultiByteToWideChar` / `.ssd` 資料檔 |
+| 更新伺服器基底網址 | `http://tw.patch.bnb.gamania.com/bnb/` | `L385948` / `NPA.dll` |
+| 單例互斥鎖（Mutex） | `CA/FxClientMutex` | `WinMain` (`L382996`) |
+| 登錄檔路徑 | `HKLM\SOFTWARE\MPlay\Crazy Arcade` | `L373431` |
+| 命令列啟動參數 | 選填 `/GID:<token>` | `WinMain` (`L383026`) |
+
+> **重要區別（`sub_5CDBD9` vs `sub_5CEA88`）**：
+> - `sub_5CDBD9(bitmask)` 檢查**區域位元遮罩**（台灣為 `8`；`1|8|64 = 73` 會執行 `WFC.exe`）。台灣版**永遠不會**觸發 `sub_5CDBD9(2)`（日本 Passport Token）、`sub_5CDBD9(4)`（中國 EKey/身分證）或 `sub_5CDBD9(64)`（越南 GI 登入）。
+> - `sub_5CEA88(feature_id)` 檢查**各區功能開關表**（`sub_5CEE8E` 中的 `case 8`，位於 `L418428..418450`）。
+
+### 1.2 台版啟用中的功能旗標 (`sub_5CEA88`)
+台灣版（`case 8`）共啟用 **22 個功能 ID**：
+
+```text
+{ 0, 1, 2, 7, 9, 10, 11, 14, 15, 16, 17, 19, 20, 21, 22, 24, 29, 30, 31, 33, 34, 35 }
+```
+
+台版停用（`false`）的旗標：`3, 4, 5, 6, 8, 12, 13, 18, 23, 25, 26, 27, 28（跳蚤市場 UserMarket）, 32（CheckLadderRestrict）`。
+
+影響台版封包格式的重要旗標：
+- **`1`**：現金商城換裝 / 欄位同步（`C2S 303`）
+- **`7, 9`**：在登入 `S2C 4`（`sub_5D9F00` -> `sub_5CC5C1`）、`PlayerPacket`（`sub_4A42E8`）、`PUserInfoResult`（`S2C 70`）與 `GameResult`（`S2C 148`）中附加擴充任務 / 等級獎勵欄位
+- **`10`**：聊天氣球 / 大聲公權限檢查（`sub_4A9245`）
+- **`11`**：登入 `S2C 4` 附加額外 `CUser` 欄位（`sub_5D9F0B`）
+- **`15`**：`CPrepareStage` 進房（`S2C 113`）與 `CSetPlayerPacket` 附加情侶字串欄位
+- **`17`**：`S2C 11` 與 `S2C 148` 附加額外伺服器清單 / 商店詮釋資料
+- **`22`**：啟用全域子分派器 `sub_5C279C`（`S2C 199, 257, 258, 259`）與 `CStage+192`（`S2C 13` 旗標）
+
+### 1.3 輔助 DLL 與執行檔
+| 檔案 | 用途 | 與網路協定之關聯 |
+| :--- | :--- | :--- |
+| `CA.exe` | 主程式客戶端 | 負責**所有** TCP/UDP 訊框、S-Box、串流加密 `0x63CAACE3`、CRC8/CRC32 與各 Stage 封包處理。 |
+| `DWK.dll` | 鍵盤鉤子 | 僅匯入 `KERNEL32`/`USER32`（`InstallDWK`/`UninstallDWK`），無任何網路邏輯。 |
+| `WFC.exe` | Windows 防火牆設定 | 當 `sub_5CDBD9(73)` 為真時於啟動呼叫（放行 `CA.exe`、`Patcher.exe`、`fx\fx.exe`）。 |
+| `NPA.dll` | Nexon Patch Agent | HTTP/FTP 更新下載器（`Patch\Info`、`Patch\Script`、zip 1.00）。 |
+| `NDA.dll` | Nexon Direct/Data Agent | 區網鄰居探測輔助模組；未由 `CA.exe` 直接匯入。 |
+| `nmco3.dll` / `NMCOSrv.exe` | Nexon Messenger 3 | `CA.exe` 匯入 25 個 `NMCO*`/`NMGS*`/`NMCS*` 函式；本地 IPC 社群介面（`@gamania.bnb`），核心遊戲伺服器不需依賴。 |
+| `CA.exe` 內 `WinINet` | 舊式網頁輔助 | HTTP `HTTPDOWN` / `HttpSendRequestEx`（上傳 `avatar.gif`；CN 專用 `ProtectAdd.asp` 在台版未使用；`X-IGA-REQUEST`/`X-IGA-RESPONSE` 廣告標頭）。 |
+
+---
+
+## 2. 多 Socket 網路拓撲與封包路由規則
+
+`CMainSystem`（`dword_929D6C`）在主迴圈 `sub_5AD7DE`（`L386384`）中同時驅動 **4 條網路通道**：
+
+```text
+CA.exe (CMainSystem)
+ ├── [0x400] Primary TCP      ──> Login(:27015) / Game(:27020)    [Connect deg0 問候 -> Base deg2/3]
+ ├── [0x401] GuildIcon TCP    ──> GuildIcon(:27026)               [Base deg0 問候 -> Base deg2/3]
+ ├── [0x403] Dedicated Shop   ──> Shop(:27025) (或走 Primary TCP) [Base deg0 問候(u8 11) -> Base deg2/3]
+ └── [0x406] Game / NAT UDP   ──> Login+1(:27016) / Game+1(:27021) [MTUDP sub-frames + CRC8]
+```
+
+| 通道 | 視窗訊息 | 管理器 / 全域指標 | 用途 | 訊框格式 |
+| :--- | :---: | :--- | :--- | :--- |
+| **1. 主連線 TCP** | `0x400` | `CNetworkFacade` (`dword_92E2E8`), `CClientSocket` (`+40`) | 登入、選服、大廳、房間、對戰 TCP、聊天、交易 | `Connect`（問候）-> `Base` |
+| **2. 公會圖示 TCP** | `0x401` | `*(CMainSystem+96)`，端點存於 `dword_92A1BC` (`sub_5AD559`) | 抓取公會 `.i16` 圖示（`C2S 27`, `S2C 65`） | `Base`（`deg 0` 問候）-> `Base` |
+| **3. 獨立商店 TCP** | `0x403` | `*(CMainSystem+104)` (`sub_5AA410`) | 當 `*(CMainSystem+228) == 0` 時處理商城/轉蛋/魔力籃 | `Base`（`deg 0` 問候 + `u8 11`）-> `Base` |
+| **4. 對戰 / NAT UDP** | `0x406` | `dword_9731E8` (`MTUDPClient`) & `Time_1` (`CUDPPeerMan` / `MTUDPPeer`) | 登入 NAT 探測（`login+1`）、P2P 對戰（`0..4`）、`sub_4ED400` 進場同步與伺服器中繼（`game+1`） | `MTUDP` 子訊框（`len+1`, payload, `crc8`） |
+
+### 2.1 傳輸路由規則（`sub_5AA68F`、GuildIcon、重連切換）
+1. **商店連線模式（`sub_5AA68F`, `L383851`）**：
+   - `CLobbyStage` / `CPrepareStage` / `CSessionStage` 收到 **`S2C 48`**（`sub_4B9CED` / `sub_4B71A3` -> `sub_529E8D`），包含 `{ u8 ok, u8 flag, u32 srv_key, u32 shop_ip, u16 shop_port }`。
+   - 若 `shop_ip != 0 && shop_port != 0`，客戶端透過 `sub_5AA410` 連線至 Shop TCP（`0x403`），收到 **`Base 0` 問候**（`CReceivedPacketBase` -> `CStage::sub_4B9CE2` -> `sub_52A23C`，尾端檢核 `u8 == 11`）後，在 Shop TCP 發送 **`C2S 38`**，並在主 TCP 發送 **`C2S 318`**（`mode == 2` 時）。
+   - 若為單伺服器模式（`*(CMainSystem + 228) != 0` / `S2C 263 flag=1`）或未連線 Shop TCP，`sub_5AA68F` 會自動改走主 TCP（`CNetworkFacade`）。
+2. **公會圖示 TCP（`0x401`, `sub_5AD559`, `L386228`）**：
+   - 連線至 `dword_92A1BC` 中的位址（先試 `htons(port)` 再試 `ntohs(port)`）。透過 `*(CMainSystem+96)` 發送 **`C2S 27`**（`{ u32 guild_id, u16 ver }`），而 **`C2S 28`** 則走主 TCP 備援。
+3. **伺服器 / 頻道切換（`S2C 7`, `C2S 5`, `C2S 6`, `C2S 0`）**：
+   - 選服（`C2S 5`）回傳 **`S2C 7`** `{ u8 status, u8 ch_flag, u32 srv_key, u32 ip, u16 port }`。
+   - 換頻 / 重連切換（`S2C 7` `sub_4B7B3E`）回傳 `{ u8 ok, u8 ch_flag, u32 srv_key, u32 ip, u16 port }`。
+   - 客戶端關閉原主連線 TCP（`sub_5D843E`），開啟新連線到 `(ip, port)`，收到 `Connect` 問候後送出 **`C2S 6`**（`sub_5D893D` / `sub_5D8A3F`）或 **`C2S 0`**（`sub_5A1E40`）。
+4. **收包分派順序（`CMainWnd::sub_5AF822`, `L388458`）**：
+   - 每個 TCP 封包（`Primary`、`GuildIcon`、`Shop`）重置讀取指標 `a2[7] = 0` 後依序經過：
+     1. `dword_974D98`（`sub_5AF7F0` -> `sub_5AF34A`，查 `dword_975868` 型別表；`CA.exe` 內為 0 項）
+     2. `dword_92E708`（`sub_5AF7BE` -> `sub_5AF30E`，查 `dword_92E710` 型別表：**`S2C 70` `PUserInfoResult`** 與 **`S2C 183` `PTimebombServer`**）
+     3. `CurStage->vtable[+184](a2)` -> Stage 繼承鏈 -> `CStage::sub_4BDBF5` -> 5 大全域元件子分派器（`LABEL_14`）。
+
+---
+
+## 3. 封包訊框格式、密碼學、CRC 校驗與基礎型別
+
+`CA.exe` 封包內所有整數預設為 **Big-Endian（大端序）**，明確標註 `LE` 者例外。以下演算法皆直接反組譯 `CA.exe` 機器碼並通過自動化雙向測試驗證。
+
+### 3.1 Socket 參數與滾動金鑰握手（`CClientSocket`, `0x7BF61C`）
+`CClientSocket::possible_ctor_or_dtor`（`0x5789C0`）初始化 `CPacketSocket`：
+- 傳送緩衝區：`0x1FFFE`（131,070 B）；接收緩衝區：`0xC000`（49,152 B）
+- `sub_699A30(send_base=102, xor_bias=192, magic_231=231)`：設定 `recv_base = 102`、`send_base = 102`、`xor_bias = 192`、`magic = 231`。
+- `sub_699A50(recv_key=40, send_key=40, recv_step=3, send_step=3)`：
+  - `recv_key = 40`, `send_key = 40`, `recv_key_step = 3`, `send_key_step = 3`
+  - 初始保護等級：**`recv_degree = 0`**、**`send_degree = 0`**
+
+#### 握手金鑰排程（`sub_699AB0` / `sub_699B20`, `0x699AB0..0x699B46`）
+設 `seed_byte`（`0..15`）為伺服器分配給此連線的會話種子：
+
+> **重要限制（`0..15`）**：由於 `byte_923D10` 與 `byte_924D10` 各只有 **16 列 × 256 位元組**，伺服器選取的 `seed_byte` **必須落在 `[0, 15]`** 內，否則 S-Box 索引 `seed_byte * 256 + x` 會越界！
+
+1. **Server -> Client 初始問候（`Connect` op `0`, `deg = 0`, `recv_degree == 0`）**：
+   - 伺服器挑選 `seed_byte`（例如 `5`）並計算首個位元組 `byte0`：
+     ```ts
+     byte0 = ((seed_byte + 192) ^ (102 + 40)) & 0xFF; // 例如 seed=5 -> 0x4B
+     ```
+   - 客戶端收到問候封包（`use_sbox = (recv_degree != 0) = false`, `[+0x78] == 0`）：
+     - 反推出 `seed_byte = ((byte0 ^ (102 + 40)) - 192) & 0xFF`。
+     - 存入 `this->seed_byte` 並將 `[+0x78]` 設為 `1`。
+     - **關鍵細節**：即使問候封包本身是 `deg 0`，客戶端仍會**將 `recv_key += 3`（`40 -> 43`）**！（`0x699d49`）
+2. **後續所有 S2C 封包**：
+   - 伺服器輸出 `byte0 = ((seed_byte + 192) ^ (102 + srv_send_key)) & 0xFF`，接著 `srv_send_key += 3`。
+   - 客戶端驗證 `wire[0] == ((seed_byte + 192) ^ (102 + recv_key)) & 0xFF`（不符回傳錯誤碼 `6`），接著 `recv_key += 3`。
+3. **所有 C2S 封包**（客戶端 `send_key` 從 `40` 起跳，每發一個封包遞增 `3`）：
+   - 客戶端計算 `wire[0] = ((seed_byte + 192) ^ (102 + cli_send_key)) & 0xFF`（`0x699B20`），接著 `cli_send_key += 3`。
+   - 伺服器同步驗證並遞增 `srv_recv_key += 3`。
+
+### 3.2 收發加密等級不對稱與升級規則
+- **客戶端傳送（`C2S`）**：
+  - `CSendPacket` 建構子（`0x57B628`, `0x57B65B`, `0x57B68E`, `0x57B69C`）固定使用 TCP **`deg = 2`**！
+  - `CSendPacketUDP`（`0x57B6FA`, `0x57B72D`）固定使用 UDP **`deg = 0`**！
+- **伺服器傳送（`S2C`）**：
+  - **初始問候**（`Connect` op `0`, `sub_5D8B10`）：此時客戶端 `recv_degree == 0`，伺服器**必須**回傳 **`Connect` `deg = 0`**（總長 `P + 3`，`use_sbox = 0`）。GuildIcon 連線則預期 **`Base` `deg = 0`**（總長 `P + 4`，`use_sbox = 0`）。
+  - **問候結束後**（`sub_5D8B10` `L426174` / `sub_5A1E40` `L375913`）：客戶端會立即呼叫 `vtable[+28](3)` 將 **`recv_degree` 升為 `3`**。
+  - 因此問候之後**所有 S2C TCP 封包都必須使用 `deg = 3`**（`Base` 訊框，總長 `P + 7`，附帶 CRC-8 結尾），否則客戶端無法解包。
+
+### 3.3 訊框格式（`Base` vs `Connect`）
+設 `P` 為序列化後的 payload 長度（包含 opcode：`Base` 前 2 位元組為 `u16 BE`，`Connect` 前 1 位元組為 `u8`），`cipher_key = seed_byte`（`0..15`）。
+
+#### `Base` 訊框（`CReceivedPacketBase` / `CSendPacketBase` — 所有一般 TCP 通訊）
+| 等級 | 總封包長度 | 表頭（Header） | 內容區（Payload） | 檢查碼尾綴（Trailer） |
+| :--- | :--- | :--- | :--- | :--- |
+| **`deg = 0`** | `P + 4` | `[0]=byte0`, `[1]=0x00`, `[2..3]=BE u16(P)` | `[4 .. 4+P-1]` 明文（受 `use_sbox` 影響） | 無 |
+| **`deg = 1`** | `P + 8` | `[0]=byte0`, `[1]=0x00`, `[2..3]=BE u16(P ^ 0xA569)` | `[4 .. 4+P-1]` **StreamCipher(plain, key)** | `[4+P .. 7+P] = BE u32(CCRC32(key, encrypted))` |
+| **`deg = 2`** *(C2S)* | `P + 5` | `[0]=byte0`, `[1]=0x00`, `[2..3]=BE u16(P ^ 0xA569)` | `[4 .. 4+P-1]` **StreamCipher(plain, key)** | `[4+P] = CCRC8(key & 0xFF, encrypted)` |
+| **`deg = 3`** *(S2C)* | `P + 7` | `[0]=byte0`, `[1]=0x00`, `[2..5]=BE u32(P ^ 0x96CA5395)` | `[6 .. 6+P-1]` **StreamCipher(plain, key)** | `[6+P] = CCRC8(key & 0xFF, encrypted)` |
+
+#### `Connect` 訊框（`CReceivedPacketConnect` / `CSendPacketConnect` — TCP 問候專用）
+結構與 `Base` 相同，但**省略 `[1] = 0x00`**，所有位移減 1（總長為 `P+3, P+7, P+4, P+6`）：
+- **`Connect deg = 0`**（Server -> Client 問候）：`[0]=byte0`, `[1..2]=BE u16(P)`, `[3 .. 3+P-1]=plain_payload`（首個位元組為 `u8 op = 0x00`），總長 `P + 3`。
+- **`deg = 0` 與 `use_sbox` 細節**（`0x695e66` / `0x696410`）：當 `deg == 0` 且 `socket_degree != 0` 時，`Base` 會對 `[4..5]` 的 opcode 做 `SBox923[seed][op]` 查表替換；而當 `socket_degree == 0`（如問候階段）時則直接為明文。
+
+### 3.4 串流加密演算法（`0x695B00` 加密 / `0x695BA0` 解密）
+以 **32-bit unsigned Little-Endian** dword 為單位就地運算（`key = seed_byte`）：
+```ts
+// 加密 (0x695B00)
+let k = (key ^ 0x53351D9C) >>> 0;
+let prevPlain = 0;
+let off = 0;
+while (off + 4 <= len) {
+  const p = plain.readUInt32LE(off);
+  let c: number;
+  if (off === 0) {
+    c = (p ^ k) >>> 0;
+  } else {
+    k = (k - 0x63CAACE3) >>> 0;
+    c = (k ^ p ^ prevPlain) >>> 0;
+  }
+  out.writeUInt32LE(c, off);
+  prevPlain = p;
+  off += 4;
+}
+if (off < len) {
+  const tail = off === 0 ? k : prevPlain;
+  for (let j = 0; off + j < len; j++) {
+    out[off + j] = plain[off + j] ^ ((tail >>> (j * 8)) & 0xFF);
+  }
+}
+```
+解密（`0x695BA0`）為其精確逆運算（`off=0` 取 `p = c ^ k`；`off>=4` 執行 `k = (k - 0x63CAACE3) >>> 0; p = c ^ k ^ prevPlain`；尾端不足 4 位元組改用 `prevPlain` 或 `k`）。
+
+### 3.5 CRC 校驗（`CCRC32` `0x668DE0` 與 `CCRC8` `0x668EF0`）
+> **常見陷阱提醒**：`CA.exe` 的 `CCRC32` 採用 **MSB-first（非反轉）**、**無結尾反相（no final ~crc）**、且 **`init = key`（`seed_byte`）**，與標準 `zlib.crc32` 完全不同！
+
+```ts
+// CCRC32 (0x668DE0 / 0x668E80) — 多項式 0x04C11DB7 MSB-first，初始值 = key，無結尾 ~crc
+const crc32Table = new Uint32Array(256);
+for (let c = 0; c < 256; c++) {
+  let a = (c << 24) >>> 0;
+  for (let i = 0; i < 8; i++) a = (a & 0x80000000) ? (((a << 1) ^ 0x04C11DB7) >>> 0) : ((a << 1) >>> 0);
+  crc32Table[c] = a;
+}
+export function ccrc32(init: number, data: Uint8Array): number {
+  let crc = init >>> 0;
+  for (let i = 0; i < data.length; i++) crc = ((crc << 8) ^ crc32Table[((crc >>> 24) ^ data[i]) & 0xFF]) >>> 0;
+  return crc >>> 0;
+}
+
+// CCRC8 (0x668EF0 / 0x668F90) — 多項式 0x07 (0x107) MSB-first，初始值 = key & 0xFF（MTUDP 為 0）
+const crc8Table = new Uint8Array(256);
+for (let c = 0; c < 256; c++) {
+  let a = c;
+  for (let i = 0; i < 8; i++) a = (a & 0x80) ? (((a << 1) ^ 0x107) & 0xFF) : ((a << 1) & 0xFF);
+  crc8Table[c] = a;
+}
+export function ccrc8(init: number, data: Uint8Array): number {
+  let crc = init & 0xFF;
+  for (let i = 0; i < data.length; i++) crc = crc8Table[crc ^ data[i]];
+  return crc;
+}
+```
+
+### 3.6 基礎資料型別編解碼（`deg 0` vs `deg 1..3`）
+在解密後的 payload 中，若封包等級屬於 `deg in {1, 2, 3}`，每個基礎欄位的讀寫還會再套用一層**靜態 XOR 遮罩**（`deg == 0` 如 UDP 0..4 或問候封包則無遮罩）：
+
+| 型別 | `deg == 0` 格式 | `deg in {1, 2, 3}` 格式 | 備註 |
+| :--- | :--- | :--- | :--- |
+| `u8` | `v` | `v ^ 0x5A` | `sub_669220` / `sub_6693B0` |
+| `u16` | `BE(v)` | `BE(v ^ 0xA569)` | `sub_669230` / `sub_6693C0` |
+| `u32` | `BE(v)` | `BE(v ^ 0x96CA5395)` | `sub_669250` / `sub_6693E0` |
+| `u64` | `BE(hi32) \|\| BE(lo32)` | `BE(hi32) \|\| BE(lo32 ^ 0x71B18589)`（無實際呼叫者） | `sub_669270` / `sub_669410` |
+| `raw[N]` | `bytes[N]` | `bytes[N]` **不套用遮罩** | `sub_695710` / `sub_697640`（`f64 LE`、`HWID`、`bitfield3`） |
+| `str` | `u16_enc(len) \|\| bytes` | `u16_enc(len) \|\| sub_6692F0(bytes)`（`sub_669490` 解碼） | 繁中 Big5 / CP950 |
+| `enc_str(k)` | `u16_enc(len) \|\| StreamCipher(bytes, k)` | `u16_enc(len) \|\| StreamCipher(bytes, k)` | 常用固定 key：`0x11223344`、`0x44332211`、`0xAABBCCDD` |
+| `smart_stream` | `raw` (`0x18...`) | `u32_enc(len) \|\| raw(0x18...)` | `sub_6967D0` / `sub_697660` (`CISmartStream`) |
+
+#### 字串緩衝遮罩 `sub_6692F0` / `sub_669490`（`deg 1..3` 專用）
+- **編碼（`sub_6692F0`）**：
+  1. `rem >= 4`：以 `LE u32` 讀出 4 位元組 `val`，再以 **`BE(val ^ 0x96CA5395)`** 寫回。
+  2. `rem >= 2`：以 `LE u16` 讀出 2 位元組 `val`，再以 **`BE(val ^ 0xA569)`** 寫回。
+  3. `rem == 1`：寫入 `buf[off] ^ 0x5A`。
+- **解碼（`sub_669490`）**：依相同分段長度反轉位元組序並 XOR 還原為 `LE` 原文。
+
+#### `CISmartStream`（`0x18`）與 `ssi1` 檔案容器（`sub_6984C0`, `sub_6985C0`, `sub_6989C0`）
+- **`0x18` Smart Stream**（`CISmartStream`）：
+  - `+0`：`u8 = 0x18` (`24`)
+  - `+1..+4`：`u32 LE rem`（後續資料總長度）
+  - `+5`：`u8 comp_flag`（`0` = 原文 `rem-1` 位元組；`1` = `u32 LE uncomp_len` + `zlib 1.1.4` deflate 串流）
+  - 版本雜湊（`C2S 0, 276, 278, 281` / `S2C 16` 檢查用）：`adler32(smart_stream[5..5+rem], 0)`（`sub_6984B0` -> `sub_658610`）。
+  - 內部字串格式（`sub_6997B0` `CISmartStream::DecodeStr`）：**`u32 LE` 位元組長度** + CP950 位元組（有別於 TCP `Base` 封包的 `u16 LE`）。
+- **`ssi1` 磁碟檔案格式**（`stringtable.ini`, `esfn.ssd`, `filterstr.ssd`, `csysstr.ssd`, `fxstock.ini`, `packagemap.ini`, `fxdynimginfo.ssd`, `fxdynmapinfo.ssd`, `multisvr.ssd`, `qmarksfn.ssd`）：
+  - `+0..+3`：`"ssi1"`
+  - `+4..+7`：`u32 LE adler32(file[8:], 0)`
+  - `+8..`：`0x18` Smart Stream（總長 `13 + rem`）。
+
+### 3.7 `MTUDP` 與 `CUDPPeerMan` UDP 訊框格式（`0x693100`, `0x5EBF73`, `0x5EC943`）
+無論是登入/階級探測（`MTUDPClient`，`tcp_port + 1`）或對戰 P2P / 中繼（`MTUDPPeer`，`game_port + 1`），每個 UDP 封包皆由 1 個或多個連續的 **`MTUDP` 子訊框**組成：
+
+```text
++---------------+-----------------------------+----------+
+| u8 len_plus_1 | payload (len_plus_1 - 1 B)  | u8 crc8  |
++---------------+-----------------------------+----------+
+   1 .. 255       最多 254 bytes                ccrc8(0, frame[0 .. len_plus_1 - 1])
+```
+
+接收端（`MTUDPPeer::sub_5EBF73`）檢查 `ccrc8(0, frame[0 .. len_plus_1]) === 0`。
+
+1. **NAT 與階級檢測探測（`MTUDPClient` -> `tcp_port + 1`）**：
+   - **登入 NAT 探測**（`CLoginStage::sub_567B0F` -> `loginPort + 1`）：送出 `00 05`（wire `03 00 05 a6`），伺服器回傳 `00 02`（`sub_565CC6`，wire `03 00 02 b3`）。
+   - **階級/對戰 UDP 檢測**（`CCheckLadderRestrict::sub_55F708` `L314627` -> `gamePort + 1`）：payload 開頭為 `u16 LE = 5`（`05 00 ...`），伺服器回傳 `05 00`（`CStage::sub_4B9743` 驗證 `u16 LE == 5`）。
+2. **對戰進場同步與 P2P / 中繼（`CUDPPeerManBase` -> `gamePort + 1` / `0x406`）**：
+   - **進場伺服同步（`CGameStage::sub_4ED400`, `L212739`）**：進入 `Stage 13` 後立即發出並每 `1000ms` 重送直到收到 `S2C 136`：
+     `[u16 BE 1][u32 BE charSn][u16 BE roomIdx][u32 BE roomKey][...stats]`（`sub_669020`/`sub_669030` 大端序）-> 伺服器回傳 `[0x04]` 並推進 `S2C 135`/`136`/`137`（伺服器亦相容舊式測試 LE 訊框，並精確核對 `roomIdx` 與 `roomKey` 避免與 `0x0001_xxxx` 中繼碰撞）。
+   - **直接 P2P / 同儕互傳（`sub_5EC943` / `sub_5ECA87`）**：
+     - `[0x00, 0x00, my_slot]`（`sub_5EC195`）或 `[0x00, 0x01, my_slot]`（`sub_5EC1FF`）：打洞 / 心跳（單一 Session 重綁埠號時自動淘汰舊 `ip:port` 對應）。
+     - `[0x01, sender_slot, ...CSendPacketUDP]`：遊戲動作 UDP（`deg 0`，`CSendPacketUDP` 以 BE `u16` opcode `0..4` 開頭）。中繼端核對已綁定發送端 `sessionOwnsSlot(sender_slot)`（防堵跨格冒用或阻斷收訊），`sub_5EC943` 確認 `sender_slot <= 12` 後剝離前 2 位元組並交給 `CGameStage::sub_4ECF93`。
+     - `[0x04]`：伺服器 UDP 保活確認（`sub_5ECA51` 更新 `*(this+476)`）。
+   - **伺服器中繼包裝（`CUDPPeer::sub_5EC374`, `L443875`，在 `C2S 149` / `S2C 125` 之後）**：
+     - 在 `[0x00/0x01, ...]` 前面附加 8 位元組標頭：**`[u32 BE sender_char_sn][u32 BE dest_char_sn][...inner_payload]`**（`*(peer+80) = myCharSn`, `*(peer+84) = peerCharSn`）。中繼端僅於雙方位於同一 `roomSn` 時依據 `dest_char_sn` 查表轉發 `inner_payload` 給對方（同時相容舊式測試格式 `[u32 BE dst_ip][u32 BE dst_port]`）。
+
+---
+
+## 4. Stage 狀態機與完整生命週期流程
+
+### 4.1 Stage ID 對照表（`CMainWnd`, `L387881..388040`）
+| Stage ID | 類別名稱 | 大小 | 用途 |
+| :---: | :--- | :---: | :--- |
+| `0` | `CTitleStage` | `0x114` | 開場標誌 / 啟動過場 |
+| `1` | `CLoginStage` *(TW)* / `CLoginStageChina` *(CN)* | `0x1A34` / `0x9804` | 帳號密碼登入、自動登入與伺服器清單請求 |
+| `3` | `CCreditStage` | `0xD14` | 製作團隊畫面（`S2C 7` 離開） |
+| `10` | `CSelectServerStage` | `0x5674` | 伺服器 / 頻道選擇與重導向 |
+| `11` | `CLobbyStage` / `CLobbyStageGuild` *(ch type 77)* | `0x69FC` / `0x6A6C` | 頻道大廳、房間清單、聊天、快速加入 |
+| `12` | `CPrepareStage` / `CPrepareStageGuild` *(ch type 77)* | `0x8EE4` / `0x9018` | 一般待機室（準備、選圖、模式、配裝） |
+| `13` | `CGameStage` | `0x12908` | 實際對戰中（TCP + P2P/中繼 UDP） |
+| `14` | `CShopStageNew` | `0x1B9D8` | 現金商城、小屋衣櫃、轉蛋、魔力籃 |
+| `17` | `CChattingStage` | `0x79C4` | 1:1 / 群組聊天室 |
+| `18` | `CExchangeStage` | `0x41B8` | 玩家 1:1 道具 / Lucci 交易室 |
+| `19` | `CPrepareStagePractice` | `0xB4E8` | 練習模式待機室（支援 AI 機器人） |
+| `20` | `CUserMarketStage` *(台版停用；feat 28)* | `0x21858` | 跳蚤市場 / 拍賣場 |
+
+### 4.1.1 房間 / 遊戲模式常數（`RoomMode` — `CGameStage::sub_4F8260`, `L221743..221828`）
+| Mode ID | 名稱 (`ROOM_MODE`) | 元件 / 說明 |
+| :---: | :--- | :--- |
+| `0` | `NORMAL` | 一般對戰 / 經典爆爆王（含個人/隊伍賽） |
+| `1` | `KART` | 跑跑競速模式 |
+| `2` | `BULA` | `CBulaComponent` — 圈地佔領模式（`C2S 139/140 -> S2C 179/178`） |
+| `3` | `EVENT_2004` | `CEvent2004Component` — 活動模式（`S2C 131`） |
+| `4` | `RABBIT_CATCH` | `CRabbitCatchComponent` — 抓兔子模式（`S2C 155`） |
+| `10` | `SURVIVAL` | `CSurvivalComponent` — 生存模式（`S2C 152/159`，`S2C 148` 格位 `+2B`） |
+| `11` | `HEDGEHOG` | 刺蝟模式 |
+| `12` | `CAPTAIN` | 隊長模式（同色首人為隊長，`S2C 148` 格位 `+u8, i32`） |
+| `13` | `TIMEBOMB` | `CTimebombComponent` — 限時炸彈模式（`C2S 146 -> S2C 183`） |
+| `14` | `STAGE_CLEAR` | `CStageClearComponent` — 怪物 / 合作過關（`C2S 153 -> S2C 148/153`） |
+| `15` | `PRACTICE` | `CPracticeComponent` — 練習模式（`Stage 19`, AI 難度 `1..31`） |
+
+### 4.2 端對端連線流程說明
+
+#### 流程 A：登入伺服器 -> 認證 -> 選擇伺服器 / 頻道（`sub_5D8B10` -> `CLoginStage` -> `CSelectServerStage`）
+1. 客戶端連入登入伺服器主 TCP（`0x400`，讀取自 `multisvr.ssd` 或 `/addr`）。
+2. **Server -> Client**：發送 `Connect` `deg 0` op `0`：`{ u8 op=0, u16 ver=22, u16 min_ver=22, u32 sock_key, deg0_str client_ip, u8 has_ext(=0) }`。驗證版本通過後客戶端將 **`recv_degree` 升為 `3`**。
+3. **Client -> Server**：發送 **`C2S 2`**（`sub_5D8BD8`, `deg 2`）：`{ u8 count(1|2), count * [ enc_str(id, 0x11223344), enc_str(pw, 0x44332211) ], raw[16] hwid, u32 pcbang_tag }`。
+4. **Server -> Client**：回傳 **`S2C 4`**（`sub_567400`, `deg 3`）：
+   - `status = 0`（成功）-> `sub_566E08`（`u16 auth_flag!=0`, `u8 cnt`, `cnt * 16 角色欄位`, `6` 尾端位元組與 **`sub_5CC5C1` `u32 0`**）。
+   - `status = 1`（密碼錯或未註冊）、`2`（`ErrLoginAlready` 重複登入 -> 客戶端送出 `C2S 10` 強制踢除前連線）、`4`（停權：`u8 type, u16 unbanMonth, u16 unbanDay`（UTC+8））。
+5. **Client -> Server**：於 `sub_566E08` 結尾立即發送 **`C2S 9`**（`{ u32 channel_crc }`），同時啟動 UDP NAT 探測。
+6. **Server -> Client**：依序送出 **`S2C 10`**（`channel2_??.ssd` SmartStream，`chType = 10 | 18`）、**`S2C 12`**（`u16 cnt, cnt * u16 online`）、**`S2C 11`**（觸發轉換至 `Stage 10` `CSelectServerStage`）。
+7. **Client -> Server**：選頻道送出 **`C2S 5`**（`{ u8 chType, u32 chIdx_0based }`）。
+8. **Server -> Client**：回傳 **`S2C 7`**（`{ u8 status=3, u8 chType, u32 chIdx, u32 dest_ip, u16 dest_port }`）。
+
+#### 流程 B：切換頻道與資源檢查（`sub_5A1E40` + `sub_5D893D`）
+1. 客戶端關閉登入 TCP，改連至 `S2C 7`（或 `S2C 21`）指定的主頻道 TCP `(ip, port)`。
+2. **Server -> Client**：發送 `Connect` `deg 0` op `0`，客戶端升級 `recv_degree = 3`。
+3. **Client -> Server**：發送 **`C2S 6`**（`sub_5D893D` / `sub_5D8A3F`）或開機資源驗證 **`C2S 0`**（`sub_5A1E40`: `{ u32 dynimg_ver, u32 csysstr_ver, u32 multisvr_ver, u32 filterstr_ver }`）。
+4. **Server -> Client**（回應 `C2S 0`）：依序送出 **`S2C 189`**（`fxdynimginfo.ssd`）、**`S2C 2`**（`csysstr.ssd`）、**`S2C 1`**（`multisvr.ssd`）、**`S2C 53`**（`filterstr.ssd`）— Hash 相符回傳 `0x00`，否則回傳 `0x01 || smart_stream`。
+5. **Server -> Client**（回應 `C2S 6` 進入大廳）：送出 **`S2C 19`**（更新 `CUser`）、**`S2C 13`**（切換至 `Stage 11` `CLobbyStage`）、`S2C 207`, `S2C 194`, `S2C 263`, `S2C 261`, `S2C 250`, `S2C 256`, `S2C 20`, `S2C 248`, `S2C 82`。
+
+#### 流程 C：開房 -> 開局 -> 對戰進行 -> 結算返回
+1. 建立房間 **`C2S 75`** / 加入房間 **`C2S 76`** / 快速加入 **`C2S 81`** -> 伺服器送 **`S2C 82`/`79`/`80`/`81`** + **`S2C 102`**（`CSetPlayerPacket` + `CSlotAccessoryPacket`）-> 進入 `Stage 12`（或練習模式 `Stage 19`）。
+2. 準備切換 **`C2S 86`**、更換地圖/模式 **`C2S 87`**、選色/開關格 **`C2S 88`/`90`**、道具同步 **`C2S 95`**、房主開始 **`C2S 93`**。
+3. 伺服器廣播 **`S2C 112`** (`status=1`) + **`S2C 113`**（地圖路徑依 `Fx.idx` `0x719CAB30` 驗證；`room_key` 同時為 `Fx.idd` `sub_6731A0` + `CItemMan` LCG 道具表之種子）-> 進入 `Stage 13`（`CGameStage`）。
+4. 客戶端載入地圖（`sub_4F5263`）並每秒送出 UDP `sub_4ED400`（測試客戶端亦可送 `C2S 127`）-> 伺服器廣播 **`S2C 135`**（秒數計時、`relayIp/Port`、10 格位 UDP 端點）、**`S2C 136`**（`u8 slot`，停止客戶端 `sub_4ED400` 輪詢並點亮格位）、**`S2C 137`** (`u8 0`)。若客戶端未送出 `sub_4ED400` 或 `C2S 127`，伺服器將於 `matchInitDelayMs`（預設 `250ms`）自動補發 `S2C 135/136/137` 避免卡在 `sub_4F5658`。
+5. 雙方透過 **`UDP 0..4`** 與 TCP（`C2S 107..153`, `S2C 125..191`）進行即時對戰。
+6. 遊戲結束：伺服器廣播 **`S2C 148`**（結算勝負、經驗與 Lucci 獎勵），再依 `matchReturnDelayMs` 發送 **`S2C 153`**（`type=3` 回 `Stage 19` 練習室，其餘回 `Stage 12` 待機室）。
+
+#### 流程 D：現金商城（`CShopStageNew`）
+1. 大廳或待機室點擊商城發送 **`C2S 13`** / **`C2S 37`**（或單服模式 `C2S 316`）-> 伺服器回傳 **`S2C 48`**（或 `S2C 261(1)`）-> 進入 `Stage 14`。
+2. 獨立商城模式下，客戶端連線 `0x403` Shop TCP，收到 **`Base 0` 問候**（含尾端 `u8 11`）後送出 **`C2S 38`** 與 **`C2S 318`**。
+3. 進入後驗證目錄（`C2S 276, 278, 281`）與購買（`C2S 270`, `S2C 199/204`）；離開時，獨立商城依 `sub_5363A0` 關閉 Shop TCP 並在主頻道送 **`C2S 273(op=1, exitFlag=1)` + `C2S 73` + `C2S 98(0)`**（單服模式則送 **`C2S 317`**），收到 **`S2C 99`** 後依目標發送 **`C2S 78`**（回大廳）或 **`C2S 82`**（回待機室）。
+
+---
+
+## 5. 完整 S2C（Server -> Client）封包目錄
+
+除 **`Connect 0`**（前 1 位元組 `u8`）與 **UDP**（`u16 BE`, `deg 0`）外，TCP `Base` 封包開頭皆為 `u16 BE` opcode。  
+圖例：`u8/u16/u32/u64`（`deg 1..3` 帶遮罩之大端序整數）、`f64`（8B LE IEEE 754）、`str`（CP950 字串）、`raw[N]`（無遮罩原始位元組）、`smart`（`CISmartStream`）、`feat(X)` = 受 `sub_5CEA88(X)` 控制。
+
+### 5.1 連線問候 / 型別化 / 握手 S2C
+| Op | 處理函式 | 條件 / 閘門 | 精確欄位順序（Wire Layout） |
+| :---: | :--- | :--- | :--- |
+| **`Connect 0` / `Base 0`** | `sub_5D8B10` / `sub_5AC731` / `sub_52A23C` | 所有 TCP 連線問候（`deg 0`） | Primary（`Connect 0`）：`u8 op=0`, `u16 ver(=22)`, `u16 min_ver(=22)`, `u32 sock_key`, `str client_ip`, `u8 has_ext` *(若為 `0` 結束；若 `1` 接 `u8, str notice, u32 dynimg_ver, [CN: 3*u8], u8 patch_req, [feat 5: u16]`)*. GuildIcon（`Base 0`, `useSbox=0`）：`u16 op=0, u16 ver(=22), u16 min_ver(=22), u32 sock_key, str client_ip`. Dedicated Shop（`Base 0`, `sub_52A23C`）：`u16 op=0, u16 ver(=22), u16 min_ver(=22), u32 sock_key, str client_ip, u8 11` |
+| **`1`** | `sub_5D7E8E` | 重連資源同步 (`sub_5A1E40`) | `u8 has_data`，若 `!=0`：`smart` -> 儲存 `multisvr.ssd` |
+| **`2`** | `sub_5D00B9` | 重連資源同步 (`sub_5A1E40`) | `u8 has_data`，若 `!=0`：`smart` -> 載入 `csysstr.ssd`（`CStringMan` 系統UI字串） |
+| **`53`** | `sub_5C8BE3` | 重連資源同步 (`sub_5A1E40`) | `u8 has_data`，若 `!=0`：`smart` -> 載入 `filterstr.ssd`（`CCurseFilter` 過濾詞庫） |
+| **`70`** | `PUserInfoResult::sub_4368BF` | 全域型別分派（`dword_92E708`，**LE raw 整數** + `str`） | `u32LE ok`; 若 `ok!=0`: `u32LE isSelf`, `[if isSelf==1: u8 unk32]`, `str real_name(+68)`, `u8 gender(+140)`, `str intro(+428)`, `str comment(+404)`, `u8 profile_public(+400)`, `u32LE wins, draws, losses, exp, nextExp`, `u8 level`, `u32LE guild_id, str guild_mark, u16LE guild_grade, str title, u32LE stat_a, u8 stat_b`, `u32LE[7]`, **`10 * [u32LE, u8, u32LE]`** *(feat 9=true)*, `u32LE, u32LE, str ch_name, u16LE room_idx`, `str char_id(+44), str nick(+92), str guild_name(+116)`, `u32LE[4], u8`, `5 * u32LE` (`has_record_stats` 等), `u32LE guild_id(+40)`, `u32LE has_couple`, 若 `!=0`: `u8 ring_level, str partner_char_id, u32LE couple_days, str couple_bio(+500), str couple_msg(+560)` |
+| **`183`** | `PTimebombServer::sub_4379BA` | 全域型別分派（`dword_92E708`，**LE raw**） | `u32LE state`，若 `state in {2, 3}`：`u32LE timer_ms` |
+| **`189`** | `sub_49E093` | 重連 & `CStage` | `u8 has_data`，若 `!=0`：`smart` -> 儲存 `fxdynimginfo.ssd` |
+
+### 5.2 登入與選服階段（`CLoginStage`, `CLoginStageChina`, `CSelectServerStage`, `CCreditStage`）
+| Op | 階段 / 處理函式 | 精確欄位順序（Wire Layout） |
+| :---: | :--- | :--- |
+| **`4`** | `CLoginStage::sub_567400` *(TW)* | `u8 err`（`0`=OK, `1`=未註冊/密碼錯, `2`=`ErrLoginAlready` 原生觸發 `C2S 10`, `3`=相容舊測試重複登入碼, `4`=停權, `5`=CN註冊, `6`=Unknown）; 若 `err==0`: `sub_566E08` -> `u16 auth_flag`, `u8 cnt` (`1\|2`), `cnt * [ u32 perm0, u32 perm1, u32 perm2, u32 char_sn, str id, u8 g, u32 nonzero_slot_key, str nick, u32 vip_hours, u8 premium_flag, u16 level, u8 grade, u8 nexclub_notice_flag, u8 unk, u32 dyn400, u16 dyn_tail ]`, `u8 f1, u8 f2, u8 f3, u8 f4, u16 f5, u8 f6`, **`sub_5D9F00`** *(feat 9=true: `sub_5CC5C1` -> `u32 qcnt`, `qcnt * [u32 id, u16 grp, u8 st, str desc, u8 flg]`)*; 若 `err==4`: `u8 type, u16 unbanMonth, u16 unbanDay`（UTC+8 月/日）; 若 `err==5`: `u8 len, len * u8` |
+| **`5`** | `CLoginStage::sub_566975` | `u8 code` (`0`=可用, `1`=AlreadyId, `2`=InCheckingId) |
+| **`6`** | `CLoginStage::sub_5690F0` | *(僅日本 `region&2` 使用)* `u8 status` |
+| **`7`** | `CSelectServerStage::sub_56C0C8` / `CCreditStage` | `CCreditStage`: 結束畫面。`CSelectServerStage`: `u8 status` (`0,2,4,5,11` 失敗返回), `u8 ch_flag`, `u32 srv_key`, `u32 dest_ip`, `u16 dest_port` |
+| **`11`** | `CLoginStage::sub_567B0F` | `str group_name`, `u16 a, u16 b, u16 c`, `u8 ext_type` *(feat 17=true: `1`->`str, str`; `2`->`u16`)*, `u16 srv_cnt`, `srv_cnt * [ u8 idx, u8 status, str name ]`, `u16 tail` |
+| **`12`** | `CLoginStage::sub_565E9A` / `CSelectServerStage::sub_56AB92` | `u16 srv_cnt`, `srv_cnt * [ u16 population ]` |
+| **`15`** | `CSelectServerStage::sub_56C786` | `GuildUserOnly` 警告對話框 (`0` bytes) |
+| **`40..46`** | `CLoginStageChina` / `CEKey` | *(僅中國區使用，台版不用)* `40`: `sub_5643A0`; `41..43`: `CEKey`; `44..46`: `sub_562D42/2F8E/3359` |
+| **`52`** | `CSelectServerStage::sub_4B9D05` | `u32 v1, u32 v2` (`sub_5ED3F2`) |
+| **`59`** | `CLoginStage::sub_565F02` | `u8 code, str msg` |
+| **`61`** | `CLoginStage::sub_567CCD` | **找回密碼結果**：`u8 status`（`0`=OK -> `str username, str password`；`1`=`NCNotExistUser`, `2`=`NCPWNotMatch`, `7`=`NCFailed`） |
+| **`62`** | `CCheckSSNDlg` (`sub_4944F3` -> `sub_494079`) | `u8 err` (`0` = 身分證驗證通過；非零顯示 `ErrorCheckSSN`) |
+
+### 5.3 `CStage` 全域處理器與 5 大全域元件分派器
+下列 Opcode 於登入後**所有階段**皆有效（`CStage::sub_4BDBF5`, `L170992..171349`）：
+
+| Op | 處理函式 | 精確欄位順序（Wire Layout） |
+| :---: | :--- | :--- |
+| **`0`** | `vtable[+180]` | Stage 鉤子 (`CStage` / `CGameStage` 預設無動作) |
+| **`9`** | `sub_4B8D42` | `u32 file_offset`（回應 `C2S 8` 當機紀錄分塊上傳累計位移） |
+| **`10`** | `sub_5D42CF` | `sub_5D3E91`（`u8 has_data`, 若 `!=0`: `smart` -> 更新 `channel2_??.ssd`） |
+| **`12`** | `sub_5D4139` | `u16 cnt`, `cnt * [ u16 pop ]` |
+| **`13`** | `vtable[+192]` (`CStage::sub_4B96B1`) | 切換進入大廳 `CLobbyStage (11)`：`[feat 22: u8 flag]`（台版固定帶 `0`）-> `sub_5AAA5C(11)` |
+| **`33`** | `vtable[+228]` (`CGuildIconSocket`) | 公會徽章 `.i16` 原始資料 (`sub_59D0D4`)：`u32 guild_id, u16 icon_ver, u32 size, raw[size]` |
+| **`14`** | `vtable[+200]` | 心跳 Ping 回應（`u32 timestamp` 或 `0` bytes） |
+| **`16`** | `sub_4BB82A` | 進入現金商城 (`sub_5AAA5C(14)`)：`u8 local_slot, u8 level, u32 wp, u32 lucci, u32 fxstock_crc, u32 stringtable_crc, u32 packagemap_crc, str shop_notice`, `s32 emblem_cnt, emblem_cnt * [ u8 slot_idx, u32 emblem_id, str text ]` *(台版 `feat 23=0` 不寫尾端 `u8 has_qmark`)* |
+| **`17`** | `sub_4B96E5` | 強制返回登入 / 關閉連線 (`0` bytes) |
+| **`18`** | `L171223` + `vtable[+196]` | 保活 Pong 回應（回應 `C2S 14`）：`u32 time_lo, u32 seq` |
+| **`19`** | `vtable[+220]` (`sub_5ED779`) | 完整 `CUserDynamicInfo` 角色資料更新：`u8 cnt`, `cnt * [ u16 level, u8 grade, u32 wp, u8 rank_sub(<7), u8 valid, u32 lucci, u32 vip_hours, u8 premium_flag, u32 perm0, u8 char_type(12=隨機), u16 extra_slots, u8 extra_bags, u8 qmark_flag, str nick, u8 0, u8 0 ]` |
+| **`20`** | `sub_4B9D2B` -> `sub_49F113` | 公會徽章伺服器位址清單（最多 10 筆）：`u8 cnt, cnt * [ u32 ip_net_order, u16 port ]` *(由 `sub_69B020` 直接寫入 `sin_addr`)* |
+| **`22`** | `vtable[+212]` (`sub_4BB98F`) | 密語 / 廣播結果：`u8 kind` (`1`->`u32`), `str msg` |
+| **`32`** | `vtable[+224]` (`sub_4BBAE1`) | `u8 code` (`0`->`str msg`) |
+| **`34`** | `sub_46C2AD` -> `sub_46BBB1` | 帳號 / 密碼 / 註冊結果碼：`u8 code` (`0..7`) |
+| **`50`** | `sub_4A27CB` | 權限位元表：重複 `[ u32 perm_id, 15 * u8 flags ]` 直到結尾（與 `S2C 4` / `S2C 19` 的 `perm_id` 對應，GM 預設配置 `perm_id=1`、全 `15` 個 `1` 位元組） |
+| **`55`** | `L171347` | `0` bytes (NOP) |
+| **`60`** | `sub_5D9F0B` -> `sub_5C578E` | `u32 cnt`, `cnt * [ u32 id, str val ]` |
+| **`63`** | `sub_5B2B2D` -> `sub_598BEC` | `u16 cnt`, `cnt * [ u32 id, u8 item_type, str name_or_fx, u32 param_a, u32 param_b, u32 param_c, str desc, u16 price_flag, u8 sub_val, (feat 28!=0: u8 feat28) ]` *(台版 `feat 28=0`)* |
+| **`65`** | `sub_4B976C` -> `sub_4A03EB` -> `sub_49F066` | 公會徽章版本資訊：`u32 guild_id, str name, u16 ver` *(若版本與本地快取不符，自動觸發 `C2S 27` 或 `C2S 28`)* |
+| **`66`** | `sub_4A51B5` | 好友 / 公會成員分頁名單 (`CLobbyStage` `LB_Bt_Guild`，每頁上限 11 筆)：`u16 page_offset, u8 cnt`, `cnt * UserSimpleInfo(sub_4A4FBD)` |
+| **`69`** | `sub_4A5114` | 全部線上玩家分頁名單 (`CLobbyStage` `LB_Bt_All`，每頁上限 11 筆)：`u16 page_offset, u8 cnt`, `cnt * UserSimpleInfo(sub_4A4FBD)` |
+| **`75`** | `sub_4B94A6` | 觸發 `CUser` 刷新（`u32 cnt, cnt*[u32, str]`，並送 `C2S 9` & `83`） |
+| **`76`** | `sub_4B945F` | `u32 check_val`（驗證 `channel2_??.ssd` 版本同步） |
+| **`78`** | `sub_4B990D` -> `sub_5935DC` | `u32 cnt`, `cnt * [ u8 flag, u32 val, str name ]` |
+| **`89`** | `sub_4B992F` | `u8 local_slot, u32 vip_hours` (`sub_5ED327`) |
+| **`99`** | `sub_4B9D81` | `u16 code`（`11` -> 觸發 `C2S 78` 離開房間/程式） |
+| **`122`** | `sub_4BB3AE` | 管理員 / 系統廣播：`u8 mode, u32 id, str text` |
+| **`123`** | `sub_4B956B` | `u8 cnt`, `cnt * [ u8 slot, u8 val ]` |
+| **`185`** | `vtable[+296]` (`sub_4BC508`) | 帳號/發言限制通知：`u16 restrict_type, u8 days`（`days=0` -> `UserRestrictEternal%d`，非 0 -> `UserRestrict%d`） |
+| **`186`** | `sub_4B93FD` | 權限 ID 同步 (`sub_5ED36F`)：`u32 perm_a, u32 perm_b` |
+| **`188`** | `sub_4B9DAB` -> `sub_5953FE` | 道具狀態更新表：`u8 player_cnt`, `player_cnt * [ u32 item_cnt, item_cnt * InventoryItem(sub_594ECF) ]` |
+| **`189`** | `sub_49E093` | 動態圖片表：`u8 has_data`，若 `!=0`：`smart` -> 寫入 `fxdynimginfo.ssd` |
+| **`193`** | `sub_4B95B0` -> `sub_593FF6` | 商城目錄同步：`smart` -> `fxstock.ini`（每筆依 `sub_588ED2` 為 `u32 sn, u8 kind, str name, u16 tab, u16 subtab, u32 item_id, u32 qty_or_days, str desc, u32 lucci, u32 cash, u16 +176, u8 pay_type, u16*3, u32 stock_flag, u8 +248, u8 +260, u32 +272, u16 +284, u32 sale_flags(+296)`） |
+| **`194`** | `sub_4B963E` -> `sub_595272` | 道具欄同步：`u8 player_cnt`, `player_cnt * [ u32 item_cnt, item_cnt * InventoryItem(sub_594ECF) ]` |
+| **`196`** | `sub_4B9649` -> `sub_597040` | 角色 / 裝備同步表：`u8 player_cnt`, `player_cnt * 8 * [ u32 item_id, str label ]` |
+| **`197`** | `sub_4B9654` -> `sub_598BEC` | 同 `S2C 63`（預設道具範本表 `CUserItemMan` `dword_929C70`，須於 `194`/`193`/`263` **之前**下發，否則客戶端背包/商城圖示查表為空） |
+| **`198,199,201,202,212,224,262`** | `sub_549E03` (全域商城/衣櫃/我的頁面 UI) | **`198`** (`sub_546BE3`): `u32 new_cash, u8 status`; **`199`** (`sub_5493D8`): `sub_58EBFE` (`u8 err`: `0/2/22` 附帶 `raw[8] ole_date`、`4`=`str`、`11/16/19`=`u32`); **`201`** (`sub_58C8EA`): `u8 flag, u32 key1, u32 key2`; **`202`** (`sub_547038`): `u8 status`（`2`->`u32 id, u32 val`）; **`212`** (`sub_546D3F`): `u8 st` (`0`->`str item_name, u32 item_id, u32 unk, u32 lucci_gained` — 供 `sub_583E41` 比對 `CInvenItem+0`); **`224`** (`sub_546C6B`): `u8 flag` (`1`->`u32 fxstock_ver, u32 strtable_ver, u32 pkgmap_ver, str intro, s32 emblem_cnt, emblem_cnt*[u8 slot, u32 id, str text]`，台版 `feat 23=0` 不寫 `u8`); **`262`** (`sub_54466F`): `u32 cnt, cnt*[u8 slot, u32 val, str name]` |
+| **`200`** | `sub_4B95F7` -> `sub_594136` | 字串表覆蓋更新：`smart` -> `stringtable.ini` |
+| **`203`** | `sub_4B965F` -> `sub_5954D2` | 道具/禮物增量通知：`u8 p_cnt`, `p_cnt * [ u8 item_cnt, item_cnt * (u8 kind(200..204), u32 item_id, u32 qty, u8 is_recv, u16 extra, str s1, str s2) ]` |
+| **`205`** | `sub_4E0131` | 動態地圖更新：`smart` -> `fxdynmapinfo.ssd` |
+| **`206`** | `sub_5180A6` | StageClear / 怪物腳本：`smart[ u16 cnt, cnt * (u32 id, u32 a, u32 b, str script) ]` |
+| **`207`** | `sub_4BCABF` | 頻道 / 模式資訊：`u8 ch_mode, u32 a, u8 b, u16 c, u32 d, u8 cnt, cnt * u8` |
+| **`210`** | `sub_4B966A` -> `sub_59426D` | 禮包對照表更新：`smart` -> `packagemap.ini` |
+| **`211`** | `sub_4B987B` -> `sub_55D805` | 全階段即時 Lucci 增量與倉庫同步：`2 * [ u32 lucci, u8 cnt, cnt * [ u32 sn2, raw[16] ] ]`（實機套用 `newLucci - oldLucci` 差值） |
+| **`213`** | `vtable[+240]` (`sub_4BC337`) | Nexon Club ID 變更：`u8 ok, u8 local_slot, if ok!=0: str nxclub_id` (`NXClubHasChanged` / `ErrInChangeNXClub`) |
+| **`220`** | `sub_544049 / 5447F0` | 個人資料/公會子頁面目標角色外觀：`sub_49D0A6` (`u8 equip_cnt, equip_cnt*[u8 part_slot, u16 item_id], u16 effect_id, u8 char_type, u16 cnt1, u16 cnt2`) |
+| **`221`** | `sub_53E0E5` | **`CCoupleWnd` 情侶伴侶外觀與戰績**：`sub_49D0A6` + `u32 wins, u32 losses` |
+| **`222`** | `sub_53EC90` | **`CCoupleWnd` 伴侶情侶留言**：`str couple_msg` |
+| **`224`** | `sub_4B9918` | 轉交 `sub_549E03`（見上方 `198..262`） |
+| **`232`** | `vtable[+248]` (`sub_4B9423`) | 權限 ID 同步 (`sub_5ED36F`)：`u32 perm_a, u32 perm_b` |
+| **`235`** | `sub_4B9D05` | 網咖/加值狀態同步 (`sub_5ED3F2`)：`u32 local_slot, u32 value`（回應 `C2S 74`） |
+| **`237`** | `sub_4BA3ED` | `u16 cnt`, `cnt * [ u16 a, u16 b, u16 c, u16 d ]` |
+| **`240`** | `sub_4A522B` | 大廳 Top-3 線上玩家列：`u8 cnt(<=3)`, `cnt * UserSimpleInfo(sub_4A4FBD)` |
+| **`242..245`** | `sub_5E3AC9` -> `sub_484668` (紙條 / 簡訊) | `242`: `sub_4838E8` (`u8 code` `10..17`); `243`: `sub_484465` (`u8=15, u8 cnt, cnt * [u32 id, str from, str msg, u16 mo, u16 d, u16 h, u16 m(TW UTC+8), u8 read]`); `244`: `u8 ok` (`sub_47F653` 單封刪除回應並觸發 `C2S 298`); `245`: `u8 ok` (`sub_47F66A` 全部刪除回應並觸發 `C2S 298`) |
+| **`246`** | `sub_5E3AC9` -> `sub_5E369D` | `u8 flag` |
+| **`248`** | `sub_4B9DB6` & `sub_552332` -> `sub_5C649C` | **任務日誌同步 (`CUserQuestLogMan`)**：`u8 local_slot, u32 active_quest_id, s32 cnt, cnt * raw[28]` (`u32LE quest_id, u32LE[6] log1..log6`, 須按 `quest_id` 遞增排序) |
+| **`250..254`** | 情侶 / 愛侶系統 (`dword_929D88`) | `250` (`sub_5BBF91`): `u8 cnt, cnt * [ u8 status, (if!=0: u8 ring_level, str partner_char_id), [feat 30: u16 days, if!=0: str ext] ]`; `251` (`sub_5BAA90`): `u8 slot, str char_id, str msg, u8 flag`; `252` (`sub_5BBD3E`): `u8 slot, u8 code(4=無此ID,5=不可求婚自己,6/8=離線,7=對方已有情侶,9=需戒指,10=已婚,11=拒絕,12=成功,13=錯誤), str char_id, str nick, [if code==12: u8 ring_level]`; `253`: `u8 slot, u8 code, str nick`; `254` (`sub_5BC155`): `u8 slot` |
+| **`256`** | `sub_4B96F3` -> `sub_4A527F` | 單機本地玩家 / 公會刷新：對每個本地玩家 `(0..player_cnt-1)` 寫出 `u8 present`，若 `!=0` 接 `UserSimpleInfo(sub_4A4FBD), u32 val, u8 flag`（迴圈外無尾端欄位） |
+| **`257..259`** | `sub_5C279C` *(台版 feat 22=true!)* | `257` (`sub_5C23DB`): `u8 ok` (`!=0`: `u32 id, str s, smart, u32 c_p1, (c_p1-1)*[2*u32]`); `258` (`sub_5C261E`): `u32 cnt, cnt*[3*u32, str]`; `259` (`sub_5C0289`): `u32 cnt, cnt*[u32, u32]` (轉蛋 / 魔力籃) |
+| **`260`** | `u8 arg` -> `vtable[+300](arg)` | Stage 狀態切換回應 (`arg`) |
+| **`265`** | `sub_4BB408` | 回顯 `C2S 320`：`u32 a, str s, u32 b` |
+| **`268`** | `sub_4B9E20` -> `sub_5832DB` | `CCouponSlotList` 道具券清單更新：`u8 cnt`, `cnt * [ u32 subcnt, subcnt * [u32 sn, u32 id, u32 val] ]` |
+| **`269`** | `sub_4BC642` | `u8 flag`（若 `!= 0` 切換至 Stage `20`） |
+| **`281`** | `sub_4B8F3F` | 觸發客戶端回送 `C2S 332` (`{ u32 }`) |
+| **`282`** | `sub_4BAD83` | `u16 cnt, cnt * u32, u32 a` |
+| **`283`** | `sub_4BDA18` | `u16 cnt, (2 * cnt) * u32, u32 a` |
+| **`284`** | `sub_4BAE58` | 觸發客戶端回送 `C2S 333` (`{ u32 }`) |
+| **`289`** | `sub_55F830` *(台版 feat 32=false)* | `u8 mode` (`0, 1, 2`) |
+
+### 5.4 `CChatStage`, `CSessionStage`, `CChattingStage`, `CLobbyStage`/`Guild`, `CPrepareStage`/`Guild`/`Practice`
+| Op | 階段 | 處理函式 | 精確欄位順序（Wire Layout） |
+| :---: | :--- | :--- | :--- |
+| **`7`** | `Session`/`Lobby`/`Exchange`/`Chatting` | `sub_4B7B3E` / `sub_4C55BA` / `sub_4B3BF9` | 頻道 / 模式切換：`u8 ok`（`!=0` -> `u8 ch_flag, u32 srv_key, u32 ip, u16 port`；Lobby `7` 會重新連線並送 `C2S 6`） |
+| **`15`** | `CLobbyStage` | `sub_4C5DE7` | 公會 / 大廳限制提示 (`0` bytes) |
+| **`21`** | `CChatStage` / `Session` / `CGameStage` | `sub_4B070C` / `sub_4B719E` / `sub_4F4D49` | 聊天訊息：`str text`（格式需含 `"nick : msg"` 供 `sub_4B070C` / `sub_4F45E8` 解析發訊人與對話氣泡；若開頭為 `"//"` 且仍有資料：`str real_text`）、`u8 flag` |
+| **`23`** | `CChatStage` | `sub_4A8727` | 密語訊息：`str text`（`sub_5D1E14` 會以 `, :\t\n` 剖析 20B 內發訊人） |
+| **`24`** | `CChatStage` | `sub_4AE106` | 密語失敗：`u8 err_code`（`0` -> `str target_nick` `"NotInSameChannel"`） |
+| **`25`** | `CLobbyStage` | `sub_4C7D37` | 收到房間邀請：`u16 room_idx, u32 room_sn, str from_nick` + *(僅交易所頻道 `sub_59DBD9()==128` 讀 `u8 invite_kind (0=交換, 1=一般)`)* + `str pw_or_msg` *(無條件寫入)* + *(僅 `sub_59DBD9()==128` 讀 `u8 ch_idx`)* -> 接受交換後送 `C2S 76` |
+| **`26`** | `CChatStage` | `sub_4AC937` | 公告 / 橫幅文字：`str text_or_key, u8 flag` |
+| **`27`** | `CChatStage` | `sub_4AC9BE` | `u8 code` (`21`=eventGoldFlag, 其他=eventCoupon), `str text` |
+| **`28`** | `CChatStage` | `sub_4AA81D` | `str msg` |
+| **`29`** | `CLobbyStage` | `sub_4C5EB3` | `CEventNoticeDlg`：`str title, str text, u16 unk, 8 * u16 item_ids` |
+| **`31`** | `CChatStage` | `sub_4AE20E` | `u16 cnt`, `cnt * str` |
+| **`48`** | `Session`/`Lobby`/`Prepare` | `sub_4B71A3` / `sub_4B9CED` -> `sub_529E8D` | 獨立商城重導向端點：`u8 ok`（`!=0` -> `u8 unk, u32 srv_key, u32 shop_ip_host, u16 shop_port_host`） |
+| **`49`** | `CChatStage` | `sub_4ABB7B` | 聊天框系統黃字訊息：`str msg` |
+| **`57`** | `CChatStage` | `sub_4A9D9E` | 網咖 / 活動時程表：`14 * u32` |
+| **`58`** | `CChatStage` | `sub_4A8537` | 系統獎賞廣播：`u32 box_item_id` *(須於 `CUserItemMan` 定義 `itemType=19`；`paramA=0` 讀 `GachaponItemPrize%d`, `1` 讀 `BasketItemPrize%d`, `paramB=%d`)*, `u32 prize_item_id`, `str winner_nick, str extra_item_name` |
+| **`67`** | `CLobbyStage` | `sub_4C192A` | 取消或無法進入房間 (`0` bytes) |
+| **`71`** | `CChatStage` | `sub_4ACB63` | **尋找玩家結果 (`C2S 68`)**：`u8 found` (`0`=查無帳號; `1`->`str target_id, u8 srv_kind(0/1/10/11), u32 ch_idx, str ch_name, u16 room_num(0xffff=大廳,0xfffe=對戰中), str room_name`) |
+| **`72`** | `CChatStage` | *(台版未使用)* | 玩家互動邀請相容分派（`CA.exe` 實際將 `vtable[+320]` 綁定於 `S2C 73` `sub_4AF840`；相容格式 `u8 op, str char_id, u8 flag`） |
+| **`73`** | `CChatStage` | `sub_4AF840` | 1:1 交易邀請與回覆：`u8 op`（`0`: `str from_id, u8 ch_idx`; `1=yes, 2=no, 5=noUser, 6=cantAsk, 8=busy, 9=2PUser`: `str char_id`; `3`: `u16 room_idx, u32 room_sn`） |
+| **`77`** | `CChatStage` | `sub_4A9245` | 全頻大聲公橫幅：`u8 flag, str notice_text` |
+| **`79`** | `CLobbyStage` | `sub_4C3F09` -> `sub_4CCE53` | 開房結果：`u8 code`（`0` -> `u16 room_idx, u32 room_sn, u8 item_mode, u8 special_room_type, u8 observer_flag`; `1..8` 錯誤） |
+| **`80`** | `CLobbyStage` | `sub_4C77C2` -> `sub_4CCBF9` + `sub_4C455D` | 入房結果：`u8 err`（`0` -> `u8 observer_flag, u16 room_idx, u8 special_room_type`；`1` 密碼錯; `2` 無法加入） |
+| **`81`** | `CLobbyStage` | `sub_4C4635` -> `sub_4CCBF9` + `sub_4C455D` | 快速加入結果 (`C2S 77`)：`u8 err`（`0` -> `u16 room_idx, u32 room_sn, u8 special_room_type, u8 observer_flag`; `2` 無空房, `3..6` 條件不符） |
+| **`82`** | `CLobbyStage` | `sub_4C1E57` | 大廳新增房間：`u16 room_idx` + `RoomInfo(sub_4C1B1B)` |
+| **`83`** | `CLobbyStage` | `sub_4C3DEB` -> `sub_47EB2F/47EEDB` | 房間詳細資訊彈窗 (`C2S 67`)：`u8 valid` (`0`=`NotValidRoomInfo`；`1` -> `slot_cnt (一般/任務/StageClear=8; 交換大廳 chType=128 為 12) * [ u8 occupied, (if!=0: u8 char_id, str nick, u16 level, u8 grade, u8 guild_flag) ], u32 elapsed_ms`) |
+| **`84`** | `CLobbyStage` | `sub_4C1E90` | 大廳更新房間：`u16 room_idx` + `RoomInfoLite(sub_4C1C0A)` |
+| **`85`** | `CLobbyStage` | `sub_4C3ED0` | 大廳房間局部變動：`u16 room_idx` + `RoomDelta(sub_4C32E4)` |
+| **`86`** | `CLobbyStage` | `sub_4C2722` | 大廳移除房間：`u16 room_idx, u32 room_sn` (`sub_4C20E9`) |
+| **`87`** | `CPrepareStageGuild` | `sub_4CF9D8` | 公會戰隊伍積分：`u32 cnt`, `cnt * [ u32 a, u32 b, u32 c ]` |
+| **`88`** | `CLobbyStage` | `sub_4C4B28` -> `sub_4CCC2D` | 練習室建立結果 (`C2S 81`)：`u8 err`（`0` -> `u16 room_idx, u32 room_sn` -> 進入 `Stage 19`；`2,3,8` 錯誤） |
+| **`93`** | `CPrepareStage` | `sub_4DA6E0` | 房間標題/密碼/模式變更（一般：`sub_4D6BC2`: `str title, str pw, u8 manner_flag, u8 mode`；PVE：`str title, str pw`） |
+| **`102`** | `Session`/`Lobby`/`SlotStage` | `vtable[+328]` | 玩家入格：`CSetPlayerPacket(sub_4B71EE)` *(在 `Chatting`/`Prepare`/`Exchange` 後接 `CSlotAccessoryPacket`)* |
+| **`103`** | `Session`/`Prepare`/`Shop` 等 | `vtable[+336]` (`sub_4B789B`) / `sub_53660B` | 玩家離格：`u8 slot, u32 sn, u8 is_ban` *(`Prepare` 清除該格與準備狀態；房主轉移透過 `S2C 104` `isHost` 位元 `0x02` 通知；商店僅讀 `u8 slot, u32 char_sn`)* |
+| **`104`** | `Chatting`/`Prepare`/`Exchange`/`Practice` | `vtable[+352]` | 格位狀態 / `SlotAvatar3B`：`u8 slot, raw[3] avatar3b`（`0x01=關閉, 0x02=房主, 0x1C=準備或遊戲中`）；`Prepare/Chatting/Exchange` 後接 `u8 slotState`；**`Practice` 後接 `u8 isAi`（非 0 時多讀 `u16 aiLevel`，人類格位必須送 `0`！）** |
+| **`105`** | `Chatting`/`Prepare`/`Exchange` | `sub_4B2138` / `4D4434` / `4B858E` | 選色與分隊：`u8 val` (`Prepare`: `u8 ((slot<<4)\|(color&0xF)), u8 team, u8 ((slot2<<4)\|(team2&0xF))`, 無副角送 `0xFF`) |
+| **`106`** | `Chatting`/`Prepare`/`Practice` | `vtable[+340]` | 選角切換：`Prepare/Practice`: `u8 slot, u8 char_id, u8 color` |
+| **`107`** | `Chatting`/`Prepare`/`Practice` | `vtable[+356]` | 格位開關：`u8 ((slot<<4)\|closed)` (`0=開, 1=關`；新加入成員與自商店返回時伺服器會補送已關閉空格位；`Practice` 若開啟 AI 格位後接 `u16 aiLevel`) |
+| **`108`** | `CPrepareStagePractice` | `sub_4D05C1` | 練習模式 AI 難度變更 (`C2S 96`)：`u8 slot, u16 ai_level` (`1..31`) |
+| **`109`** | `Chatting`/`Prepare` | `sub_4B20F6` / `sub_4D27E4` | 切換地圖 / 模式：`u16 map_id, u32 flags`（新加入非練習房且為非預設地圖/規則時同步補送；`Chatting`: `u16`） |
+| **`110`** | `Chatting`/`Prepare` | `sub_4B3310` / `sub_4D54B1` | 投票踢人詢問 (`"BanAgree"`)：`u32 target_sn, str requester_nick` -> 觸發 `C2S 92` |
+| **`111`** | `Chatting`/`Prepare` | `sub_4B5F62` / `sub_4DCA51` | 投票踢人狀態與結果：`u8 status`（`0`=`SendBanMsg`, `1`=`ProcessBanMsg`, `2`=`BanUser + str`, `3`=`CannotBan + str`, `5`=`BanReflect + str`） |
+| **`112`** | `CPrepareStage` | `sub_4D9F26` -> `sub_4D47D5` | 開局狀態回應：`u8 status`（`0`=`STARTING` 鎖定介面準備進場；`1`=`CantDecideMap`, `2`=`AllMustReady`, `3..9/11..18`=各類開局條件失敗提示並解鎖準備狀態） |
+| **`113`** | `CPrepareStage` | `sub_4D9F8A` | **正式開局 -> 進入 `Stage 13` (`CGameStage`)**：`[if sub_59DC29(): 8 * slotBlock]`, `u32 room_key, u16 map_id, str map_hash`, `u32 sub, u8 mode, u8 item_mode, u8 spawn_cnt, spawn_cnt * [ u8 slot, u8 spawn_spot (<mapSpawnCount), u8 char_id (0..10, 12 隨機解析為 0..7), u8 color_id, u8 0, i32 user_attr_or_neg1 ], u8 has_extra` *(每位實佔人類與練習 AI 皆須列於 `spawn_cnt` 內，地圖雜湊與點數由 `Fx.idx` / `.bmd` 驗證)* |
+| **`114`** | `Chatting`/`Prepare` | `sub_4B3509` / `sub_4D56AA` | 房名變更：`str title` |
+| **`115`** | `Chatting`/`Prepare`/`Exchange` | `sub_4B17D9` / `sub_4D2190` / `sub_557A68` | 格位裝備 / 開局道具同步：`Prepare` 讀 `7`B（`u8 slot, u8 slot_type, u8 flag, u8 part_slot, u16 item_id, u8 extra`）；`Exchange`（`sub_557A68`）讀 **`6`B**（無尾端 `u8`） |
+| **`116`** | `Chatting`/`Prepare` | `sub_4B359C` / `sub_4D573D` | 房主開局/雙數格警告：`u8 code`（`0`: `u16 sec` `BanChiefWarning`, `1`: `u16 sec` `BanChiefOddSlotWarning`, `2`: `BanChiefNotStart`, `3`: `BanChiefOddSlot`, `4`: `BanChiefNoPlay`；房內全員準備後房主逾時未開局先送 `0` 倒數警告，寬限期滿未動作送 `2` 踢回大廳 `Stage 11`） |
+| **`117`** | `Chatting`/`Prepare` | `sub_4B3B1F` / `sub_4D620D` | 房主未發起開局踢除警告（`BanCauseNoChief`, `0` bytes） |
+| **`118`** | `CPrepareStage` | `sub_4D62E7` | 階級對戰配對等待通知（`LadderWait`, `0` bytes） |
+| **`119`** | `CPrepareStage` | `sub_4D639F` | 階級對戰配對取消通知（`LadderCancel`, `0` bytes） |
+| **`120`** | `CChatStage` | `sub_4AA868` | `u8 kind(0..9)` 聊天/對戰獎勵通知：`0`=`str msg`；`1/3`=`u16 pct`；`2/5/7`=`u16 bonus, u8 local_slot`；`4/6`=空；`8`=`u16 bonus, u8 local_slot, str boss_name`；`9`=`u16 bonus, u16 local_slot` |
+| **`121`** | `CChattingStage` / `Prepare` | `sub_4B4780` -> `sub_4B4722` | 房內快速欄位裝備表：`u8 slot, u16 cnt, cnt * [ u32 a, u32 b, u32 c ]` |
+| **`124`** | `CPrepareStage` | `sub_4D645F` | 開局資格檢核錯誤：`u8 code`（`0`=無, `1`=`InvalidRoomMaster`, `2`=`InvalidGachapon`, `3`=`InvalidTMItem`） |
+| **`133`** | `CSessionStage` | `sub_4B722D` | `8 * [ u8 a, u8 b ]` |
+| **`134`** | `CSessionStage` | `L165454` | `u8 val` |
+| **`165`** | `CPrepareStage` | `sub_4D2C53` | 房內快速裝備同步：`u8 slot, u16 item_id, u16 qty` |
+| **`184`** | `Chatting`/`Prepare` | `sub_4B2BF3` / `sub_4D6E1B` | 房間管理員控制訊息：`u8 code` (`AdminControlRoom%d`) |
+| **`187`** | `CSessionStage` | `sub_4B72A9` | `u8 slot` |
+| **`191`** | `CChatStage` | `sub_4AD3CA` | `u8 local_slot`（靜音 / 外掛封鎖確認，`0` 或 2P 副角 `1`） |
+| **`226..230`** | `CChatStage` | `sub_4A83B3 / 4A7C9F / 4A7DA0 / 4A7F72 / 4A8144` | 頻道與聊天公告：`226`: `u8 f, str s, u32 v`; `227`: `u8 f`; `228..230`: `u8 f, str s` |
+| **`231`** | `CPrepareStage` | `sub_4D3FD6` | `u8 flag` (`1`=`PwdChangedSuccess`) |
+| **`233`** | `CChatStage` | `sub_4A8CBB` | `str a, u8 b, u8 c` |
+| **`234`** | `CChatStage` | `sub_4A84B5` | `str nick, u32 status` |
+| **`239`** | `CLobbyStage` | `sub_4C12AD` | 清空 / 離開大廳 (`0` bytes) |
+| **`241`** | `CLobbyStage` | `sub_4C5FB4` | 階級升降 / 戰績提示：`str char_id, 7 * u32`（多角色/2P 獨立排入 Session 佇列，於離房 `C2S 78` 或離店返大廳 `S2C 99(11)` 時一併補送） |
+| **`249`** | `CChatStage` | `L159328` | 忽略 / NOP |
+| **`261`** | `Chatting`/`Lobby`/`Prepare` | `sub_4B9E08` / `sub_4C133B` / `sub_4D18EA` | 單一伺服器商店 (`C2S 316`) / 活動就緒通知（`u8 ok=1` 會讓客戶端送出 `C2S 38` 模式 `2`） |
+| **`263`** | `CLobbyStage` | `L180360` | 商店模式與目錄 CRC：`u8 shop_single_mode, u32 fxstock_crc` |
+| **`264`** | `CChatStage` | `L159332` | `u8 slot, u8 pct` (`sub_5ED411`), `str banner_msg, u8 is_sys_key` (`sub_4AC937`) |
+| **`267`** | `CChatStage` | `L159342` | `u8 has, if!=0: u32 cnt` -> `sub_465521`: `str title, cnt * str game_id` (上限 1024) |
+| **`278`** | `CLobbyStage` | `sub_4C5863` | 拍賣過期道具通知：`str um_id, u32 cnt, cnt * u32 item_sn` |
+| **`279`** | `CLobbyStage` | `sub_4C5AF3` | 拍賣售出通知：`str um_id, u32 cnt, cnt * [ u32 item_sn, u32 price ]` |
+| **`286..288`** | `CChatStage` | `L159421..159500` | `286`: `0` bytes (`sub_5D9F21`); `287`: `0` bytes (`CNexonClubDlg` -> `C2S 322`); `288`: `0` bytes (`ToggleItemUnlimited` -> `sub_4A6D37`) |
+
+### 5.5 `CGameStage` TCP、`CNetSyncMan`、`CComponent` 觀察者與 `CGameStage` UDP
+#### 對戰中 TCP 封包（`CGameStage::sub_4F672F`, `L220020..220235`）
+| Op | 處理函式 | 精確欄位順序（Wire Layout） |
+| :---: | :--- | :--- |
+| **`16/21/23`** | `sub_4F4F4B` / `sub_4F4D49` | 對戰內聊天：`str msg`（`sub_4F4D49` 尾端多 `u8 flag`） |
+| **`104`** | `sub_4EAA5E` | `u8 slot, raw[3] avatar3b` |
+| **`115`** | `sub_4EA184` | `u8 slot, u8 a, u8 unk, u8 b, u16 c, u8 d` |
+| **`125`** | `L220180` | `u8 peer_slot` -> 開啟 UDP 伺服器中繼 (`sub_5ECBF0(Time_1, peer_slot)`) |
+| **`135`** | `sub_4F2065` | **開局時間與 UDP 節點表**：`u32 map_seed, u32 a, u32 round_sec (180), u32 sudden_sec (150), u32 game_sec, u8 unk, u32 relay_ip_net, u16 relay_port, u8 relay_mode, 10 * [ u8 present, if!=0: 3 * (u32 ip_host, u16 port) ]` *(伺服器同步啟動 `round_sec` 回合超時計時器；`sub_4F2065` 對 `relay_ip` 呼叫 `htonl`，對同儕 `ip` 則略過 `htonl` 因 `sub_693100` 發包時會轉)* |
+| **`136`** | `sub_4EA206` | **格位 UDP / 載入完成確認**：`u8 slot`（設定 `*(this + slot + 16024) = 1`，停止每秒 UDP `sub_4ED400` 輪詢） |
+| **`137`** | `sub_4EC8CB` | **載入完成放行 / 水球引爆**：`u8 cnt`, `cnt * [ u16 bomb_id, u8 flag, if flag==0: u32 delay_ms ]` |
+| **`138`** | `sub_4EC331` | **放置水球**：`u8 slot, u32 tick, u32 px, u32 py, u8 row, u8 col, u8 style, u8 flags`, `[if flags&0x20: 3*u8]`, `u16 bomb_id, u16 extra, u8 mode` |
+| **`139`** | `sub_4EC6AE` | **移動 / 推 / 丟水球**：`u8 ((action<<4)\|(slot&0xF)), u16 bomb_id, u8 row, u8 col` |
+| **`140`** | `sub_4EC806` | **連鎖引爆 / 磚塊狀態**：`6 * u8` (`b0, b1, b2, b3, b4, slot`) |
+| **`141`** | `sub_4ECAAA` | **道具撿取同步**：`3 * u8` (`slot, item_idx, item_kind`)；若為 Lucci/寶物金幣 (`Attr/ItemAttr` 類別 `97`/`99`，道具 `58..72`) 則多寫 `u8 mult, u8 pc_room_bonus` |
+| **`142`** | `sub_4EB01C` | **破壞箱子 / 磚塊**：`3 * u8` (`slot, row, col`) |
+| **`144`** | `sub_4F267E` | **場內動作與淘汰事件**：`u8 packed (slot=packed&0xF, action=packed>>4), u16 tx, u16 ty` + 依 `action` 附帶子欄位（`4`: `u8 slot, u8 cnt, cnt*[u8 x, u8 y, u8 item]`；`5`: `u8 cnt, cnt*[u8 s, u16 x, u16 y]`；`12` `COUPLE_NEEDLE`: `u8 target_slot, u32 item_id`；`15` `RESCUE_COIN`: `u8 consume_flag[, u32 item_id]`） |
+| **`145`** | `sub_4EA9CC` | **投擲飛鏢**：`u8 op`, 若 `0`：`u16 x, u16 y, u8 dir, u16 extra` |
+| **`146`** | `sub_4EEB75` | **踢水球**：`3 * u8` (`dir_flags, row, col`) |
+| **`148`** | `vtable[+344]` (`sub_4F2F8B`) | **對戰結算畫面 (`CGOGameResult`, TW `nation=8`)**：`u8 mission, u8 unk, u8 guild_mode` (`1` 公會戰; `0` -> `u8 win_team, u8 end_reason`, **8 格結果** `[ u8 type`: `0` 空; `2` AI `[3*u8, u16]` + (`mode=12`: `i32`); `1` 玩家 `[ u32 sn, u8 outcome(0=Win,1=Perf,2=Lose,3=Draw), 3*u8, i32 wp_delta(+9), u8 grade(<7)(+13), i32 exp_delta(+14, TW), u16 bar1(+18), u16 bar2(+20), u16 guild_pt(+22), u8, [feat 9: u8], u16 bonus_flags(+26), u16 exp_bonus_chk(+28), i32 lucci_delta(+30, TW)]` + (`mode=10`: `2*u8`; `mode=12`: `u8, i32`) `]`, `active_slot_cnt * u8 nice_banner`) |
+| **`149`** | `sub_4EB0BB` | **NPC / 同步物件動作通知**：`u16 obj_id, u8 state, i16 x, i16 y`（`CSyncGameObject::sub_57B857`） |
+| **`150`** | `CStageClearComponent::sub_50EA21` | **怪物過關圖塊盤面請求**：`0` bytes -> 觸發 `C2S 114` |
+| **`151`** | `sub_4F24A6` | **場內批次道具/圖格註冊 (`C2S 132`)**：`u16 param4, u16 param5, u8 group_cnt`, `group_cnt * [ u8 cell_cnt, u16 item_kind, cell_cnt * (u8 item_idx (<250), u8 col, u8 row) ]` |
+| **`152`** | `CSurvivalComponent::sub_507072` | **生存模式擊殺與剩餘命數警報**：`u8 victim_slot, u8 killer_slot, u8 victim_lives, u8 killer_kills, u8 killer_score` |
+| **`153`** | `sub_4F2D1A` | **對戰結束返回待機室**：`u8 type` (`3` -> `Stage 19` 練習室, 其他 -> `Stage 12` 一般待機室), `u8 manner_flag` (`0\|1`，保留自 `C2S 75` / `C2S 84` 寫入 `j+93`) |
+| **`154`** | `sub_4ECD11` | `3 * u8` (`a, b, c`) |
+| **`155`** | `CRabbitCatchComponent::sub_523C6A` | **抓兔子模式計分**：`5 * u16` (`slot, team_score, action, team_id, total_score`) |
+| **`156`** | `sub_4ECDDB` | 固定箱/幽靈重生點綁定：`u8 spawner_slot (0..7), i8 ((spawn_0x80) \| (owner_room_slot & 0xf))`（若 `<0` 即含 `0x80`: `u8 row, u8 col` -> `sub_456811`） |
+| **`157`** | `sub_4ECEF0` | 怪物氣泡擊破 / 死神降臨階段：`u8 slot_or_idx` (`C2S 126` 通知各端死亡倒數 / 死神階段) |
+| **`158`** | `sub_4F13F5` | **幽靈重生轉換 (`RebirthToGhost`)**：`u8 slot` |
+| **`159`** | `CSurvivalComponent::sub_50676D` | **生存模式重生點與死亡時間同步**：`u8 slot, u8 spawn_spot (<mapSpawnCount), u32 dead_elapsed_ms`（`0`=停用重生計時器；`>0` 達重生延遲後觸發 `C2S 144`） |
+| **`160`** | `CStageClearComponent::sub_50EFA6` | **過關/急救幣原地復活**：`u8 slot, u8 flag, u32 timer_ms` |
+| **`161`** | `CStageClearComponent::sub_50EDF7` | **過關隊友水球救援**：`u8 rescuer_slot, u8 target_slot, u16 gx, u16 gy, u32 timer_ms` |
+| **`164`** | `sub_4EE5E6` | **卡丁車名次 / 急死狀態同步**：`u8 global_state` + `8 * [u8 rank_or_state, u8 completed_laps]` *(名次 `1` 且剩餘圈數 `1` 播放 `MP3/Kartfast`)* |
+| **`165`** | `sub_4EAC12` / `sub_4D2C53` | **NPC / 關卡腳本與快速道具事件**：`u8 slot, u16 p1, u16 p2` |
+| **`166`** | `sub_4F59E4` | **子關卡/波次載入**：`u8 sub_mode, u32 time_ms`（`1`: `+ u16 stage_id, 8*u8 slot_flags`；`2..5`: `+ u16 stage_id, u8 extra` -> 觸發 `C2S 129/130`） |
+| **`167`** | `sub_4EE4DF` | **獎勵關卡觸發**：`u32 duration_ms, u8 cnt, cnt * u8 slots` |
+| **`168`** | `sub_4F4461` | 延遲凍結通知：`3 * u32, u8` |
+| **`169`** | `sub_4F65C3` | `u8 a, u32 b, u8 cnt, cnt * [ 4 * u8 ]` |
+| **`170`** | `sub_4EAA9C` | `u8 item_kind, u8 item_idx, u32 life_a, u32 life_b, u8 row, u8 col` |
+| **`171`** | `sub_4EC561` | 丟棄 / 傳遞道具：`6 * u8` |
+| **`173`** | `sub_4EE764` | `2 * u32, u8 c, u8 runs, runs * [ u8 val, u8 repeat ]` |
+| **`174`** | `sub_4EA592` | `u16 val` |
+| **`180`** | `sub_4EAC86` -> `sub_4E2338` | **場內新增道具並註冊索引 (`C2S 131`)**：`u8 item_idx (125..249), u8 item_kind, u8 row, u8 col` |
+| **`181`** | `sub_4EEC85` | 場內放置既有道具：`u8 slot, u8 item_idx, u8 row, u8 col` |
+| **`182`** | `sub_4EA141` | `0` bytes -> 觸發 `C2S 145` (`{ u8 1 }`) |
+| **`183`** | `PTimebombServer` (`sub_4379BA` -> `sub_509870`) | **限時炸彈 (`Timebomb` `mode=13`)**：`u32 LE sub_type`（`1`=輪盤決定中，`2`=選定持有者 + `u32 LE holder_slot`，`3`=炸彈轉移 + `u32 LE holder_slot`；狀態 `2`/`3` 伺服器端皆重設 `5000ms` 熔絲備援計時器，逾期未爆由伺服器強制淘汰並切回 `1`） |
+| **`184`** | `sub_4F1D1B` | `u8 state` |
+| **`190`** | `sub_4F054D` | `0` bytes (`BadNetwork` 警示) |
+| **`191`** | `sub_4F0621` | `u8 local_slot`（靜音 / 外掛封鎖提示，`0` 或 2P 副角 `1`） |
+| **`175..177`** | `CNetSyncMan::sub_57B430` | `175` (`sub_57AF53`): `u16 obj_id, u8 owner_slot, u16 obj_kind, raw[20]`；`176`: `u16 obj_id, u8 owner`；`177` (`sub_57A653`): `u16 obj_id, u32 param`（同步 `CGO*` / `CGONpc*`） |
+
+#### 特殊模式元件（`CComponent` 觀察者）
+| 元件 | S2C Opcodes | 處理內容 |
+| :--- | :--- | :--- |
+| **`CBulaComponent`** | `178`, `179` | `178` (`sub_4F88AD`): 初始領域同步 `u8 cnt, cnt*[u8 row, u8 col, u8 room_slot]`；`179` (`sub_4F93D6`): 圈地佔領與掉落 `u8 room_slot, u8 cell_cnt, cell_cnt*[u8 row, u8 col], u8 pts, u8 drop_cnt, drop_cnt*[u8 item_kind, u8 item_idx, u8 row, u8 col]` |
+| **`CTimebombComponent`** | `183` | `PTimebombServer` 限時炸彈輪盤與持有者同步 (`u32 LE` 格式，詳見上表 `S2C 183`) |
+| **`CEvent2004Component`** | `131` | `sub_4FF169`: `str char_id` |
+| **`CPracticeComponent`** | `144, 146, 171, 181` | 練習教學觸發器 |
+| **`CSurvivalComponent`** | `152, 159` | 生存模式警報 (`152`) 與重生點/死亡經過時間同步 (`u8 slot, u8 spawn_spot, u32 dead_elapsed_ms`) |
+| **`CStageClearComponent`** | `150, 160, 161, 266` | `150` 回送 `C2S 114`；`266` (`sub_50E705`) 回送 `C2S 153` |
+| **`CRabbitCatchComponent`** | `155` | 抓兔子模式計分：`5 * u16` |
+
+#### 對戰與探測 UDP S2C（`CGameStage::sub_4ECF93`, `CLoginStage::sub_565CC6`, `deg = 0`）
+| UDP Op | 處理函式 | Payload 長度 | 精確欄位順序（Wire Layout） |
+| :---: | :--- | :---: | :--- |
+| **`2` (NAT 探測)** | `CLoginStage::sub_565CC6` | `2` | `u16 BE op=2`（由 `loginPort + 1` 回傳 `MTUDP` 訊框 `03 00 02 b3`） |
+| **`0`** | `CGameStage::sub_4ECF93` | `8` | `u16 BE op=0, u8 verify_key, u32 bitfield(slot:4 \| gx:10 \| gy:10 \| dir:8), u8 seq` |
+| **`1`** | `CGameStage::sub_4ECF93` | `13` | `u16 BE op=1, u8 game_key, u8 slot_nib, u8 action, u16 BE gx, u16 BE gy, u8 btype, u8 power, u8 ext` |
+| **`2`** | `CGameStage::sub_4ECF93` | `9` | `u16 BE op=2, u8 game_key, u8 slot_nib, u8 action, u16 BE x, u16 BE y` |
+| **`3`** | `CGameStage::sub_4ECF93` | `26` | `u16 BE op=3, u8 verify_key, u32 bitfield, f64 LE px, f64 LE py, u8 f1, u8 f2, u8 seq` |
+| **`4`** | `CNetSyncMan::sub_57A288` | 變動 | `u16 BE op=4, u8 game_key, u16 BE obj_id, raw[N]` -> 同步 NPC 物件 |
+
+### 5.6 `CShopStageNew`, `CUserMarketStage` 與 `CExchangeStage`
+| Op | 階段 | 處理函式 | 精確欄位順序（Wire Layout） |
+| :---: | :--- | :--- | :--- |
+| **`99`** | `Shop`/`Market` | `sub_536E2E` / `sub_57271B` | `u16 stage_id`（離開商城/拍賣場導向目標 Stage，客戶端接著發 `C2S 82`） |
+| **`103`** | `Shop` | `sub_53660B` | `u8 unk, u32 sn`（設定 `BanChiefWhileShop` 警告） |
+| **`116`** | `Shop` | `sub_538951` | `u8 code` (`2..4`) |
+| **`198`** | `Shop` | `sub_53885C` -> `sub_5ED358` | `u32 new_cash, u8 status`，並送 `C2S 269(1)` |
+| **`199`** | `Shop` | `sub_5382EA` | 購買結果：`u8 err_code`（`0/2/22` 附帶 `raw[8] ole_date`；`4` 重複 `0` bytes 或確認贈禮 `[u32 stock_sn, str target_id, str msg[, str]]`；`6/11/16/19`->`u32`） |
+| **`201`** | `Shop` | `sub_58C8EA` | 商城彈窗提示：`u8 op, u32 a, u32 b` |
+| **`204`** | `Shop` | `sub_53A6F1` & `sub_538B12` | **序號 / 購物車發放結果**：`u8 status`（台版 `1`\|`15` 成功 -> `u32 cnt, raw[8] ole_date, cnt * [ u32 item_id, u32 qty, u32 period_days, u32 extra ]`；台版 `sub_538B12` 錯誤碼：`2`=UsedCoupon, `5`=ExpiredCoupon, `6/9`=InvalidCoupon, `7`=WrongID, `8`=CantUseCoupon, `10`=NoCoupon, `11`=TooManyRetry, `12`=WrongItem, `13`=NotCouponTime, `14`=NotEnoughSlot, `16`=OnlyTaiwan, `17`=NotPCBang, `99/0xff`=ErrorCoupon） |
+| **`214`** | `Shop` | `sub_5396F0` | **問號箱 / 兌換抽獎結果**：`u32 status` (`0`=失敗; `1`->`u32 item_sn, u32 pool_id, u32 unk`; `2`->`u32 lucci_gained, u32 unk`) |
+| **`215`** | `Shop` | `sub_53C550` -> `sub_58225F` | 從待結帳購物車移除：`u32 item_sn` |
+| **`238`** | `Shop` | `sub_537B1C` | **送禮 / 自購結果**：`str msg, u32 stock_sn, raw[8] ole_date, u8 status` + `sub_58EBFE` |
+| **`255`** | `Shop` | `sub_53BBD8` | **轉蛋結果**：`u8 ok` (`1`->`u32 coin_sn, str msg, smart(singleShopItem), 4 * [u32 bonus_id, u32 qty]`) |
+| **`257`** | `Global` | `sub_5C23DB` | **魔力籃合成結果**：`u8 ok` (`1`->`u32 coin_sn, str msg, smart(singleShopItem), u32(cnt+1), cnt*[u32 item_id, u32 qty]`) |
+| **`259`** | `Global` | `sub_5C0289` | **魔力籃內容查詢**：`u32 cnt, cnt * [u32 item_id, u32 qty]` |
+| **`276`** | `Market` | `sub_57388F` | **點數兌換 Lucci 結果** *(可與 `198` 並送)*：`u16 status(0=OK), u32 new_lucci, u32 pending` |
+| **`278/279`** | `Shop`/`Market` | `sub_539A17 / 539C8B` | 拍賣結算通知 |
+| **`104..130,267`** | `CExchangeStage` | `sub_559DCC..55B6DB` | `Stage 18` 1:1 交易室封包（`126`: 階段機狀態切換 `sub_558918(0..5/7)`，`2`=交易中, `3`=己方鎖定, `4`=雙方鎖定啟用確認框, `5`=待對方確定；`127`: 交易事件 `act 1..18`；`128`: 雙方提案道具流 `sub_5578FF`；`129`: `sub_55AA90` 雙格 `CSlotAccessoryPacket` 外觀裝備列表） |
+| **`261,270..280`** | `CUserMarketStage` | `sub_57224C..57175A` | *(台版停用)* 拍賣場搜尋 / 上架 / 購買 |
+
+---
+
+## 6. 完整 C2S（Client -> Server）封包目錄
+
+所有 C2S TCP 封包皆使用 **`Base deg = 2`**（UDP 為 `deg = 0`）。  
+通道說明：**Primary**（主連線）、**GuildIcon**（`0x401`）、**ShopOrPri**（若連著 `0x403` 走商城 TCP，否則走 Primary）、**UDP**（`gamePort + 1`）、**ProbeUDP**（`loginPort + 1` / `gamePort + 1`）。
+
+### 6.1 認證、重連、角色與頻道切換 C2S (`0..47`)
+| Op | 通道 | 呼叫來源函式 | 精確欄位順序（Wire Layout） |
+| :---: | :--- | :--- | :--- |
+| **`0`** | Primary | `sub_5A1E40` | `u32 dynimg_crc, u32 csysstr_crc, u32 multisvr_crc, u32 filterstr_crc` |
+| **`2`** | Primary | `sub_5D8BD8` *(TW)* | `u8 cnt(1\|2)`, `cnt * [ enc_str(id, 0x11223344), enc_str(pw, 0x44332211) ]`, `raw[16] hwid`, `u32 pcbang_tag` |
+| **`3`** | Primary | `sub_496AA6` / `sub_498367` | 帳號/暱稱檢查：`str char_id` |
+| **`4`** | Primary | `sub_4985CD` / `sub_496D15` | 建立帳號/角色（`5*str(id,pw,nick,f4,f5), u8 gender` -> `S2C 6`） |
+| **`5`** | Primary | `CSelectServerStage::sub_56AF39` | 選擇伺服器/頻道：`u8 type, u32 server_id` |
+| **`6`** | Primary | `sub_5D8879 / 5D893D / 5D8A3F` | 進入頻道認證：`u8 cnt`, `cnt * [ str id, u32 sn` *(+ `u32 field7` 於 `5D893D`)* `]` + 尾端 `0B / 1B / 9B`（同角色若已有殘留主頻道 Socket，會先清理交易/退房並下發 `S2C 17` 斷線，保留獨立商城連線） |
+| **`7`** | Primary | `sub_5A885A` / `sub_5D090B` | 客戶端診斷紀錄：`u8 severity, str message`（寫入 Integrity Warnings） |
+| **`8`** | Primary | `sub_5D06FA` / `sub_5D137C` | 檔案/當機紀錄分段上傳：`raw[chunk]`（累計位元組數並回傳 `S2C 9`） |
+| **`9`** | Primary | `sub_566E08 / 5B21B5 / 4B94A6` | 登入後客戶端校驗回報：`u32 checksum` (`sub_5D3C81`) |
+| **`10`** | Primary | `sub_567400 / 563721 / 5B2878` | 強制踢除重複在線帳號：`0` bytes（或 `str id`） |
+| **`11`** | Primary | `sub_5D85A0` | Web Token / `GI=` 網頁啟動登入：`enc_str(id, 0x11223344), enc_str(gi_token, 0xAABBCCDD), raw[16] hwid, u32 pcbang_tag` (-> `S2C 4`) |
+| **`12`** | Primary | `sub_4C667A` | 帳號資料確認：`u8 ok`（記錄 `accountAckReceived`） |
+| **`13`** | Primary | `CLobbyStage::sub_4C1944` | 離開大廳返回選服畫面 (`Stage 10`)：`0` bytes |
+| **`14`** | Primary/ShopOrPri | `sub_5AA9CC` | 保活心跳 Ping (-> `S2C 18`)：`u32 timeGetTime, u32 seq` |
+| **`15`** | Primary | `CSelectServerStage` 定時器 | 請求更新選服畫面各頻道線上人數 (`0` bytes -> `S2C 12`) |
+| **`16`** | Primary | `sub_4A3E36 / 4AD598` | 廣播 / 指令聊天：`str text` |
+| **`20`** | Primary | `sub_4AD598` | 密語：`str target_nick, str msg` |
+| **`21`** | Primary | `CPrepare/Exchange/E9F86` | 房內邀請玩家（`u16 room_idx, u32 my_sn, str target_id[, u8 type]` -> `S2C 25`）或傳空字串離開房間 |
+| **`22`** | Primary | `CChat/Prepare/Game` | 場景聊天：`u8 slot_or_scope, str msg` |
+| **`27`** | **GuildIcon (`0x401`)** | `sub_59A700` | 請求公會圖示：`u32 guild_id, u16 ver` |
+| **`28`** | Primary | `sub_59B5A2` | 主 TCP 請求/確認公會圖示：`u32 guild_id, u16 ver` |
+| **`29`** | Primary | `sub_46BABD` | 變更密碼 / 驗證：`str old_pw, str new_pw` |
+| **`31`** | Primary | `sub_5D8494` | 頻道重認證：`u8 cnt`, `cnt * [ enc_str(id, 0x11223344), enc_str(pw, 0x44332211) ]` |
+| **`32/33`** | Primary | `sub_55FB0B / 561394` | `32` 同步帳號/客戶端設定遮罩（`u32 / u8 mask` 記入 Session `clientSettingsMask`）；`33` 僅 CN EKey |
+| **`34`** | Primary | `sub_49A5CA` / `49A7F4` | `CNewUserWithPTDlg` 帳號/PT-ID 可用性檢查 (`u8 slot_idx(0\|1), str text` -> `S2C 5`: `u8 err(0\|1\|2), u8 slot_idx`) |
+| **`35`** | Primary | `sub_49AB07` | `CNewUserWithPTDlg` 帳號/角色註冊提交：`5 * str(id, pw, pt_id, f4, f5), u8 gender, 2 * str` (-> `S2C 6`) |
+| **`36`** | Primary | `sub_49B6E4` | `CNewUserWithPTDlg` PT-ID 註冊提交：`str password, str pt_id, u8 gender` (-> `S2C 6`: `0=OK, 1=已存在, 2=錯誤`) |
+| **`37`** | Primary | `sub_529AFB` | 請求進入獨立商城（`target=11 -> S2C 48`）或場景切換（`-> S2C 99`）：`u8 target_stage, u32 0` |
+| **`38`** | **ShopOrPri** | `sub_529D8E` | 商城伺服器認證：`u8 mode, u8 cnt, cnt * [ str id, u32 sn ], u8 sub_mode, u32 key`（獨立商城與非零 `token` 強制核驗 `issueToken` 授權並拒絕無效 token） |
+| **`40`** | Primary | `sub_4A29A1` | 請求權限表（`0`B -> `S2C 50`） |
+| **`44`** | Primary | `CQuestWnd::sub_551AE2` | 請求任務資料：`u8 tab, u32 quest_id, u32 page` |
+| **`46`** | Primary | `sub_495C32` | 查詢密碼：`str id, str ssn, str email` (-> `S2C 61`) |
+| **`47`** | Primary | `sub_493A3F` | 身分證檢查 (`CCheckSSNDlg`)：`str name, str ssn` -> `S2C 62` |
+
+### 6.2 社交、大廳、房間與對戰準備 C2S (`64..106, 150, 261`)
+| Op | 通道 | 呼叫來源函式 | 精確欄位順序（Wire Layout） |
+| :---: | :--- | :--- | :--- |
+| **`64`** | Primary | `sub_4A48F2` | 請求全部線上玩家清單 (`-> S2C 69`，每頁 11 筆)：`u16 page_offset` |
+| **`65`** | Primary | `sub_5495CD` | `CMyPageDialog` 儲存自介：`u8 local_slot, str char_id, str real_name, u8 gender, str intro, u8 public_flag, str comment, u16 unk, str couple_bio, u8 unk2` (-> 儲存 `real_name`, `gender`, `intro`, `profile_public`, `profile_comment`, `couple_bio` 並回傳 `S2C 224`) |
+| **`66`** | Primary | `sub_465373 / 4BABA0 / 4BC193 / 4BC236 / 5BDD85` | 查詢玩家詳細資訊：`str target_id, u8 mode` -> `S2C 70`（依查詢目標是否為本人填入 `isSelf (1\|0)` 與即時所在頻道/房號） |
+| **`67`** | Primary | `sub_4C266D` | 查詢房間詳細資訊 (-> `S2C 83`)：`u16 room_idx, u32 room_sn` |
+| **`68`** | Primary | `sub_4AEBD7 / 53DF86 / 54ABB7` | 尋找玩家 (`-> S2C 71`)：`str target_id` |
+| **`69`** | Primary | `sub_4A0321` | 查詢公會圖示中繼資料 (`-> S2C 65`)：`u32 guild_id` |
+| **`70`** | Primary | `sub_4ABBDE / 4AF840` | 1:1 交易邀請/接受/拒絕：`u8 action(0\|1\|2), str target_id` |
+| **`71`** | Primary | `sub_4A63C9` | 頻道聊天 / 密語開關切換：`u8 enabled`（`0`=拒收私訊 `S2C 24`、`1`=允許） |
+| **`72`** | Primary | `sub_4A3E36` | 發送大聲公 (`-> S2C 77`，客戶端隨後補送 `C2S 16` 回顯聊天室)：`u8 local_slot, u8 speaker_type, str text` |
+| **`73`** | Primary | `sub_4BABFF / 547280` | 切換本地角色類型：`u8 cnt, cnt * u8 char_type`（若角色位於 `WAITING` 待機室內，同步更新格位並廣播 `S2C 106`） |
+| **`74`** | Primary | `sub_5ED25A` | 同步 `"ReceivePremium"` 道具狀態：`u8 local_slot, u8 has_premium` |
+| **`75`** | Primary | `sub_4CAC9F / 4CB60D / 4CC28E / 4CD379` | **建立房間**：任務 (`sub_4CD379`) 送 `str title, str pw, u8 manner, u8 cnt, cnt*u8, u8 mode(0\|10..14), u32 rule_flags`（`manner` 持久化並透過 `S2C 153` 帶回待機室）；交換/階級 (`sub_4CB60D`) 送 `str title, str pw, u8 n2(0..3), u8 cnt, cnt*u8, u32 rule_flags`；一般 (`sub_4CAC9F`) 送 `u8 has_pw(0\|1), str title, [pw], u8 cnt, cnt*u8, [u8 item_opt]` |
+| **`76`** | Primary | `sub_4C4D93 / 4C7D37` | **加入房間**：`u16 room_id, u32 game_sn, (TW u8 has_pw: 1+str pw \| 0), u8 cnt, cnt * [ u8 flag ]` |
+| **`77`** | Primary | `sub_4C83BA` | **快速加入 (`-> S2C 81`)**：`u8 cnt, cnt * u8 char_id, u8 filter_mode(0=一般, 14=怪物)` |
+| **`78`** | Primary | `sub_5AA580` | 離開目前房間回大廳：`0` bytes |
+| **`79`** | Primary | `sub_4C070B` | 依玩家名稱跟隨入房：`str name, u8 a, u8 cnt, cnt*[u8], u8 b, u32 c` |
+| **`80`** | Primary | `sub_4A496F` | 請求好友 / 公會成員清單 (`-> S2C 66`，每頁 11 筆)：`u16 page_offset` |
+| **`81`** | Primary | `sub_4CCCE2` | **建立 / 進入練習室 (`-> S2C 88` `Stage 19`)**：`u8 cnt, cnt * u8 char_id, u32 crc` |
+| **`82`** | Primary | `sub_536E2E` / `sub_57271B` | 離開商店/拍賣返回待機室或大廳：`u16 room_idx, u32 room_sn`（返房時對己推送 `S2C 102/114/194/198/19`，並僅對同房他端廣播 `S2C 106`＋`S2C 121`（含 `slotType=12` 服飾 `0` 卸除清除），不重播 `S2C 102` 入房提示） |
+| **`83`** | Primary | `sub_4B94A6` | `S2C 75` 後就緒確認：`0` bytes（同步推進大廳 Stage 並回傳 `S2C 207`） |
+| **`84`** | Primary | `sub_4D688D / 4D696C` | 變更房名/密碼/道德與模式：`str title, str pw[, u8 manner_flag, u8 mode]` (-> `S2C 93` + `S2C 84`) |
+| **`86`** | Primary | `sub_4B2350 / 4D5B2F` | 切換準備狀態：`u8 is_ready, u32 map_ver` |
+| **`87`** | Primary | `sub_4B247D / 4D1E59` | 房主切換地圖與規則：`u16 map_id, u32 flags` |
+| **`88`** | Primary | `sub_4B8475 / 4D2A67` | 選擇顏色/隊伍 (-> `S2C 105`)：`u8 packed((local_slot << 4) \| (color & 0xF))` |
+| **`89`** | Primary | `sub_4B8065 / 4D0813 / 4D2AFD` | 選擇角色 (-> `S2C 106`)：`u8 local_slot, u8 char_id` |
+| **`90`** | Primary | `sub_4B84FF / 4D2BB8` | 開關房間格位 (-> `S2C 107`)：`u8 packed((target_slot << 4) \| (closed & 1))` (`0=開, 1=關`) |
+| **`91`** | Primary | `sub_4B4A3E / 4D898A / 4DAE65` | 房主直接踢除 (`S2C 103`) 或非房主發起投票踢人 (`S2C 110 / 111`)：`u32 target_sn, u8 has_super_chief`（連帶依目標實際 `charSn` 判定 2P 副角防踢卡） |
+| **`92`** | Primary | `sub_4B3310 / 4D54B1` | 投票踢人表決回覆 (`CAskBanPlayerDialog`)：`u32 target_sn, u8 agree(0\|1)` -> `S2C 111`（過半時亦檢查被投目標 `target_sn` 之 2P `BanReflex`） |
+| **`93`** | Primary | `sub_4D5DB1` / `sub_4DF2EC` | **開始遊戲**：`[u32 resolved_map_id, u32 map_sub, u8 0, u32 orig_map_id, ...]`（Random Map 時伺服器採納 `resolved_map_id != orig_map_id` 寫入 `rm.mapId`；未全員準備回傳 `S2C 112(2)` `ALL_MUST_READY`；非房主回傳 `S2C 117` `BanCauseNoChief`；成功回傳 `S2C 112(0)` `STARTING` + `S2C 113`） |
+| **`94`** | Primary | `sub_4B4F83 / 4DB16C / 55AAF0` | 更改房名或交易室對話：`str text` |
+| **`95`** | Primary | `sub_4B1A3A / 4D2716 / 4EC003 / 557C57` | 房內/交易室裝備欄位同步：`u8 slot, u8 a, u8 b, u16 item_id` |
+| **`96`** | Primary | `sub_4D0627` | 練習模式調整 AI 難度 (-> `S2C 108`)：`u8 slot_idx, u8 delta_dir` (`1`=`+1`, `0`=`-1`) |
+| **`97`** | Primary | `sub_4AD598` | 同隊密聊 (`ChatToOurTeam`)：`str text`（隊伍模式同時涵蓋發訊人 1P/2P 所有佔用格位隊伍並僅傳同隊隊友；單人/混戰回退房內廣播） |
+| **`98`** | Primary | `sub_4B8E1D` | 切換商店/頻道時的格位鎖定通知：`u8 flag`（`1`=保留房間格位；離店時伴隨 `C2S 273(op=1, exitFlag=1)` 送出 `0` 觸發主頻道回傳 `S2C 99` 返回大廳或待機室） |
+| **`99`** | Primary | `sub_4B24F6` | 房內快速裝備表同步：`u8 slot, u16 cnt, cnt * [u32, u32, u32]` |
+| **`100`** | Primary | `sub_558142` / `sub_558278` / `sub_55B374` | `CExchangeStage` 交易操作：`u8 state`（`1`=解鎖, **`2`=取消鎖定 / `CExchangeDlg` 選否** -> `S2C 127(1)+126(2)`, `3`=鎖定出價 + `CStockContainer`, **`5`=`CExchangeDlg` 選是確認**, `6/11`=離開, `7`=重置） |
+| **`101`** | Primary | `sub_55B5B0` | `CExchangeStage` 進入對象：`str target_id` |
+| **`103`** | Primary/Shop | `sub_54467A` | 切換角色外觀保存 (`u8 local_slot, u8 char_type`，若位於 `WAITING` 待機室同步更新主頻道快取並廣播 `S2C 106`) 或公會頁請求 |
+| **`104`** | Primary | `sub_4BE3C5` | GM 房間管理操作（`CAdminPopupDlg`：`u16 room_idx, u32 room_sn, u8 action(0..3)` -> `S2C 184` 並關閉踢出房間）或舊版 6B 大廳單點擊預覽（`u16 room_idx, u32 room_sn` -> `S2C 85`） |
+| **`105`** | Primary | `sub_476AD6` | `CBadUserReportDlg` 檢舉/禁言/停權：`str target_id, u16 action_code(1021=禁言, 1022..1024=帳號封鎖), u8 period_days(0/1/3/7), str reason`（寫入 `player_reports`，GM 執行時立即套用禁言或停權） |
+| **`106`** | Primary | `sub_49DC34` | 刷新背包道具 (-> `S2C 194`)：`0` bytes |
+| **`150`** | Primary | `sub_4D18B3` | 待機室選角後同步確認（於 `CPrepareStage::sub_4D2D9E` 在 `C2S 89` 後送出，非開始遊戲）：`0` bytes |
+| **`261`** | Primary | `CLobbyStage::sub_4C99DC` | 大廳進入 / 活動狀態確認：`0` bytes |
+
+### 6.3 對戰中 TCP 與 UDP C2S (`107..153`, `UDP 0..5`)
+| Op | 通道 | 呼叫來源函式 | 精確欄位順序（Wire Layout） |
+| :---: | :--- | :--- | :--- |
+| **`107`** | Primary | `sub_4E8AEF` | 放水球 (-> `S2C 138`)：`u8 slot, u32 tick, u8 row, u8 col, u8 style, u8 flags` (+ `u8, u8, u8, u16` if `flags&0x20`) |
+| **`108`** | Primary | `sub_4E8DC1` | 推/丟/移動水球 (-> `S2C 139`)：`u8 packed, u16 bomb_id, u8 r1, u8 c1, u8 r2, u8 c2, u16 val` |
+| **`109`** | Primary | `sub_443339 / 44846F / 44B172 / 4EE238` | **水球引爆 (-> `S2C 137`)**：`u16 bomb_id, u8 row, u8 col, u16 delay_ms` |
+| **`110`** | Primary | `sub_4E8D41` | 連鎖引爆同步 (-> `S2C 140`)：`u8[5], u8 slot` |
+| **`111`** | Primary | `sub_4E8BEA` | 泡泡/陷阱觸發 (-> `S2C 141`)：`u8 slot, u8 a, u8 b` |
+| **`112`** | Primary | `sub_4E8C5B` | 磚塊破壞 (-> `S2C 142`)：`u8 slot, u8 a, u8 b` |
+| **`113`** | Primary | `CGameStage / Bomb / Avatar` | **核心場內事件同步 (-> `S2C 144`)**：`u8 ((subType<<4)\|(localSlot&0xF)), u16 px, u16 py, ...tail`（`subType=0` 道具觸發 `L74605` 帶 `u32 item_id` 時會同步扣減現金道具庫存；`subType=3` 原生 7B `{ u16 px, u16 py, u8 rescuer, u8 blink }` 會標準化 `S2C 144` 為 `[px, py, blink]` 以精準對應 `sub_44A18B`；`subType=4` `sub_4EE839` 原生玩家陣亡 `{ u16 tx, u16 ty, u8 killer_slot(255=無), u8 drop_cnt, drop_cnt*[u8 gx, u8 gy, u8 item_kind] }` 觸發淘汰、生存扣命 `S2C 152/159/158` 與結算；`StageClear` 模式下 `subType=2/6` 僅於 `tail===5B` `{ u16 px, u16 py, u8 target_slot }` 救援觸發時才派發 `S2C 161` 隊友救援與消耗道具，原生 12B `0x20` `DIE` 與 4B `0x60` `ESCAPE_BUBBLE` 純粹轉發 `S2C 144`；`subType=12` `COUPLE_NEEDLE` 相容 9B 原生 `{ u16 px, u16 py, u8 target_slot, u32 item_id }` 與 6B 合成 `{ u8 target_slot, u8 consume_flag, u32 item_id }`；`subType=15` 依實佔格位消耗急救幣並標準化 `S2C 144` 為 `{ u16 px, u16 py, u8 consume_flag[, u32 item_id] }` 與觸發 `S2C 160` 復活） |
+| **`114`** | Primary | `CStageClearComponent` (`L242522`) | StageClear 圖塊回報：`u16 s1, u16 s2, u16 cnt, cnt * [u8 row, u8 col]` (-> `S2C 165`) |
+| **`115..117`** | Primary | `CGONpc*` (`L252165/252773`) | NPC 狀態與腳本表情同步：`115`: `u16 obj_id, u16 state`；`116`: `u8 obj_id, u16 flag`；`117`: `u16 obj_id, u16 sub_code`（`0`: `[str text]`, `1`: `u8 val`, `2`: `u32 p, u16 kind[, u16 x, u16 y]`, `8/9/10`: `u16 x, u16 y`）(-> `S2C 149 / 165`) |
+| **`118`** | Primary | `sub_4EA34D..4EA4E1` | **NPC AI 事件**：`u8 npc_idx, u8 sub_op`（`1`=放球 `row,col,style,flags` -> `S2C 138+149`, `2/4`=受擊/狀態 `val,col,row` -> `S2C 149`, `3`=移動拋球 `style_flags,3*u8 throw,u16 extra,col,row` -> `S2C 138(含拋擲參數)+149`） |
+| **`119`** | Primary | `CGORabbit` (`L261485..261674`) | **抓兔子物件同步**：原生支援 `u16 sub_op`（`0` 16B: `[u16 0, u16 trap, u32 obj_id, u32 killer(-1/0xffffffff=脫逃), u16 gx, u16 gy]`; `1`/`4` 10B: `[u16 sub, u32 obj_id, u16 gx, u16 gy]`; `2` 4B: `[u16 2, u16 obj_id]`; `3` 12B: `[u16 3, u16 dir, u32 obj_id, u16 gx, u16 gy]`）並相容合成 `u8 sub_op` (-> `S2C 149 / 155`) |
+| **`120`** | Primary | `sub_4E8CCC` | 丟飛鏢 (-> `S2C 145`)：`u8 0, u16 x, u16 y, u8 dir, u16 extra` |
+| **`121`** | Primary | `sub_44B89A` | 踢水球 (-> `S2C 146`)：`u8 dir_flags, u8 row, u8 col` |
+| **`122`** | Primary | `sub_44E413` | 場內聊天氣球：`u8 slot, str text`（GM 帳號支援執行 `/` 斜線指令且不外洩至房間頻道） |
+| **`123`** | Primary | `sub_44B65D` | 針刺泡泡 (-> `S2C 154`)：`u8 row, u8 col, u8 ((slot<<4)\|(kind&0xF))` |
+| **`125`** | Primary | `sub_4EE3C0` | 固定箱/重生點同步請求：`u8 row, u8 col, u8 spawner_slot, u8 item_kind(255=無道具)`（觸發 `S2C 180`（若 `item_kind!=255`）與 `S2C 156`） |
+| **`126`** | Primary | `sub_4F3D22` | 死神降臨/急死階段進度確認：`u8 victim_slot (<8)` (-> `S2C 157`，忽略越界格位避免越界索引) |
+| **`127`** | Primary | `sub_4EA2F2` | 卡丁車終點衝線 (`CKartComponent` `u8 slot` -> `S2C 148` 結算) 或開局載入完成確認（相容測試用） |
+| **`128`** | Primary | `sub_44F803 / 44FED9 / CKartComponent` | 過關檢核點 / 卡丁車圈數檢查點：`u8 slot_or_action, u8 lap_or_p1, u8 chk_or_p2`（`KART` 模式下計算即時順位並廣播 `S2C 164`；`STAGE_CLEAR` 模式下回送 `S2C 166` 子關卡推進） |
+| **`129/130`** | Primary | `sub_4F588D / 4F574C` | 子關卡載入就緒：`129`: `u8 code` (`STAGE_CLEAR` 原地復活 -> `S2C 160`)；`130`: `u8 code` (`0` 結算、`!=0` 推進 `S2C 166`) |
+| **`131/132`** | Primary | `sub_4F1525 / 4F165D` | `131` 道具掉落請求 (`u8 cnt, cnt*[u8 item_kind, u8 row, u8 col]` -> `S2C 180`)；`132` 場內批次圖格道具請求 (`u8 cnt, u16 p5, u16 p4, u8 item_kind, u16 p9, cnt*[u8 row, u8 col]` -> `S2C 151`) |
+| **`133`** | Primary | `sub_50CC40` | `CGOTileStaticLucci` 限時道具 / 錢幣生成：`u8 item_kind, u32 life_a, u32 life_b, (u8 row, u8 col)+` (-> `S2C 170`) |
+| **`134`** | Primary | `sub_4E8E54` | 道具丟棄 / 傳遞同步：`u8 ((act<<4)\|(slot&0xF)), u8 kind, 4*u8 pos, u16 unk` (-> `S2C 171`) |
+| **`135`** | Primary | `sub_4EA8FA` | 延遲與時間校驗：`5 * u32` (`double * 10000`) |
+| **`136/137`** | Primary | `CNetSyncMan::sub_578D03 / 579EE3` | `136` 註冊同步物件 (`u16 obj_kind, raw[20]` -> `S2C 175`)；`137` 銷毀物件 (`u16 obj_id, u32 param` -> `S2C 177`)；原擁有者離房時自動透過 `S2C 176` 將擁有權轉交現任房主 |
+| **`138/139`** | Primary | `sub_4E9C99 / 4FAF56` | `138` 批次破磚 (-> `S2C 142`)；`139` Bula 圈地佔領 (`u8 room_slot, u8 cnt, cnt*[u8 row, u8 col], u8 drop_cnt, drop_cnt*[u8 item_kind, u8 row, u8 col]` -> `S2C 179`) |
+| **`140/141`** | Primary | `sub_4FB764 / 58585E` | `140` Bula 初始盤面請求 (`u8 0` -> `S2C 178`)；`141` `LucciPocketGold` 靈魂掉落 `{ u8 item_kind, u8 gy, u8 gx }` (`-> S2C 180`) 或 1B `CItemSyncMan` 異常回報 |
+| **`142`** | Primary | `sub_4E8A8A` | 撿取道具 (-> `S2C 141`)：`u8 local_slot, u8 item_idx, u8 gy, u8 gx` |
+| **`143`** | Primary | `sub_587967` | 金旗道具撿取通知 `{ str item_name, u8 item_idx, u8 item_kind }` (`Item/ItemGoldFlag`) 或相容完整性警告 `{ u8 severity, str message }`（寫入 `/api/reports`） |
+| **`144`** | Primary | `sub_506A9B / 50E5BE` | `SURVIVAL` / `STAGE_CLEAR` 玩家延遲重生通知 (`u8 slot`)；非重生模式相容為玩家淘汰觸發（`CA.exe` 原生陣亡由 `C2S 113 sub=4` `sub_4EE839` 送出） |
+| **`145`** | Primary | `sub_4EA141` | 回應 `S2C 182` 開局就緒：`u8 ready_flag`（推進房間格位載入就緒狀態） |
+| **`146`** | Primary | `CTimebombComponent` | 限時炸彈狀態請求：`u8 sub_op` (`1`=idle 20s, `2`=roulette 3s, `3 + u8 slot` / `5 + u32 slot`=轉移, `4`=爆破重抽 -> `S2C 183`) |
+| **`147`** | Primary | `CUDPPeerMan::sub_57BEF6` | P2P 直連成功通知：`u8 peer_slot, u32 elapsed_ms, u8 my_slot`（僅記錄對等直連狀態與統計，不以 `elapsed_ms` 覆寫 `session.udpIp`） |
+| **`148`** | Primary | `sub_4EAB99` | 客戶端狀態/完整性診斷回報：`u8 slot_or_reason[, u32 char_sn, u8 code]`（更新 Session `lastDesyncReport` 與 Integrity Warnings） |
+| **`149`** | Primary | `CUDPPeerMan::sub_57BEF6` | 請求伺服器 UDP 中繼（6 秒打洞逾時後觸發）：`u8 peer_slot` |
+| **`153`** | Primary | `CStageClearComponent::sub_50E705` | StageClear 通關/失敗結算：**`u8 local_slot, u8 stage_idx, u8 win_flag`** |
+| **`UDP 0..4`** | UDP (`deg 0`) | `sub_4E9554 / 4E8FDD / 57928D` | 移動、放水球、特技、精準座標（`f64 LE`）與 NPC 同步 |
+| **`UDP 5`** | ProbeUDP (`deg 0`) | `CCheckLadderRestrict::sub_55F708` | 送往 `tcp_port + 1` 之 NAT / 階級 UDP 探測 |
+
+### 6.4 商城、轉蛋、公會、市集與雜項 C2S (`269..338`)
+| Op | 通道 | 呼叫來源函式 | 精確欄位順序（Wire Layout） |
+| :---: | :--- | :--- | :--- |
+| **`269`** | **ShopOrPri** | `CShopStageNew::sub_536555` | 商城開啟/換頁確認：`u8 mode(0\|1)` |
+| **`270`** | **ShopOrPri** | `sub_58B130` | **購買道具** (-> `S2C 199` + `198` + `194`)：`u32 item_id, u32 opt_or_slot[, str title | u32 target_item_id_or_sn]`（`slot_type==38` 永久變更券於扣款**前**依限時持有道具解析目標 `item_id` 或 `sn`；無效或已永久道具回傳 `S2C 199(5)` 不扣款，有效則扣款後轉為永久並消耗該券） |
+| **`271`** | **ShopOrPri** | `sub_58013E` | 刪除背包道具 *(支援台版 `feat 26=0` 與選用密碼 `str sec_pass`)* (-> `S2C 194`)：`u32 item_id_or_sn[, str sec_pass], u32 bag_index_or_slot`（優先比對精確 DB `sn`，次依 `activeChar` 未裝備背包索引 `bag_index` 與 `item_id`，避免 2P 刪除格位 `1` 誤刪副角道具） |
+| **`273`** | Primary | `sub_5816F4` | 同步裝備清單 (-> `S2C 194`)：`u8 op(0\|1\|2\|4), u8 char_slot, u16 cnt, cnt * [ u8 part_slot(255=卸下), u32 item_id_or_sn ]` (`op=1\|4` 尾隨 `u8 local_player_count(1\|2), u8 shop_exit_flag`) |
+| **`274`** | Primary/Shop | `sub_541682 / 594F84 / CShopStageNew` | **單件穿戴 / 卸下** (-> `S2C 194`)：`u8 slot, u8 equip_slot(255=卸下), u32 item_id_or_sn[, str item_meta]`（依 `CA.exe` `sub_598C89` 分類同類背包群組互斥替換，不誤卸不同類如水球 `slot_type=2` 與快速道具 `slot_type=1`；非空 `item_meta` 同步寫入背包道具欄）；或商城換角 (`u8 local_slot, u8 char_type`，同步主頻道快取) |
+| **`275`** | Primary | `sub_48ED44` | `CShopTextDlg` 自訂道具文字 (-> `S2C 194`)：`u8 local_slot, u8 cnt, cnt * [ u32 item_sn, str text ]` |
+| **`276/278/281`** | **ShopOrPri** | `sub_594353 / 59449A / 5943FB` | 分別請求 `fxstock.ini` (`S2C 193`)、`stringtable.ini` (`S2C 200`)、`packagemap.ini` (`S2C 210`) |
+| **`277`** | **ShopOrPri** | `sub_589D78` | 請求刷新點數餘額 (`S2C 198`)：`0` bytes |
+| **`279`** | **ShopOrPri** | `sub_52C5A2 / 58EBFE` | **贈禮 / 購買** (-> `S2C 238`（`3=NotRegisteredUser`, `4=PresentFor1/2`, `16=CannotPresentFor`）+ `198` + `194`，跨帳號贈禮同步雙方頻道＋獨立商店 `S2C 194` 並對收禮方頻道推送 `S2C 246(1)` 新紙條旗標)：`u32 stock_sn, str target_id, str msg[, str sec_pass][, u8 confirm_flag(0\|1)]`（`confirm_flag=0` 且收禮人已持有該非消耗品時先回傳 `S2C 238(4)` 提示確認，確認後送 `confirm_flag=1` 完成贈禮） |
+| **`280`** | **ShopOrPri** | `sub_492CD9 / 492E5C` | **兌換序號** (-> `S2C 204`，對己/他方線上頻道＋獨立商店同步 `S2C 194` / `S2C 198`)：`str code, str recipient_id_or_empty` |
+| **`282`** | Primary | `sub_4DD5D3` | 快速動作確認：`0` bytes |
+| **`283`** | **ShopOrPri** | `sub_58BFE0` | **道具販賣轉 Lucci** (-> `S2C 212` `item_id` + `198` + `194`)：`u32 stock_sn_or_item_sn, u32 bag_index_or_slot`（優先比對精確 DB `sn` 與 `activeChar` 未裝備背包索引 `bag_index`，並依 `CA.exe` `sub_536B57` 上限 `MAX_LUCCI=3,000,000` 檢核拒絕溢領） |
+| **`284`** | Primary | `CNexonClubDlg` / Compat | `CA.exe` 原生為 `CNexonClubDlg` (`u8 local_slot, str web_id, str web_pw`)；伺服器亦相容跨場景密語 (`u8 slot_or_mode, str target, str msg` -> `S2C 23`) |
+| **`285`** | **ShopOrPri** | `sub_536DB3 / 5B76C2` | **問號箱 / 轉轉樂抽獎** (-> `S2C 214` status `2` `LUCCI_WON`；台版 `feat 23=0` 且 `qmarksfn.ssd` 缺席，禁止下發會空指標解參考 `dword_92AAF4` 之 `status=1`)：`0` bytes |
+| **`286`** | **ShopOrPri** | `sub_5B621F` | 使用 `CCouponSlotWnd` 道具券 (`-> S2C 204` status `15` TW)：`u32 item_id_or_sn` |
+| **`288`** | **ShopOrPri** | `sub_53809C` | **`SaveFxItem` / 購物車結帳** (`-> S2C 194` 或 `204 + 198 + 194`，依 `session.activeChars` 優先檢查已有背包 `sn` 才核對 `shop_catalog` 並同步頻道快取)：`u32 char_slot_or_total, u32 cnt, cnt * [ u32 sn_or_id, u32 a, u32 b ]` |
+| **`289`** | Primary | `sub_549904` | **`CUserPageDialog` / `CMyPageDialog` 查詢個人檔案** (`str target_char_id` -> `S2C 224` + `S2C 220`) |
+| **`290/292/293`** | Primary | `sub_53DEEA / 5495CD` | **情侶頁面同步**：`290` (`str partner_char_id` -> `S2C 221`)、`292` (`u8 local_slot, str couple_msg` 儲存情侶留言)、`293` (`str partner_char_id` -> `S2C 222`) |
+| **`294/295`** | Primary/ShopOrPri | `sub_4C99DC / 5364C7` | 進大廳統計查詢 / 進商城同步確認（`session.inShop` 時 `295` 亦回送 `S2C 103`） |
+| **`296`** | Primary | `sub_4A49D8` | 大廳社交狀態刷新 (`-> S2C 66 + S2C 69 + S2C 240`)：`0` bytes |
+| **`297..300`** | Primary | `sub_4810F3 / 47F58F / 47FDCB / 47F5F7` | **紙條系統**：發送 (`297`，限 200 CP950 bytes、收件匣上限 20 封回傳 `S2C 242(14)`，依收件方精準 `char_id` (`sn`) 推播在線目標 `S2C 246(1)`)、收件匣/未讀查詢 (`298` `[str char_id, u8 req_type]`: `0` 回 `S2C 243` 並標記已讀清除 `S2C 246`、`1` 輪詢未讀旗標回 `S2C 246`)、單封刪除 (`299` `[str char_id, u32 memo_id]` -> `S2C 244` 觸發 `C2S 298` 刷新)、全部刪除 (`300` `[str char_id]` -> `S2C 245` 觸發 `C2S 298` 刷新) |
+| **`301..303`** | Primary/ShopOrPri | `sub_4C99DC / 4BC236 / 55195E` | 進大廳確認、情侶同步與商城換裝刷新 |
+| **`304..306`** | Primary | `sub_5BA82D / 5B9FD6 / 5BA899` | **情侶系統**：求婚 (`304`)、回覆 (`305`)、分手 (`306`) |
+| **`307`** | **ShopOrPri** | `CGachaponDlg::sub_5C3330` | **玩轉蛋機** (-> `S2C 255`)：`u32 coin_sn` |
+| **`308/310`** | **ShopOrPri** | `sub_5BF559 / 58EBFE` | 關閉轉蛋/魔力籃介面、小屋格位確認 |
+| **`309`** | **ShopOrPri** | `sub_58B871` | 密碼驗證買物（驗證登入密碼，失敗回 `S2C 199(14)` + `S2C 198(cash, 1)`）：`str pw, u32 item_id, u32 opt` |
+| **`311`** | Primary | `sub_4A4A0F` | 請求本地角色與公會資訊刷新 (`-> S2C 256` + `S2C 65`)：`0` bytes |
+| **`312..315`** | **ShopOrPri** | `sub_5C1CBD / 5C0C05 / 5BF4F8` | **魔力籃系統**：抽獎 (`312` -> `S2C 257`：`u8 local_slot, u32 entry_id, u32 key_item_id(3001), u32 field, u32 left`，支援 `sn` 或 `item_id=3001` 扣幣並回顯對應鍵值；稀有獎勵透過 `S2C 58 (3002, prize_item_id)` 播報 `BasketItemPrize1`)、獎池 (`313 -> S2C 258`)、查詢內容 (`314/315 -> S2C 259`) |
+| **`316`** | Primary | `sub_529AFB` | 單伺服器模式請求進商城 (`u8 local_char_slot` -> `S2C 261(1)` -> 客戶端發 `C2S 38`) |
+| **`317`** | **ShopOrPri** | `sub_529A40` | 離開商城（`u8 local_char_slot` -> 重設 `session.inShop = false`，獨立商城 TCP 亦依配對主頻道 `roomSn` 判斷：在房內回 `S2C 99(12\|19)`，否則 `S2C 99(11)`） |
+| **`318`** | Primary | `sub_529D8E` | 商城模式 2 通知主 TCP：`0` bytes |
+| **`320`** | Primary | `sub_4BB408` | 回應 `S2C 265`：`u32 a, str s, u32 b` |
+| **`322`** | Primary | `CNexonClubDlg` (`L159434`) / Compat | `CA.exe` 原生為 `CNexonClubDlg` (`str char0_id, str club_code`)，原生大聲公為 `C2S 72 -> S2C 77`；伺服器相容 `{ str from_char, str msg }` 全頻廣播 (`S2C 21`) |
+| **`323`** | Primary | `sub_4BAC7B` | 檢查跳蚤市場開關 *(台版 `feat 28=0` 回傳 `S2C 269(0)`)*：`u8 a, u8 b` |
+| **`321,324..330`** | Primary | `CUserMarketStage` | *(台版停用)* `321` 回傳 `S2C 269(0)`、`324` 離開跳蚤市場導回大廳或待機室 (`S2C 99`)、Cash 轉 Lucci (`329`: `u8 local_slot, u32 cash` -> `S2C 198 + 276` 與配對頻道 `S2C 211/19` 同步，並受 `MAX_LUCCI=3,000,000` 上限限制) |
+| **`332/333/337/338`** | Primary | `sub_4B8F3F / 4BAE58 / 4AEE8E / 4B94A6` | 遙測與檢查回應封包（`337` 與 GM 的 `C2S 15/18` 皆支援 `("/sc", "UpdateFxItem")` 及 `/kickoff /notice /mute /unmute /ban /unban /lucci /cash /rank /hackban /grant /slotpct /who` 斜線指令，多連線同步目標頻道＋商店連線與 2P 角色；`338` 回傳 `S2C 289(0)` 解除階級限制旗標） |
+
+---
+
+## 7. 核心共用封包結構
+
+### 7.1 `SlotAvatar3B`（3 位元組角色格位狀態，用於 `S2C 102, 104, 113, 153`）
+`sub_4B1B8B` / `sub_4DA4C9` / `sub_5A645F` / `sub_5A6AC3`：
+- `byte[0]`：
+  - Bit `0` (`& 0x01`)：**格位開關**（`0 = 開啟`, `1 = 關閉`）
+  - Bit `1` (`& 0x02`)：**房主旗標**（`1 = 房主`, `0 = 房客`）
+  - Bits `2..4` (`& 0x1C`)：**準備狀態**（`0x00 = 未準備/房主`, `0x04 = 已準備`, `0x1C = 對戰中`）
+- `byte[1] & 0x3F`：**角色 ID**
+- `byte[2] & 0x1F`：**顏色 ID**
+
+### 7.2 `CUser`（`sub_4A42E8`, `L148172`）與 `UserSimpleInfo`（`sub_4A4FBD`, `L148814`）
+兩者同為 14 個連續欄位 `(str, u8, u8, u32, u16, u32, u32, u32, u32, u8, u16, u16, u16, u16)`，欄位配置完全共用（唯 `charType`/`guildUnk` 依用途區分）：
+- **`CUser`（`S2C 102, 113`）**：
+  1. `str char_id` · 2. `u8 char_type` · 3. `u8 grade(0..10)` · 4. `u32 ladder_pts` · 5. `u16 level` · 6. `u32 id_deco_item_id` (`CIDDecoEffector`) · 7. `u32 level_icon_item_id` (`CLevelIconEffector`) · 8. `u32 guild_id` (`sub_4D36DA`) · 9. `u32 role_flag(0\|4觀察\|120GM)` · 10. `u8 gender` · 11. `u16 guild_id_or_0` · 12..14. `u16 equip_1, equip_2(grade_deco), equip_3`
+- **`UserSimpleInfo`（`S2C 66, 69, 240, 256`）**：
+  1. `str char_id` · 2. `u8 is_online` · 3. `u8 grade(0..10)` · 4. `u32 ladder_pts` · 5. `u16 level` · 6. `u32 id_deco_item_id` (`CIDDecoEffector`) · 7. `u32 level_icon_item_id` (`CLevelIconEffector`) · 8. `u32 guild_id` · 9. `u32 role_flag` · 10. `u8 gender` · 11. `u16 guild_icon_ver` · 12..14. `u16 equip_1, equip_2(grade_deco), equip_3`
+
+### 7.3 `CSetPlayerPacket` 與 `CSlotAccessoryPacket`（`S2C 102, 113, 153`）
+- **`CSetPlayerPacket`**（`sub_437337`, `L53484`）：
+  `u8 slot` -> `u32 user_sn` -> `u8 has_ext` -> `u8 local_idx` -> `u8 slot_state` -> `u8 unk` -> `[if has_ext != 0: u8 ext_val]` -> `raw[3] avatar3b` -> `PlayerPacket` -> `u32 guild_id` -> `u8 couple_flag` -> `[feat 15: str couple_nick, u32 couple_val]` *(台版啟用)*
+- **`CSlotAccessoryPacket`**（`sub_437484`, `L53549`）：
+  `u8 equip_cnt` (`!=0`: `u8 unk, equip_cnt*[u8 part_slot, u16 item_id]`) -> `u8 stock_cnt` (`!=0`: `u8 unk, stock_cnt*[3*u32]`) -> `u8 f1, f2, f3` -> `u32 val_33` -> `u8 extra_cnt, extra_cnt*[3*u32]`
+
+### 7.4 `RoomInfo`、`RoomInfoLite` 與 `RoomDelta`（`S2C 82 / 84 / 85`）
+- **完整 (`82`: `sub_4C1B1B`)**：`u32 room_sn, str title, u8 mode, u8 map_sub, u8 state_flag, u16 map_id, u8 cur_players, u8 max_players, u8 has_pw, u32 rule_flags, u8 item_mode`
+- **精簡 (`84`: `sub_4C1C0A`)**：同上，但**省略 `state_flag` 與 `map_id`**
+- **局部差異 (`85`: `sub_4C32E4`)**：`u32 room_sn, u8 mask` — **必須嚴格依照以下順序檢查位元**：
+  - `0x01`: `u8 state_flag`
+  - `0x02`: `u16 map_id, u32 rule_flags`
+  - `0x04`: `u8 cur_players`
+  - `0x08`: `u8 max_players`
+  - **`0x20`**: `u8 mode` *(注意：`0x20` 在 `0x10` **之前**讀取！)*
+  - **`0x10`**: `str title`
+  - `0x40`: `u8 item_mode`
+  - `0x80` (`(i8)mask < 0`): `str title, u8 mode, u8 has_pw, u8 map_sub`
+
+### 7.5 `InventoryItem`（`sub_594ECF`, 用於 `S2C 194`）
+`u32 item_id`, `u8 part_slot` *(`equipped ? slot : 255`)*, `u32 item_sn`, `str meta`, **`f64 LE ole_variant_date`** *(永久道具 `expires_at_ms <= 0` 固定寫出 `100000.0`；限期道具為自 1899-12-30 起算之天數)*, `u32 qty_or_uses`, `u8 equip_flag`。
+
+### 7.6 內嵌 SmartStream 標頭（`sub_6991E0`, `L598132`）
+`u8 magic (0x18)` -> `u32 payload_len` -> `raw[payload_len]`（`0` bytes 代表空串流）。
+
+### 7.7 `HWID 16B`（`sub_65C2F0`）
+`MAC[6] || VolumeSerial[4] || Checksum[2] || Padding/SupportId[4]`，原樣送於 `C2S 2` 與 `C2S 11`。
+
+### 7.8 `.i16` 公會徽章格式（`CDataI16Dyn::sub_59A5AD`, `sub_66C8F0`, `sub_66FFD0`）
+所有整數皆為 **Little-Endian**：
+1. 檔頭 (`16B`)：`u32 frameCount (= 1), u32 reserved (= 0), u32 width (= 16), u32 height (= 16)`
+2. 影格描述 (`frameCount * 28B`)：`s32 left, top, right, bottom, hotspotX, hotspotY, flags`
+3. 結尾 (`4B`)：`u32 0`
+4. RLE 像素資料 (`sub_66C8F0`)：
+   - `u8 mode`：`(mode & 0xC0) === 0xC0` (`0xFF`) 表示 **24-bit `[B, G, R]` 真彩**；否則為 16-bit RGB565。
+   - RLE 指令（`count = cmd & 0x3F`, `1..63` 像素）：`(0x80 | count)` 跳過透明色鍵；`(0x40 | count) + [B, G, R]` 重複同一色 `count` 次；`(0x00 | count) + count*[B, G, R]` 直接寫入像素。
+
+### 7.9 關鍵子協定與狀態碼對照（`src/protocol/opcodes.ts`）
+| 群組 | 數值與語意（對應 `CA.exe` 原生分支） |
+| :--- | :--- |
+| **`C2S 113 -> S2C 144`** (`GAME_EVENT_ACTION`) | `0`=BubbleTrap, `1`=Revive, `2`=Die, `3`=Unknown3, `4`=Eliminated, `5`=TeamWipeoutRespawn, `6`=SpawnEffect, `7`=Status6, `8`=Shield, `9`=Status8, `10`=MountChange, `11`=DartHit, `12`=WaterBombHit, `13`=VehicleStatus, `14`=NpcHit, `15`=State15 |
+| **`C2S 108 -> S2C 139`** (`BOMB_MOVE_ACTION`) | `0`=MoveStop, `1`=Throw, `2`=Push, `3`=Roll, `4`=Bounce |
+| **`C2S 118`** (`MONSTER_WAVE_ACTION`) | `1`=SpawnWave, `2`=NextWave, `3`=BossPhase, `4`=ClearStage |
+| **`S2C 126`** (`EXCHANGE_STAGE_STATE`) | `0`=Idle, `1`=Entering, `2`=Active, `3`=LocalLocked, `4`=BothLockedConfirmEnable, `5`=ConfirmedWaitingPeer, `7`=Done |
+| **`S2C 127` / `C2S 100`** | `S2C 127` (`1..18`): `1`=CancelLock, `2`=LockSelf, `3`=LockPeer, `4`=PeerConfirm, `5`=Completed, `6..18`=Cancel/Busy/Error; `C2S 100`: `1`=Unlock, `2`=CancelNo, `3`=LockWithItems, `5`=ConfirmYes, `6`=Leave, `7`=Reset, `11`=Abort |
+| **`C2S 273`** (`BATCH_EQUIP_OP`) | `0`=EquipSnapshot, `1`=CommitAndClose, `2`=PreviewChange, `4`=CommitShopExit |
+| **`S2C 79/80/81/88`** | `79` (`CREATE_ROOM_RESULT`): `0`=OK, `1..8`=Err; `80` (`JOIN_ROOM_RESULT`): `0`=OK, `1`=WrongPwd, `2`=CantJoin, `3..8`=Err; `81` (`QUICK_JOIN_RESULT`): `0`=OK, `2`=CantFindEmptyRoom, `3..6`=Err; `88` (`PRACTICE_CREATE_RESULT`): `0`=OK, `2,3,8`=Err |
+| **`S2C 148`** (`GAME_RESULT`) | `SLOT_TYPE`: `0`=Empty, `1`=Human, `2`=AI; `OUTCOME`: `0`=Win, `1`=Perfect, `2`=Lose, `3`=Draw; `WIN_TEAM`: `0..7`=Team, `254`=Draw, `255`=None; `NICE_BANNER`: `0`=None, `1`=Win, `2`=Lose, `3`=Draw |
+| **`S2C 153` / `S2C 212`** | `S2C 153`: `0`=Prepare(`12`), `3`=Practice(`19`); `S2C 212` (`RESELL_RESULT`): `0`=OK, `1`=InvalidItem, `2`=Err |
+| **`S2C 242` / `S2C 252`** | `S2C 242` (`MEMO_NOTIFY_CODE`): `10..17`; `S2C 252` (`COUPLE_PROPOSE_RESULT`): `4..13` (`12`=Accepted, `11`=Rejected) |
+| **`DYNAMIC_ITEM_INDEX`** | `MIN=125`, `MAX=249`, `UNSET_SENTINEL=250`（`S2C 151` / `180`） |
+
+---
+
+## 8. 伺服器架構與 `CA.exe` 一致性實作備忘
+
+### 8.1 核心開發與實作 8 大常見陷阱
+1. **CRC32 演算法錯誤**：不可使用 `zlib.crc32` 或 `Bun.hash.crc32`。必須實作 MSB-first `0x04C11DB7`、`init = seed_byte`、無結尾 `~crc`（`ccrc32`）。
+2. **問候後金鑰步進與 GuildIcon 訊框差異**：即使問候封包為 `deg 0`，`CA.exe` 在收完問候後仍會將 `recv_key` 加 `3`（`40 -> 43`）。Primary/Shop 需使用 **`Connect 0`（`P + 3`）**，而 `GuildIcon`（`sub_5AC731`）需使用 **`Base 0`（`P + 4`）** 且 `useSbox = 0`。
+3. **`seed_byte` 範圍限制**：伺服器**必須**將 `seed_byte` 限制於 `0..15`（兩張 S-Box 僅有 16 列）。
+4. **問候後 `deg` 不對稱**：問候後 `CA.exe` 強制設 `recv_degree = 3`（`Base`、`P + 7`、`CRC8(seed_byte)`），而傳送 C2S 時固定為 `deg = 2`（`P + 5`）。
+5. **練習室 `S2C 104` 的 `isAi` 欄位**：`CPrepareStagePractice::sub_4D0980` 會將 `S2C 104` 尾端位元組解讀為 `isAi`（非 0 會多讀 `u16 aiLevel`），而一般待機室則當成 `slotState`。因此練習室中的人類格位尾端必須傳 `0`！
+6. **OLE Automation 日期（`f64 LE`）**：`S2C 194, 204, 238` 的期限時間戳採用 8 位元組 Little-Endian IEEE 754 `VariantTime`：`oleDate = unixMs / 86400000 + 25569`。
+7. **2P 共用開局與 UDP `gamePort + 1`**：`CA.exe` 的 `CGameStage::sub_4F61B4` 與 `sub_55F830` 固定將對戰/進場 UDP 封包送往 `gamePort + 1`（`27021`），且 2P 同機副角共用房主操作，不需也無法單獨按準備。
+8. **`Fx.idx` / `Fx.idd` 道具表同步**：`Fx.idd` 中 `maskId === 0` (`flags === 0`) 為明文儲存，非 0 則依 `sub_6731A0`（`0x9C6C95CE` + `i*i*(i+966)*(i+2020)`）解密；`.bmd` 格位以 0-based `ObjectTable` 索引對應 `TileInfo` 類別（`2` = 可破壞箱子），伺服器以 `S2C 113` `room_key` 模擬完全一致的 LCG 道具表（動態道具索引範圍為 `125..249`，`250` 為未設定哨兵），使 `C2S 142 -> S2C 141` (`item_kind`) 不再觸發 `C2S 148(3)` 異常移除。
+9. **統一 Opcode / 常數註冊表（`src/protocol/opcodes.ts`）**：所有 `C2S_OP`（181 組且已全數 181/181 由 `PacketRouter` 實作分派）、`S2C_OP`（229 組）、`UDP_OP`、`MTUDP_CONTROL`、`CONNECT_OP`、`STAGE_ID`、`ROOM_MODE`、`CHANNEL_TYPE`、子協定動作碼與錯誤碼均集中於 [`src/protocol/opcodes.ts`](src/protocol/opcodes.ts) 並提供 `1:1` 反向查表，伺服器與測試套件嚴格共用同一份常數，杜絕散落魔數（Magic Numbers）。
+
+---
+
+## 附錄 A：`CA.exe` 原始 S-Box 對照表 (`byte_923D10` & `byte_924D10`)
+
+兩張各 4,096 位元組（`16 rows x 256 bytes`）之查表在所有 16 列皆精確互為反函數（`byte_924D10[r*256 + byte_923D10[r*256 + x]] === x`）。
+
+- **`byte_923D10`（加密 S-Box，SHA-256 `6eee0700c7096c57a992b1cf787e06d2b661cfb0fd8871c481e089c3a55fabfe`）**：
+```text
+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
+```
+
+- **`byte_924D10`（解密 / 反 S-Box，SHA-256 `89a66b67ca44457bc782c85cffff41abb45930c723983fd03bd9f2bc20b331d7`）**：
+```text
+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
+```

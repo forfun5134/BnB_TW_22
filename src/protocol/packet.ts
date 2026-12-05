@@ -1,0 +1,558 @@
+import {
+  SOCKET_CONSTANTS,
+  computeWireByte0,
+  decodeBufferMasked,
+  decryptStream,
+  encodeBufferMasked,
+  encryptStream,
+  recoverSeedFromWireByte0,
+} from "./cipher.ts";
+import { decodeCP950, encodeCP950 } from "./cp950.ts";
+import { ccrc8, ccrc32 } from "./crc.ts";
+import { sboxDecodeByte, sboxEncodeByte } from "./sboxes.ts";
+
+export type PacketDegree = 0 | 1 | 2 | 3;
+
+const OLE_EPOCH_OFFSET_DAYS = 25569; // days between 1899-12-30 and 1970-01-01
+const MS_PER_DAY = 86_400_000;
+
+export function unixMsToOleDate(ms: number): number {
+  return ms / MS_PER_DAY + OLE_EPOCH_OFFSET_DAYS;
+}
+
+export function oleDateToUnixMs(ole: number): number {
+  return (ole - OLE_EPOCH_OFFSET_DAYS) * MS_PER_DAY;
+}
+
+/** 16-byte little-endian Win32 SYSTEMTIME writer (used by CStockInfo sub_55CF70). */
+export function writeSystemTime(w: PacketWriter, unixMs: number): PacketWriter {
+  const d = new Date(unixMs);
+  return w
+    .u16LE(d.getUTCFullYear())
+    .u16LE(d.getUTCMonth() + 1)
+    .u16LE(d.getUTCDay())
+    .u16LE(d.getUTCDate())
+    .u16LE(d.getUTCHours())
+    .u16LE(d.getUTCMinutes())
+    .u16LE(d.getUTCSeconds())
+    .u16LE(d.getUTCMilliseconds());
+}
+
+/** 16-byte little-endian Win32 SYSTEMTIME reader returning UTC Unix epoch milliseconds. */
+export function readSystemTime(r: PacketReader): number {
+  const bytes = r.raw(16);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const year = view.getUint16(0, true);
+  const month = view.getUint16(2, true);
+  const day = view.getUint16(6, true);
+  const hour = view.getUint16(8, true);
+  const minute = view.getUint16(10, true);
+  const second = view.getUint16(12, true);
+  const ms = view.getUint16(14, true);
+  if (year === 0) return 0;
+  return Date.UTC(year, Math.max(0, month - 1), Math.max(1, day), hour, minute, second, ms);
+}
+
+/** Sequential CA.exe payload serializer (Write primitives) */
+export class PacketWriter {
+  private buf: Buffer;
+  private len = 0;
+  public readonly degree: PacketDegree;
+
+  constructor(degree: PacketDegree = 3, initialCap = 256) {
+    this.degree = degree;
+    this.buf = Buffer.allocUnsafe(initialCap);
+  }
+
+  static base(opcode: number, degree: PacketDegree = 3): PacketWriter {
+    const w = new PacketWriter(degree);
+    w.u16(opcode);
+    return w;
+  }
+
+  static connect(opcode: number, degree: PacketDegree = 0): PacketWriter {
+    const w = new PacketWriter(degree);
+    w.u8(opcode);
+    return w;
+  }
+
+  private ensure(extra: number): void {
+    const need = this.len + extra;
+    if (need <= this.buf.length) return;
+    let nextCap = this.buf.length * 2;
+    while (nextCap < need) nextCap *= 2;
+    const next = Buffer.allocUnsafe(nextCap);
+    this.buf.copy(next, 0, 0, this.len);
+    this.buf = next;
+  }
+
+  private get masked(): boolean {
+    return this.degree !== 0;
+  }
+
+  u8(v: number): this {
+    this.ensure(1);
+    const val = v & 0xff;
+    this.buf[this.len++] = this.masked ? val ^ SOCKET_CONSTANTS.MASK_U8 : val;
+    return this;
+  }
+
+  i8(v: number): this {
+    return this.u8(v & 0xff);
+  }
+
+  u16(v: number): this {
+    this.ensure(2);
+    const val = (this.masked ? (v ^ SOCKET_CONSTANTS.MASK_U16) : v) & 0xffff;
+    this.buf.writeUInt16BE(val, this.len);
+    this.len += 2;
+    return this;
+  }
+
+  i16(v: number): this {
+    return this.u16(v & 0xffff);
+  }
+
+  u32(v: number): this {
+    this.ensure(4);
+    const val = (this.masked ? (v ^ SOCKET_CONSTANTS.MASK_U32) : v) >>> 0;
+    this.buf.writeUInt32BE(val, this.len);
+    this.len += 4;
+    return this;
+  }
+
+  i32(v: number): this {
+    return this.u32(v >>> 0);
+  }
+
+  /** Unmasked raw little-endian 16-bit int (used by CTypedPacket e.g. S2C 70) */
+  u16LE(v: number): this {
+    this.ensure(2);
+    this.buf.writeUInt16LE(v & 0xffff, this.len);
+    this.len += 2;
+    return this;
+  }
+
+  /** Unmasked raw little-endian 32-bit int (used by CTypedPacket e.g. S2C 70 / 183) */
+  u32LE(v: number): this {
+    this.ensure(4);
+    this.buf.writeUInt32LE(v >>> 0, this.len);
+    this.len += 4;
+    return this;
+  }
+
+  raw(bytes: Uint8Array): this {
+    if (bytes.length === 0) return this;
+    this.ensure(bytes.length);
+    this.buf.set(bytes, this.len);
+    this.len += bytes.length;
+    return this;
+  }
+
+  f64LE(val: number): this {
+    this.ensure(8);
+    this.buf.writeDoubleLE(val, this.len);
+    this.len += 8;
+    return this;
+  }
+
+  oleDate(unixMs: number): this {
+    return this.f64LE(unixMsToOleDate(unixMs));
+  }
+
+  str(text: string): this {
+    const rawBytes = encodeCP950(text);
+    this.u16(rawBytes.length);
+    if (rawBytes.length === 0) return this;
+    const wire = this.masked ? encodeBufferMasked(rawBytes) : rawBytes;
+    return this.raw(wire);
+  }
+
+  encStr(text: string, key: number): this {
+    const rawBytes = encodeCP950(text);
+    this.u16(rawBytes.length);
+    if (rawBytes.length === 0) return this;
+    return this.raw(encryptStream(rawBytes, key));
+  }
+
+  smartStream(smartBlob: Uint8Array): this {
+    this.u32(smartBlob.length);
+    return this.raw(smartBlob);
+  }
+
+  toUint8Array(): Uint8Array {
+    return Uint8Array.from(this.buf.subarray(0, this.len));
+  }
+}
+
+/** Sequential CA.exe payload deserializer (Read primitives) */
+export class PacketReader {
+  private readonly buf: Buffer;
+  private offset = 0;
+  public readonly degree: PacketDegree;
+
+  constructor(payload: Uint8Array, degree: PacketDegree = 2) {
+    this.buf = Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+    this.degree = degree;
+  }
+
+  get remaining(): number {
+    return Math.max(0, this.buf.length - this.offset);
+  }
+
+  get position(): number {
+    return this.offset;
+  }
+
+  private get masked(): boolean {
+    return this.degree !== 0;
+  }
+
+  private need(bytes: number): void {
+    if (this.offset + bytes > this.buf.length) {
+      throw new RangeError(`PacketReader EOF at ${this.offset}, need ${bytes}, len=${this.buf.length}`);
+    }
+  }
+
+  u8(): number {
+    this.need(1);
+    const val = this.buf[this.offset++]!;
+    return this.masked ? val ^ SOCKET_CONSTANTS.MASK_U8 : val;
+  }
+
+  peekU8(): number {
+    this.need(1);
+    const val = this.buf[this.offset]!;
+    return this.masked ? val ^ SOCKET_CONSTANTS.MASK_U8 : val;
+  }
+
+  peekU8At(relOffset: number): number {
+    this.need(relOffset + 1);
+    const val = this.buf[this.offset + relOffset]!;
+    return this.masked ? val ^ SOCKET_CONSTANTS.MASK_U8 : val;
+  }
+
+  peekU16At(relOffset: number): number {
+    this.need(relOffset + 2);
+    const val = this.buf.readUInt16BE(this.offset + relOffset);
+    return (this.masked ? val ^ SOCKET_CONSTANTS.MASK_U16 : val) & 0xffff;
+  }
+
+  i8(): number {
+    const v = this.u8();
+    return v > 0x7f ? v - 0x100 : v;
+  }
+
+  u16(): number {
+    this.need(2);
+    const val = this.buf.readUInt16BE(this.offset);
+    this.offset += 2;
+    return (this.masked ? val ^ SOCKET_CONSTANTS.MASK_U16 : val) & 0xffff;
+  }
+
+  i16(): number {
+    const v = this.u16();
+    return v > 0x7fff ? v - 0x10000 : v;
+  }
+
+  u32(): number {
+    this.need(4);
+    const val = this.buf.readUInt32BE(this.offset);
+    this.offset += 4;
+    return (this.masked ? val ^ SOCKET_CONSTANTS.MASK_U32 : val) >>> 0;
+  }
+
+  i32(): number {
+    return this.u32() | 0;
+  }
+
+  u16LE(): number {
+    this.need(2);
+    const val = this.buf.readUInt16LE(this.offset);
+    this.offset += 2;
+    return val;
+  }
+
+  u32LE(): number {
+    this.need(4);
+    const val = this.buf.readUInt32LE(this.offset);
+    this.offset += 4;
+    return val >>> 0;
+  }
+
+  raw(len: number): Uint8Array {
+    this.need(len);
+    const slice = this.buf.subarray(this.offset, this.offset + len);
+    this.offset += len;
+    return Uint8Array.from(slice);
+  }
+
+  f64LE(): number {
+    this.need(8);
+    const val = this.buf.readDoubleLE(this.offset);
+    this.offset += 8;
+    return val;
+  }
+
+  oleDate(): number {
+    return oleDateToUnixMs(this.f64LE());
+  }
+
+  str(): string {
+    const len = this.u16();
+    if (len === 0) return "";
+    const raw = this.raw(len);
+    const plain = this.masked ? decodeBufferMasked(raw) : raw;
+    return decodeCP950(plain);
+  }
+
+  encStr(key: number): string {
+    const len = this.u16();
+    if (len === 0) return "";
+    const raw = this.raw(len);
+    return decodeCP950(decryptStream(raw, key));
+  }
+
+  smartStream(): Uint8Array {
+    const len = this.u32();
+    return this.raw(len);
+  }
+
+  skip(n: number): void {
+    this.need(n);
+    this.offset += n;
+  }
+}
+
+export interface FrameEncodeOptions {
+  degree: PacketDegree;
+  seedByte: number;
+  rollingKey: number;
+  isConnect?: boolean;
+  useSboxOnDeg0?: boolean;
+}
+
+/**
+ * Serializes a decrypted payload (which begins with opcode bytes) into a complete wire TCP frame.
+ */
+export function encodeTcpFrame(payload: Uint8Array, opts: FrameEncodeOptions): Uint8Array {
+  const { degree, seedByte, rollingKey, isConnect = false, useSboxOnDeg0 = false } = opts;
+  const pLen = payload.length;
+  const byte0 = computeWireByte0(seedByte, rollingKey);
+  const padZeroByte = isConnect ? 0 : 1;
+
+  let lenFieldSize = 2;
+  if (degree === 3) lenFieldSize = 4;
+
+  let trailerSize = 0;
+  if (degree === 1) trailerSize = 4;
+  else if (degree === 2 || degree === 3) trailerSize = 1;
+
+  const totalLen = 1 + padZeroByte + lenFieldSize + pLen + trailerSize;
+  const out = Buffer.allocUnsafe(totalLen);
+  let pos = 0;
+  out[pos++] = byte0;
+  if (!isConnect) out[pos++] = 0x00;
+
+  if (degree === 0) {
+    out.writeUInt16BE(pLen & 0xffff, pos);
+    pos += 2;
+    out.set(payload, pos);
+    if (useSboxOnDeg0) {
+      if (isConnect && pLen >= 1) {
+        out[pos] = sboxEncodeByte(seedByte, out[pos]!);
+      } else if (!isConnect && pLen >= 2) {
+        // CA.exe 0x695E66 encodes low/high opcode bytes separately into SBox
+        out[pos] = sboxEncodeByte(seedByte, payload[0]!);
+        out[pos + 1] = sboxEncodeByte(seedByte, payload[1]!);
+      }
+    }
+    return Uint8Array.from(out);
+  }
+
+  if (degree === 1) {
+    out.writeUInt16BE((pLen ^ SOCKET_CONSTANTS.MASK_U16) & 0xffff, pos);
+    pos += 2;
+    const enc = encryptStream(payload, seedByte);
+    out.set(enc, pos);
+    pos += pLen;
+    out.writeUInt32BE(ccrc32(seedByte, enc), pos);
+    return Uint8Array.from(out);
+  }
+
+  if (degree === 2) {
+    out.writeUInt16BE((pLen ^ SOCKET_CONSTANTS.MASK_U16) & 0xffff, pos);
+    pos += 2;
+    const enc = encryptStream(payload, seedByte);
+    out.set(enc, pos);
+    pos += pLen;
+    out[pos] = ccrc8(seedByte & 0xff, enc);
+    return Uint8Array.from(out);
+  }
+
+  // degree === 3
+  out.writeUInt32BE((pLen ^ SOCKET_CONSTANTS.MASK_U32) >>> 0, pos);
+  pos += 4;
+  const enc = encryptStream(payload, seedByte);
+  out.set(enc, pos);
+  pos += pLen;
+  out[pos] = ccrc8(seedByte & 0xff, enc);
+  return Uint8Array.from(out);
+}
+
+export interface DecodedFrame {
+  opcode: number;
+  payload: Uint8Array;
+  degree: PacketDegree;
+  seedByte: number;
+  rollingKey: number;
+}
+
+export interface FrameDecoderOptions {
+  isServerSide: boolean;
+  seedByte?: number;
+  initialKey?: number;
+  degree?: PacketDegree;
+  isConnect?: boolean;
+}
+
+/**
+ * Stateful streaming TCP frame decoder supporting partial/coalesced chunks,
+ * greeting seed extraction (client-side), rolling key progression, and CRC verification.
+ */
+export class TcpFrameDecoder {
+  private buf: Buffer = Buffer.alloc(0);
+  private seedByte: number;
+  private rollingKey: number;
+  private initializedGreeting: boolean;
+  private degree: PacketDegree;
+  private readonly isConnect: boolean;
+  private readonly isServerSide: boolean;
+
+  constructor(opts: FrameDecoderOptions) {
+    this.isServerSide = opts.isServerSide;
+    this.seedByte = opts.seedByte ?? 0;
+    this.rollingKey = opts.initialKey ?? SOCKET_CONSTANTS.INIT_KEY;
+    this.degree = opts.degree ?? (opts.isServerSide ? 2 : 0);
+    this.isConnect = opts.isConnect ?? !opts.isServerSide;
+    this.initializedGreeting = opts.isServerSide;
+  }
+
+  get currentSeed(): number {
+    return this.seedByte;
+  }
+
+  get currentKey(): number {
+    return this.rollingKey;
+  }
+
+  setDegree(deg: PacketDegree): void {
+    this.degree = deg;
+  }
+
+  push(chunk: Uint8Array): DecodedFrame[] {
+    if (chunk.length > 0) {
+      this.buf = Buffer.concat([this.buf, chunk]);
+    }
+    const frames: DecodedFrame[] = [];
+
+    while (true) {
+      const isFirstClientGreeting = !this.isServerSide && !this.initializedGreeting;
+      const expectConnect = isFirstClientGreeting && this.isConnect;
+      const deg = isFirstClientGreeting ? 0 : this.degree;
+      const padZero = expectConnect ? 0 : 1;
+      const lenSize = deg === 3 ? 4 : 2;
+      const headerSize = 1 + padZero + lenSize;
+
+      if (this.buf.length < headerSize) break;
+
+      const wireByte0 = this.buf[0]!;
+      if (!isFirstClientGreeting) {
+        const expectedByte0 = computeWireByte0(this.seedByte, this.rollingKey);
+        if (wireByte0 !== expectedByte0) {
+          throw new Error(
+            `Rolling key mismatch: expected 0x${expectedByte0.toString(16)} got 0x${wireByte0.toString(16)} (seed=${this.seedByte}, key=${this.rollingKey})`,
+          );
+        }
+      } else {
+        this.seedByte = recoverSeedFromWireByte0(wireByte0, this.rollingKey);
+        if (this.seedByte < 0 || this.seedByte > 15) {
+          throw new Error(`Invalid greeting seed_byte ${this.seedByte} (must be 0..15)`);
+        }
+      }
+
+      if (!expectConnect && this.buf[1] !== 0x00) {
+        throw new Error(`Expected Base frame byte[1]==0x00, got 0x${this.buf[1]!.toString(16)}`);
+      }
+
+      const lenOff = 1 + padZero;
+      let pLen: number;
+      if (deg === 0) {
+        pLen = this.buf.readUInt16BE(lenOff);
+      } else if (deg === 1 || deg === 2) {
+        pLen = (this.buf.readUInt16BE(lenOff) ^ SOCKET_CONSTANTS.MASK_U16) & 0xffff;
+      } else {
+        pLen = (this.buf.readUInt32BE(lenOff) ^ SOCKET_CONSTANTS.MASK_U32) >>> 0;
+      }
+
+      if (pLen > 0x100000) {
+        throw new Error(`Frame payload too large: ${pLen} bytes`);
+      }
+
+      const trailerSize = deg === 0 ? 0 : deg === 1 ? 4 : 1;
+      const totalSize = headerSize + pLen + trailerSize;
+      if (this.buf.length < totalSize) break;
+
+      const rawPayload = Uint8Array.from(this.buf.subarray(headerSize, headerSize + pLen));
+      let plain: Uint8Array;
+
+      if (deg === 0) {
+        plain = rawPayload;
+        if (!expectConnect && this.degree !== 0 && plain.length >= 2) {
+          plain[0] = sboxDecodeByte(this.seedByte, plain[0]!);
+          plain[1] = sboxDecodeByte(this.seedByte, plain[1]!);
+        }
+      } else if (deg === 1) {
+        const wireCrc = this.buf.readUInt32BE(headerSize + pLen);
+        const calcCrc = ccrc32(this.seedByte, rawPayload);
+        if (wireCrc !== calcCrc) {
+          throw new Error(`CRC32 mismatch: wire=0x${wireCrc.toString(16)} calc=0x${calcCrc.toString(16)}`);
+        }
+        plain = decryptStream(rawPayload, this.seedByte);
+      } else {
+        const wireCrc = this.buf[headerSize + pLen]!;
+        const calcCrc = ccrc8(this.seedByte & 0xff, rawPayload);
+        if (wireCrc !== calcCrc) {
+          throw new Error(`CRC8 mismatch (deg ${deg}): wire=0x${wireCrc.toString(16)} calc=0x${calcCrc.toString(16)}`);
+        }
+        plain = decryptStream(rawPayload, this.seedByte);
+      }
+
+      const usedKey = this.rollingKey;
+      this.rollingKey = (this.rollingKey + SOCKET_CONSTANTS.KEY_STEP) >>> 0;
+      if (isFirstClientGreeting) {
+        this.initializedGreeting = true;
+      }
+
+      this.buf = Uint8Array.prototype.slice.call(this.buf, totalSize) as Buffer;
+
+      let opcode = 0;
+      if (expectConnect) {
+        opcode = plain.length >= 1 ? plain[0]! : 0;
+      } else if (plain.length >= 2) {
+        const rawOp = ((plain[0]! << 8) | plain[1]!) & 0xffff;
+        opcode = deg === 0 ? rawOp : (rawOp ^ SOCKET_CONSTANTS.MASK_U16) & 0xffff;
+      }
+
+      frames.push({
+        opcode,
+        payload: plain,
+        degree: deg,
+        seedByte: this.seedByte,
+        rollingKey: usedKey,
+      });
+    }
+
+    return frames;
+  }
+}

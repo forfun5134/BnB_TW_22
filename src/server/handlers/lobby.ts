@@ -1,0 +1,722 @@
+import { DEFAULT_TW_MAP_ID } from "../../protocol/fxidx.ts";
+import {
+  ADMIN_ROOM_ACTION,
+  ADMIN_ROOM_MSG,
+  AUTH_FLAG_MASK,
+  C2S_OP,
+  CHANNEL_TYPE,
+  CREATE_ROOM_RESULT,
+  JOIN_ROOM_RESULT,
+  PRACTICE_CREATE_RESULT,
+  QUICK_JOIN_RESULT,
+  ROOM_INVITE_KIND,
+  ROOM_MODE,
+  ROOM_STATE_FLAG,
+  SLOT_LEAVE_REASON,
+  STAGE_ID,
+  WHISPER_ERR,
+} from "../../protocol/opcodes.ts";
+import type { PacketReader } from "../../protocol/packet.ts";
+import {
+  buildS2C19EnterSuccess,
+  buildS2C21Chat,
+  buildS2C23Whisper,
+  buildS2C24WhisperError,
+  buildS2C25RoomInvite,
+  buildS2C49System,
+  buildS2C77Speaker,
+  buildS2C79CreateRoomResult,
+  buildS2C80JoinRoomResult,
+  buildS2C81QuickJoinResult,
+  buildS2C83RoomDetail,
+  buildS2C85RoomDelta,
+  buildS2C88PracticeResult,
+  buildS2C106SlotCharacter,
+  buildS2C109MapChange,
+  buildS2C114RoomTitle,
+  buildS2C115SlotEquip,
+  buildS2C121SlotAccessoryList,
+  buildS2C184AdminControlRoom,
+  buildS2C198CashUpdate,
+} from "../packets.ts";
+import type { ClientSession } from "../session.ts";
+import type { RoomState } from "../types.ts";
+import { type RouterRuntime, toStageId } from "./context.ts";
+import { executeGmCommand } from "./shop.ts";
+
+const LOBBY_ACTIVITY_OPS = new Set<number>([
+  C2S_OP.GLOBAL_OR_COMMAND_CHAT,
+  C2S_OP.STAGE_CHAT,
+  C2S_OP.QUERY_ROOM_DETAIL,
+  C2S_OP.SPEAKER_MEGAPHONE_SEND,
+  C2S_OP.CREATE_ROOM,
+  C2S_OP.JOIN_ROOM,
+  C2S_OP.QUICK_JOIN_ROOM,
+  C2S_OP.FOLLOW_USER_INTO_ROOM,
+  C2S_OP.CREATE_PRACTICE_ROOM,
+  C2S_OP.PREVIEW_ROOM_INFO,
+]);
+
+function broadcastScopedChat(rt: RouterRuntime, session: ClientSession, line: string, teamOnly = false): void {
+  if (session.roomSn !== null) {
+    const rm = rt.ctx.rooms.getRoom(session.roomSn);
+    if (!rm) return;
+    if (teamOnly) {
+      const myTeams = new Set(
+        rm.slots.filter((s) => s.sessionId === session.id && s.charSn !== null).map((s) => s.team),
+      );
+      if (myTeams.size > 0 && rm.slots.some((s) => s.charSn !== null && !myTeams.has(s.team))) {
+        const sent = new Set<number>();
+        for (const s of rm.slots) {
+          if (s.sessionId !== null && myTeams.has(s.team) && !sent.has(s.sessionId)) {
+            sent.add(s.sessionId);
+            rt.getSessionById(s.sessionId)?.sendPacket(buildS2C21Chat(line, 0));
+          }
+        }
+        return;
+      }
+    }
+    rt.ctx.rooms.broadcastRoom(rm, () => buildS2C21Chat(line, 0));
+    return;
+  }
+  for (const peer of rt.getOnlineCharSessions()) {
+    if (peer.roomSn === null) peer.sendPacket(buildS2C21Chat(line, 0));
+  }
+}
+
+function handleWhisper(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.activeChar) return;
+  if (rt.isSessionMuted(session)) {
+    session.sendPacket(buildS2C49System("您目前處於禁言狀態，無法發言"));
+    return;
+  }
+  const target = r.str();
+  const msg = r.str().slice(0, 256);
+  const peer = rt.findOnlineByChar(target);
+  if (peer?.activeChar) {
+    if (!peer.whisperEnabled) {
+      session.sendPacket(buildS2C24WhisperError(target, WHISPER_ERR.NOT_IN_SAME_CHANNEL));
+      return;
+    }
+    peer.sendPacket(buildS2C23Whisper(session.activeChar.nick, msg));
+    session.sendPacket(buildS2C49System(`[私訊給 ${peer.activeChar.nick}]: ${msg}`));
+    return;
+  }
+  session.sendPacket(buildS2C24WhisperError(target, WHISPER_ERR.NOT_IN_SAME_CHANNEL));
+}
+
+function handleRoomInvite(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (r.remaining >= 2) r.u16();
+  if (r.remaining >= 4) r.u32();
+  const targetId = r.remaining >= 2 ? r.str() : "";
+  const inviteKind: 0 | 1 =
+    r.remaining >= 1 && r.u8() === ROOM_INVITE_KIND.GUILD ? ROOM_INVITE_KIND.GUILD : ROOM_INVITE_KIND.NORMAL;
+  const isSelf =
+    targetId.length === 0 ||
+    session.activeChars.some((c) => c.char_id === targetId || c.nick === targetId);
+  if (session.roomSn !== null && session.activeChar && !isSelf) {
+    const rm = rt.ctx.rooms.getRoom(session.roomSn);
+    const peer = rm ? rt.findOnlineByChar(targetId) : undefined;
+    if (rm && peer?.activeChar) {
+      const isExchangeChannel = session.channelType === CHANNEL_TYPE.EXCHANGE_MARKET;
+      peer.sendPacket(
+        buildS2C25RoomInvite(rm.roomIdx, rm.roomSn, session.activeChar.nick, rm.password, 0, inviteKind, isExchangeChannel),
+      );
+    }
+    return;
+  }
+  rt.redirectToStage(session, STAGE_ID.LOBBY);
+}
+
+function completeRoomJoin(rt: RouterRuntime, session: ClientSession, rm: RoomState | undefined, pw: string): void {
+  if (!rm) {
+    session.sendPacket(buildS2C80JoinRoomResult(JOIN_ROOM_RESULT.CANT_JOIN_ROOM));
+    return;
+  }
+  const res = rt.ctx.rooms.joinRoom(session, rm, pw);
+  if (!res.ok) {
+    session.sendPacket(buildS2C80JoinRoomResult(res.err));
+    return;
+  }
+  session.sendPacket(buildS2C80JoinRoomResult(JOIN_ROOM_RESULT.OK, rm.roomIdx, rm.mode));
+  rt.ctx.rooms.sendRoomMembersToJoiner(session, rm);
+}
+
+function handleCreateRoom(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  const rem = r.remaining;
+  let isTitleFirst = false;
+  if (rem >= 10) {
+    const titleLenA = r.peekU16At(0);
+    if (titleLenA <= 120 && rem >= 4 + titleLenA + 2) {
+      const pwLenA = r.peekU16At(2 + titleLenA);
+      if (pwLenA <= 64 && rem >= 4 + titleLenA + pwLenA + 2) {
+        const subFlagA = r.peekU8At(4 + titleLenA + pwLenA);
+        const cntA = r.peekU8At(4 + titleLenA + pwLenA + 1);
+        const baseLen = 4 + titleLenA + pwLenA + 2 + cntA;
+        const matchesTail =
+          rem === baseLen + 5 || rem === baseLen + 4 || (titleLenA >= 1 && rem >= baseLen + 1);
+        if (subFlagA <= 3 && (cntA === 1 || cntA === 2) && matchesTail) {
+          isTitleFirst = true;
+        }
+      }
+    }
+  }
+
+  let title = "";
+  let pw = "";
+  let mannerFlag: boolean | undefined;
+  let mode: number = ROOM_MODE.NORMAL;
+  let maxPlayers = 8;
+  let ruleFlags = 0;
+
+  if (isTitleFirst) {
+    title = r.str();
+    pw = r.str();
+    const subFlagByte = r.u8(); // `mannerFlag` (`sub_4CD379`) or `n2 = 0..3` (`CExchangeLobbyStrategy::sub_4CB60D`)
+    const localCnt = r.u8();
+    r.skip(Math.min(localCnt, r.remaining));
+    // `CExchangeLobbyStrategy::sub_4CB60D` (`rem === baseLen + 4`) sends `u32 ruleFlags` without `u8 mode`.
+    if (r.remaining === 4) {
+      mode = ROOM_MODE.NORMAL;
+      ruleFlags = r.u32();
+      mannerFlag = Boolean(pw);
+    } else {
+      mannerFlag = subFlagByte !== 0;
+      mode = r.remaining >= 1 ? r.u8() : ROOM_MODE.NORMAL;
+      if (r.remaining >= 4) ruleFlags = r.u32();
+    }
+  } else {
+    const flagOrMode = r.u8();
+    // `CNormalLobbyStrategy::sub_4CAC9F` sends `a4 = 0 | 1` (password toggle), never `mode = 1` (Kart).
+    mode = flagOrMode <= 1 ? ROOM_MODE.NORMAL : flagOrMode;
+    title = r.str();
+    pw = flagOrMode !== 0 && r.remaining >= 2 ? r.str() : "";
+    if (r.remaining >= 1) {
+      const localCnt = r.u8();
+      r.skip(Math.min(localCnt, r.remaining));
+      if (flagOrMode !== 0 && r.remaining >= 1) {
+        const optMax = r.u8();
+        if (optMax >= 2 && optMax <= 8) maxPlayers = optMax;
+      }
+    }
+  }
+
+  const rm = rt.ctx.rooms.createRoom(session, { title, password: pw, mannerFlag, mode, maxPlayers, ruleFlags });
+  if (!rm) {
+    session.sendPacket(buildS2C79CreateRoomResult(CREATE_ROOM_RESULT.SAME_ROOM_EXIST));
+    return;
+  }
+  session.sendPacket(
+    buildS2C79CreateRoomResult(CREATE_ROOM_RESULT.OK, rm.roomIdx, rm.roomSn, rm.itemMode, rm.mode, 0),
+  );
+  rt.ctx.rooms.sendRoomMembersToJoiner(session, rm);
+}
+
+function handleJoinRoom(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  const roomIdx = r.u16();
+  const roomSn = r.u32();
+  let pw = "";
+  if (r.remaining >= 1) {
+    const first = r.peekU8();
+    const rem = r.remaining;
+    if (first === 0 && rem >= 2 && (r.peekU8At(1) === 1 || r.peekU8At(1) === 2) && rem === 2 + r.peekU8At(1)) {
+      r.u8(); // TW hasPw=0 (`L180093`: u8 0, u8 cnt, cnt*u8)
+    } else if (first === 1 && rem >= 4 && r.peekU16At(1) <= rem - 3) {
+      r.u8(); // TW hasPw=1 (`L177598`: u8 1, str pw, u8 cnt, cnt*u8)
+      pw = r.str();
+    } else if (rem >= 2 && r.peekU16At(0) <= rem - 2) {
+      pw = r.str();
+    }
+  }
+  const rm = rt.ctx.rooms.getRoom(roomSn) ?? rt.ctx.rooms.getRoomByIdx(roomIdx);
+  completeRoomJoin(rt, session, rm, pw);
+}
+
+function handleQuickJoin(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (r.remaining === 0) {
+    rt.ctx.rooms.syncLobbyListTo(session);
+    return;
+  }
+  const localCnt = r.u8();
+  r.skip(Math.min(localCnt, r.remaining));
+  const filterMode = r.remaining >= 1 ? r.u8() : ROOM_MODE.NORMAL;
+  const candidate = rt.ctx.rooms.listRooms().find((rm) => {
+    if (rm.mode === ROOM_MODE.PRACTICE || rm.stateFlag !== ROOM_STATE_FLAG.WAITING || rm.password.length > 0) {
+      return false;
+    }
+    if (!rm.slots.some((s) => s.open && s.charSn === null)) return false;
+    return filterMode === ROOM_MODE.STAGE_CLEAR
+      ? rm.mode === ROOM_MODE.STAGE_CLEAR
+      : rm.mode !== ROOM_MODE.STAGE_CLEAR;
+  });
+  if (!candidate) {
+    session.sendPacket(buildS2C81QuickJoinResult(QUICK_JOIN_RESULT.NO_EMPTY_SLOT));
+    return;
+  }
+  const res = rt.ctx.rooms.joinRoom(session, candidate);
+  if (!res.ok) {
+    session.sendPacket(buildS2C81QuickJoinResult(QUICK_JOIN_RESULT.NO_EMPTY_SLOT));
+    return;
+  }
+  session.sendPacket(
+    buildS2C81QuickJoinResult(QUICK_JOIN_RESULT.OK, candidate.roomIdx, candidate.roomSn, candidate.mode, 0),
+  );
+  rt.ctx.rooms.sendRoomMembersToJoiner(session, candidate);
+}
+
+function handlePracticeRoom(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.activeChar || session.roomSn !== null) {
+    session.sendPacket(buildS2C88PracticeResult(PRACTICE_CREATE_RESULT.CANT_CREATE_ROOM));
+    return;
+  }
+  if (r.remaining >= 1) {
+    const localCnt = r.u8();
+    r.skip(Math.min(localCnt, r.remaining));
+    if (r.remaining >= 4) r.u32();
+  }
+  const rm = rt.ctx.rooms.createRoom(session, {
+    title: `${session.activeChar.nick} Practice`,
+    password: "",
+    mode: ROOM_MODE.PRACTICE,
+  });
+  if (!rm) {
+    session.sendPacket(buildS2C88PracticeResult(PRACTICE_CREATE_RESULT.CANT_CREATE_ROOM));
+    return;
+  }
+  session.sendPacket(buildS2C88PracticeResult(PRACTICE_CREATE_RESULT.OK, rm.roomIdx, rm.roomSn));
+  rt.ctx.rooms.sendRoomMembersToJoiner(session, rm);
+}
+
+function handleReturnFromShop(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (r.remaining < 2) return;
+  session.inShop = false;
+  session.pendingShopExit = false;
+  const firstU16 = r.u16();
+  const secondU32 = r.remaining >= 4 ? r.u32() : 0;
+  const returnRoom =
+    secondU32 > 0
+      ? (rt.ctx.rooms.getRoom(secondU32) ??
+        (session.roomSn !== null ? rt.ctx.rooms.getRoomByIdx(firstU16) : undefined))
+      : undefined;
+  if (returnRoom && session.roomSn === returnRoom.roomSn) {
+    session.stage = returnRoom.mode === ROOM_MODE.PRACTICE ? STAGE_ID.PREPARE_PRACTICE : STAGE_ID.PREPARE;
+    if (session.account) {
+      const accIds = new Set(session.activeChars.map((c) => c.account_id));
+      for (const accId of accIds) {
+        rt.syncOnlineChannelAccount(accId, false);
+      }
+    }
+    const myUpdatedSlots = [];
+    for (const s of returnRoom.slots) {
+      if (s.sessionId === session.id && s.charSn !== null) {
+        const freshChar = rt.ctx.store.getCharacterBySn(s.charSn);
+        if (freshChar) s.avatar.charId = freshChar.char_type;
+        myUpdatedSlots.push(s);
+      }
+    }
+    rt.ctx.rooms.sendRoomMembersToJoiner(session, returnRoom, false);
+    if (returnRoom.mode === ROOM_MODE.PRACTICE || (returnRoom.mapId === DEFAULT_TW_MAP_ID && returnRoom.ruleFlags === 0)) {
+      session.sendPacket(buildS2C109MapChange(returnRoom.mapId, returnRoom.ruleFlags));
+    }
+    session.sendPacket(buildS2C114RoomTitle(returnRoom.title));
+    if (session.account) {
+      rt.sendSessionInventory(session);
+      session.sendPacket(buildS2C198CashUpdate(session.account.cash, 0));
+      session.sendPacket(buildS2C19EnterSuccess(session.activeChars, session.account));
+    }
+    const hasOtherRoomMember = returnRoom.slots.some((s) => s.sessionId !== null && s.sessionId !== session.id);
+    if (hasOtherRoomMember) {
+      for (const s of myUpdatedSlots) {
+        if (s.charSn === null) continue;
+        const freshChar = rt.ctx.store.getCharacterBySn(s.charSn);
+        if (!freshChar) continue;
+        const inv = rt.ctx.store.getInventory(freshChar.sn);
+        const accList: Array<[number, number, number]> = [
+          [12, 1, freshChar.equip_1],
+          [12, 2, freshChar.equip_2],
+          [12, 3, freshChar.equip_3],
+        ];
+        const seenClothSlots = new Set<number>([1, 2, 3]);
+        for (const it of inv) {
+          if (it.equipped === 0 || it.item_id <= 0) continue;
+          if (
+            it.slot_type === 4 ||
+            it.slot_type === 5 ||
+            it.slot_type === 6 ||
+            it.slot_type === 10 ||
+            it.slot_type === 19
+          ) {
+            accList.push([it.slot_type, it.part_slot, it.item_id]);
+          } else if (it.slot_type === 12 || (it.slot_type !== 1 && !seenClothSlots.has(it.part_slot))) {
+            accList.push([12, it.part_slot, it.item_id]);
+            seenClothSlots.add(it.part_slot);
+          }
+        }
+        rt.ctx.rooms.broadcastRoom(
+          returnRoom,
+          () => buildS2C106SlotCharacter(s.slotIndex, s.avatar.charId, s.avatar.colorId),
+          session.id,
+        );
+        rt.ctx.rooms.broadcastRoom(
+          returnRoom,
+          () => buildS2C121SlotAccessoryList(s.slotIndex, accList),
+          session.id,
+        );
+      }
+    }
+    return;
+  }
+  rt.redirectToStage(session, toStageId(firstU16), true);
+}
+
+export function handleLobbyPacket(rt: RouterRuntime, session: ClientSession, op: number, r: PacketReader): boolean {
+  if (LOBBY_ACTIVITY_OPS.has(op)) {
+    rt.ensureLobbyStageIfChannelSelect(session);
+  }
+  switch (op) {
+    case C2S_OP.GLOBAL_OR_COMMAND_CHAT: {
+      if (!session.activeChar) return true;
+      if (rt.isSessionMuted(session)) {
+        session.sendPacket(buildS2C49System("您目前處於禁言狀態，無法發言"));
+        return true;
+      }
+      const text = r.str();
+      if (executeGmCommand(rt, session, text, "", true)) return true;
+      broadcastScopedChat(rt, session, `${session.activeChar.nick} : ${text.slice(0, 256)}`);
+      return true;
+    }
+
+    case C2S_OP.TEAM_CHAT: {
+      if (!session.activeChar) return true;
+      if (rt.isSessionMuted(session)) {
+        session.sendPacket(buildS2C49System("您目前處於禁言狀態，無法發言"));
+        return true;
+      }
+      broadcastScopedChat(rt, session, `${session.activeChar.nick} : ${r.str().slice(0, 256)}`, true);
+      return true;
+    }
+
+    case C2S_OP.WHISPER_CHAT:
+      handleWhisper(rt, session, r);
+      return true;
+
+    case C2S_OP.INVITE_USER_TO_ROOM_OR_EXCHANGE:
+      handleRoomInvite(rt, session, r);
+      return true;
+
+    case C2S_OP.STAGE_CHAT: {
+      if (!session.activeChar) return true;
+      if (rt.isSessionMuted(session)) {
+        session.sendPacket(buildS2C49System("您目前處於禁言狀態，無法發言"));
+        return true;
+      }
+      const localSlot = r.u8();
+      const text = r.str();
+      if (executeGmCommand(rt, session, text, "", true)) return true;
+      const sender = session.localChars[localSlot] ?? session.activeChar;
+      broadcastScopedChat(rt, session, `${sender.nick} : ${text.slice(0, 256)}`);
+      return true;
+    }
+
+    case C2S_OP.QUERY_ROOM_DETAIL: {
+      if (r.remaining < 6) return true;
+      const roomIdx = r.u16();
+      const roomSn = r.u32();
+      const rm = (roomSn > 0 ? rt.ctx.rooms.getRoom(roomSn) : undefined) ?? rt.ctx.rooms.getRoomByIdx(roomIdx) ?? null;
+      const slotCount = session.channelType === CHANNEL_TYPE.EXCHANGE_MARKET ? 12 : 8; // `CNormalLobbyStrategy` / `CMissionLobbyStrategy` loop 8 (`12` on chType=128 ExchangeLobby)
+      session.sendPacket(
+        buildS2C83RoomDetail(rm, (sn) => rt.ctx.store.getCharacterBySn(sn), slotCount),
+      );
+      return true;
+    }
+
+    case C2S_OP.SPEAKER_MEGAPHONE_SEND: {
+      if (!session.activeChar || r.remaining < 4) return true;
+      if (rt.isSessionMuted(session)) {
+        session.sendPacket(buildS2C49System("您目前處於禁言狀態，無法發言"));
+        return true;
+      }
+      const localSlot = r.u8();
+      const speakerType = r.u8();
+      const text = r.str().slice(0, 200);
+      const senderChar = session.localChars[localSlot] ?? session.activeChar;
+      if (rt.ctx.store.consumeSpeakerItem(senderChar.sn, speakerType)) {
+        rt.sendSessionInventory(session);
+      }
+      const line = `${senderChar.nick} : ${text}`;
+      for (const peer of rt.getOnlineCharSessions()) {
+        peer.sendPacket(buildS2C77Speaker(speakerType, line));
+      }
+      return true;
+    }
+
+    case C2S_OP.CREATE_ROOM:
+      handleCreateRoom(rt, session, r);
+      return true;
+
+    case C2S_OP.JOIN_ROOM:
+      handleJoinRoom(rt, session, r);
+      return true;
+
+    case C2S_OP.QUICK_JOIN_ROOM:
+      handleQuickJoin(rt, session, r);
+      return true;
+
+    case C2S_OP.LEAVE_ROOM: {
+      if (session.exchange !== null) {
+        rt.cleanupExchange(session);
+      }
+      if (session.roomSn !== null) {
+        rt.ctx.rooms.leaveRoom(session, SLOT_LEAVE_REASON.LEFT);
+      } else if (session.role === "channel") {
+        session.stage = STAGE_ID.LOBBY;
+      }
+      if (session.role === "channel" && session.activeChar) {
+        for (const accId of new Set(session.activeChars.map((c) => c.account_id))) {
+          rt.syncOnlineChannelAccount(accId, false);
+        }
+        rt.ctx.rooms.syncLobbyListTo(session);
+        rt.flushPendingRankNotices(session);
+      }
+      return true;
+    }
+
+    case C2S_OP.FOLLOW_USER_INTO_ROOM: {
+      if (r.remaining < 2) return true;
+      const targetPeer = rt.findOnlineByChar(r.str());
+      const rm = targetPeer?.roomSn ? rt.ctx.rooms.getRoom(targetPeer.roomSn) : undefined;
+      if (rm?.mode === ROOM_MODE.PRACTICE) {
+        session.sendPacket(buildS2C80JoinRoomResult(JOIN_ROOM_RESULT.CANT_JOIN_ROOM));
+        return true;
+      }
+      completeRoomJoin(rt, session, rm, "");
+      return true;
+    }
+
+    case C2S_OP.CREATE_PRACTICE_ROOM:
+      handlePracticeRoom(rt, session, r);
+      return true;
+
+    case C2S_OP.RETURN_FROM_SHOP_OR_MARKET:
+      handleReturnFromShop(rt, session, r);
+      return true;
+
+    case C2S_OP.UPDATE_ROOM_SETTINGS: {
+      if (!session.activeChar || session.roomSn === null) return true;
+      const title = r.str();
+      const password = r.remaining >= 2 ? r.str() : "";
+      const mannerFlag = r.remaining >= 1 ? r.u8() !== 0 : undefined;
+      const mode = r.remaining >= 1 ? r.u8() : undefined;
+      rt.ctx.rooms.updateSettings(session, { title, password, mannerFlag, mode });
+      return true;
+    }
+
+    case C2S_OP.TOGGLE_READY_STATE:
+      if (r.remaining < 1) return true;
+      rt.ctx.rooms.setReady(session, r.u8() !== 0);
+      return true;
+
+    case C2S_OP.CHANGE_ROOM_MAP: {
+      if (r.remaining < 2) return true;
+      const mapId = r.u16();
+      const flags = r.remaining >= 4 ? r.u32() : 0;
+      rt.ctx.rooms.setMap(session, mapId, flags);
+      return true;
+    }
+
+    case C2S_OP.SELECT_SLOT_COLOR_TEAM:
+      if (r.remaining < 1) return true;
+      rt.ctx.rooms.setColorAndTeam(session, r.u8());
+      return true;
+
+    case C2S_OP.SELECT_SLOT_CHARACTER: {
+      if (r.remaining < 1) return true;
+      const localSlot = r.u8();
+      const charId = r.remaining >= 1 ? r.u8() : 1;
+      rt.ctx.rooms.setCharacter(session, localSlot, charId);
+      return true;
+    }
+
+    case C2S_OP.TOGGLE_SLOT_OPEN_MASK:
+      if (r.remaining < 1) return true;
+      rt.ctx.rooms.setSlotOpenState(session, r.u8());
+      return true;
+
+    case C2S_OP.KICK_ROOM_PLAYER: {
+      if (session.roomSn === null || r.remaining < 4) return true;
+      const targetSn = r.u32();
+      const hasSuperChief = r.remaining >= 1 ? r.u8() !== 0 : false;
+      const kicked = rt.ctx.rooms.requestKickOrVote(session, targetSn, hasSuperChief);
+      if (kicked) {
+        rt.redirectToStage(kicked, STAGE_ID.LOBBY);
+      }
+      return true;
+    }
+
+    case C2S_OP.VOTE_KICK_ACK: {
+      if (session.roomSn === null || r.remaining < 5) return true;
+      const targetSn = r.u32();
+      const agree = r.u8() !== 0;
+      const kicked = rt.ctx.rooms.submitVoteKick(session, targetSn, agree);
+      if (kicked) {
+        rt.redirectToStage(kicked, STAGE_ID.LOBBY);
+      }
+      return true;
+    }
+
+    case C2S_OP.START_MATCH_REQUEST: {
+      let chosenMapId: number | undefined;
+      if (r.remaining >= 13) {
+        const reqMap = r.u32();
+        r.u32(); // subMapId (`sub_4DDB1E`)
+        r.u8();
+        const origMap = r.u32();
+        if (reqMap !== origMap) chosenMapId = reqMap;
+      }
+      rt.ctx.rooms.startMatch(session, chosenMapId);
+      return true;
+    }
+
+    case C2S_OP.CHANGE_ROOM_TITLE_OR_EXCHANGE_CHAT: {
+      if (r.remaining < 2) return true;
+      const text = r.str();
+      if (session.exchange && session.activeChar) {
+        if (rt.isSessionMuted(session)) {
+          session.sendPacket(buildS2C49System("您目前處於禁言狀態，無法發言"));
+          return true;
+        }
+        const partner = rt.getSessionById(session.exchange.partnerSessionId);
+        const pkt = () => buildS2C21Chat(`${session.activeChar!.nick} : ${text.slice(0, 256)}`, 0);
+        session.sendPacket(pkt());
+        partner?.sendPacket(pkt());
+        return true;
+      }
+      rt.ctx.rooms.setTitle(session, text);
+      return true;
+    }
+
+    case C2S_OP.ROOM_SLOT_EQUIP_SYNC: {
+      if (r.remaining < 5) return true;
+      const localIdx = r.u8();
+      const slotType = r.u8();
+      const partSlot = r.u8();
+      const itemId = r.u16();
+      if (session.exchange) {
+        const partner = rt.getSessionById(session.exchange.partnerSessionId);
+        const pkt = () => buildS2C115SlotEquip(session.exchange!.mySlot, slotType, 1, partSlot, itemId);
+        session.sendPacket(pkt());
+        partner?.sendPacket(pkt());
+        return true;
+      }
+      if (session.roomSn === null) return true;
+      const rm = rt.ctx.rooms.getRoom(session.roomSn);
+      if (!rm) return true;
+      const targetSlot = rt.resolveRoomSlot(rm, session, localIdx);
+      rt.ctx.rooms.broadcastRoom(rm, () => buildS2C115SlotEquip(targetSlot, slotType, 1, partSlot, itemId, 0));
+      return true;
+    }
+
+    case C2S_OP.ADJUST_PRACTICE_AI_LEVEL: {
+      if (session.roomSn === null || r.remaining < 2) return true;
+      const slotIdx = r.u8();
+      const dir = r.u8();
+      rt.ctx.rooms.setPracticeAi(session, slotIdx, dir);
+      return true;
+    }
+
+    case C2S_OP.STAGE_SLOT_HOLD_FLAG: {
+      const busy = r.remaining >= 1 ? r.u8() !== 0 : true;
+      session.slotHoldBusy = busy;
+      if (!busy && session.pendingShopExit) {
+        session.pendingShopExit = false;
+        let targetStage: ReturnType<typeof toStageId> = STAGE_ID.LOBBY;
+        if (session.roomSn !== null) {
+          const rm = rt.ctx.rooms.getRoom(session.roomSn);
+          targetStage = rm?.mode === ROOM_MODE.PRACTICE ? STAGE_ID.PREPARE_PRACTICE : STAGE_ID.PREPARE;
+        }
+        rt.redirectToStage(session, targetStage);
+      }
+      return true;
+    }
+
+    case C2S_OP.PREPARE_CHAR_SELECT_SYNC_ACK:
+      return true;
+
+    case C2S_OP.ROOM_QUICK_ACCESSORY_SYNC: {
+      if (session.roomSn === null || r.remaining < 3) return true;
+      const rm = rt.ctx.rooms.getRoom(session.roomSn);
+      if (!rm) return true;
+      const localIdx = r.u8();
+      const cnt = Math.min(r.u16(), 32);
+      const items: Array<[number, number, number]> = [];
+      for (let i = 0; i < cnt && r.remaining >= 12; i++) {
+        items.push([r.u32(), r.u32(), r.u32()]);
+      }
+      const targetSlot = rt.resolveRoomSlot(rm, session, localIdx);
+      rt.ctx.rooms.broadcastRoom(rm, () => buildS2C121SlotAccessoryList(targetSlot, items));
+      return true;
+    }
+
+    case C2S_OP.PREVIEW_ROOM_INFO: {
+      if (r.remaining < 6) return true;
+      const roomIdx = r.u16();
+      const roomSn = r.u32();
+      const rm = (roomSn > 0 ? rt.ctx.rooms.getRoom(roomSn) : undefined) ?? rt.ctx.rooms.getRoomByIdx(roomIdx);
+      if (r.remaining >= 1) {
+        const action = r.u8();
+        const isGm = ((session.account?.auth_flag ?? 0) & AUTH_FLAG_MASK.GM) !== 0;
+        if (!isGm || !rm) {
+          session.sendPacket(buildS2C184AdminControlRoom(ADMIN_ROOM_MSG.NONE));
+          return true;
+        }
+        const msgCode =
+          action === ADMIN_ROOM_ACTION.BANG_POK
+            ? ADMIN_ROOM_MSG.FRAUD_LOCK
+            : action === ADMIN_ROOM_ACTION.TRICK
+              ? ADMIN_ROOM_MSG.DISRUPTION_LOCK
+              : ADMIN_ROOM_MSG.RULE_VIOLATION_KICK;
+        const closedTitle = rm.title;
+        const closedMembers = rt.ctx.rooms.adminCloseRoom(rm, msgCode);
+        for (const member of closedMembers) {
+          rt.redirectToStage(member, STAGE_ID.LOBBY);
+        }
+        if (!closedMembers.some((m) => m.id === session.id)) {
+          session.sendPacket(buildS2C184AdminControlRoom(msgCode));
+        }
+        session.sendPacket(buildS2C49System(`已強制關閉房間「${closedTitle}」(代碼 ${msgCode})`));
+        return true;
+      }
+      if (rm) {
+        session.sendPacket(
+          buildS2C85RoomDelta(rm.roomIdx, {
+            roomSn: rm.roomSn,
+            curPlayers: rm.slots.filter((s) => s.charSn !== null).length,
+            mapId: rm.mapId,
+            stateFlag: rm.stateFlag,
+            itemMode: rm.itemMode,
+          }),
+        );
+      }
+      return true;
+    }
+
+    case C2S_OP.NEXON_CLUB_OR_COMPAT_SPEAKER: {
+      if (!session.activeChar) return true;
+      if (rt.isSessionMuted(session)) {
+        session.sendPacket(buildS2C49System("您目前處於禁言狀態，無法發言"));
+        return true;
+      }
+      const from = r.str();
+      const msg = r.str().slice(0, 200);
+      const sender = session.localChars.find((c) => c.char_id === from || c.nick === from) ?? session.activeChar;
+      const line = `[大聲公] ${sender.nick} : ${msg}`;
+      for (const peer of rt.getOnlineCharSessions()) {
+        peer.sendPacket(buildS2C21Chat(line, 1));
+      }
+      return true;
+    }
+
+    default:
+      return false;
+  }
+}

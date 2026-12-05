@@ -1,0 +1,1448 @@
+import { randomBytes } from "node:crypto";
+import { Database } from "bun:sqlite";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { COUPON_RESULT, ITEM_PART_SLOT, LOGIN_RESULT, PASSWORD_RECOVERY_RESULT } from "../protocol/opcodes.ts";
+import { initSchema } from "./schema.ts";
+
+export const MAX_LUCCI = 3_000_000;
+
+/**
+ * Mirrors CA.exe `sub_598C89` + `sub_58525C` equip bag grouping so equipping
+ * items from distinct UI bags (e.g. quickslot `1001` bag 8 vs bomb `2001` bag 7)
+ * does not unequip items in other bags sharing the same `part_slot`.
+ */
+export function equipBagGroup(slotType: number): number {
+  switch (slotType) {
+    case 1:
+    case 3:
+      return 8;
+    case 2:
+    case 9:
+    case 20:
+    case 33:
+    case 36:
+      return 7;
+    case 4:
+    case 5:
+    case 6:
+    case 10:
+    case 18:
+    case 28:
+    case 29:
+      return 9;
+    case 12:
+    case 14:
+      return 10;
+    case 16:
+      return 6;
+    case 19:
+      return 5;
+    default:
+      return 0;
+  }
+}
+
+export interface AccountRow {
+  id: number;
+  username: string;
+  password_hash: string;
+  banned_until: number;
+  muted_until: number;
+  pcbang: number;
+  cash: number;
+  auth_flag: number;
+  ssn: string;
+  email: string;
+  created_at: number;
+}
+
+export interface PlayerReportRow {
+  id: number;
+  reporter_char_sn: number;
+  target_id: string;
+  action_code: number;
+  period_days: number;
+  reason: string;
+  created_at: number;
+}
+
+export interface CharacterRow {
+  sn: number;
+  account_id: number;
+  slot: number;
+  char_id: string;
+  nick: string;
+  gender: number;
+  char_type: number;
+  char_color: number;
+  lucci: number;
+  exp: number;
+  level: number;
+  rank_flag: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  guild_id: number | null;
+  equip_1: number;
+  equip_2: number;
+  equip_3: number;
+  title: string;
+  intro?: string;
+  real_name?: string;
+  profile_comment?: string;
+  profile_public?: number;
+}
+
+export interface InventoryRow {
+  sn: number;
+  char_sn: number;
+  item_id: number;
+  slot_type: number;
+  meta: string;
+  expires_at_ms: number;
+  qty: number;
+  equipped: number;
+  part_slot: number;
+}
+
+export interface MemoRow {
+  id: number;
+  from_id: string;
+  to_id: string;
+  body: string;
+  sent_at: number;
+  is_read: number;
+}
+
+export interface GuildRow {
+  id: number;
+  name: string;
+  icon_ver: number;
+  icon_blob: Uint8Array | null;
+  notice?: string;
+  created_at: number;
+}
+
+export interface QuestRow {
+  char_sn: number;
+  tab: number;
+  quest_id: number;
+  log1: number;
+  log2: number;
+  log3: number;
+  log4: number;
+  log5: number;
+  log6: number;
+  updated_at: number;
+}
+
+export interface ShopCatalogRow {
+  item_id: number;
+  name: string;
+  slot_type: number;
+  part_slot: number;
+  price_lucci: number;
+  price_cash: number;
+  period_days: number;
+  qty: number;
+}
+
+export interface CouponRow {
+  code: string;
+  reward_item_id: number;
+  reward_lucci: number;
+  reward_cash: number;
+  max_uses: number;
+  uses: number;
+  expires_at_ms: number;
+}
+
+export interface CoupleRow {
+  char_sn: number;
+  partner_sn: number;
+  ring_level: number;
+  message: string;
+  bio: string;
+  created_at: number;
+}
+
+export interface MatchHistoryRow {
+  id: number;
+  map_id: number;
+  mode: number;
+  win_team: number;
+  duration_ms: number;
+  players_json: string;
+  finished_at: number;
+}
+
+const MS_PER_DAY = 86_400_000;
+
+/** Period `0` denotes a permanent (`expires_at_ms = 0`) item; negative values create pre-expired fixtures. */
+function calcExpiresAtMs(nowMs: number, periodDays: number): number {
+  return periodDays === 0 ? 0 : nowMs + periodDays * MS_PER_DAY;
+}
+
+function hashPassword(password: string): string {
+  return Bun.password.hashSync(password, { algorithm: "bcrypt", cost: 4 });
+}
+
+function verifyPassword(password: string, hash: string): boolean {
+  return Bun.password.verifySync(password, hash);
+}
+
+export class GameStore {
+  public readonly db: Database;
+
+  constructor(dbPath: string) {
+    if (dbPath !== ":memory:") {
+      mkdirSync(dirname(dbPath), { recursive: true });
+    }
+    this.db = new Database(dbPath);
+    initSchema(this.db);
+    this.seedDefaults();
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private seedDefaults(): void {
+    const shopCount = this.db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM shop_catalog").get();
+    if (!shopCount || shopCount.c === 0) {
+      const insertItem = this.db.prepare(
+        "INSERT INTO shop_catalog (item_id, name, slot_type, part_slot, price_lucci, price_cash, period_days, qty) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      );
+      const defaults: Array<[number, string, number, number, number, number, number, number]> = [
+        [1001, "針 (Needle)", 1, 1, 500, 0, 30, 10],
+        [1002, "護盾 (Shield)", 1, 2, 800, 0, 30, 10],
+        [1003, "飛鏢 (Dart)", 1, 3, 600, 0, 30, 10],
+        [2001, "經典水球造型", 2, 1, 2000, 0, 30, 1],
+        [2002, "海盜帽", 2, 2, 3500, 0, 30, 1],
+        [2003, "黃金水球特效", 2, 3, 0, 100, 30, 1],
+        [3001, "轉蛋代幣", 3, 0, 1000, 0, 365, 5],
+      ];
+      this.db.transaction(() => {
+        for (const row of defaults) insertItem.run(...row);
+      })();
+    }
+
+    // Seed starter coupons if empty
+    const couponCount = this.db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM coupons").get();
+    if (!couponCount || couponCount.c === 0) {
+      const exp = Date.now() + 365 * MS_PER_DAY;
+      const insC = this.db.prepare(
+        "INSERT INTO coupons (code, reward_item_id, reward_lucci, reward_cash, max_uses, uses, expires_at_ms) VALUES (?, ?, ?, ?, ?, 0, ?)",
+      );
+      insC.run("BNBTW2026", 2002, 5000, 100, 1000, exp);
+      insC.run("VIPCAP", 2001, 2000, 0, 100, exp);
+    }
+
+    // Seed two ready-to-play accounts if empty
+    const accCount = this.db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM accounts").get();
+    if (!accCount || accCount.c === 0) {
+      this.createAccountWithCharacter("player1", "pass1", "玩家一號", 1, 1);
+      this.createAccountWithCharacter("player2", "pass2", "玩家二號", 2, 2);
+    }
+  }
+
+  createAccountWithCharacter(
+    username: string,
+    password: string,
+    nick = username,
+    charType = 1,
+    charColor = 1,
+    gender = 0,
+    recovery?: { ssn?: string; email?: string },
+  ): { account: AccountRow; characters: CharacterRow[] } {
+    const now = Date.now();
+    const ssn = (recovery?.ssn ?? "").trim();
+    const email = (recovery?.email ?? "").trim();
+    const tx = this.db.transaction(() => {
+      const hash = hashPassword(password);
+      this.db
+        .prepare(
+          "INSERT INTO accounts (username, password_hash, cash, auth_flag, ssn, email, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(username, hash, 10000, 1, ssn, email, now);
+      const account = this.db.query<AccountRow, [string]>("SELECT * FROM accounts WHERE username = ?").get(username)!;
+      this.db
+        .prepare(
+          "INSERT INTO characters (account_id, slot, char_id, nick, gender, char_type, char_color, lucci, exp, level, equip_1) VALUES (?, 0, ?, ?, ?, ?, ?, 100000, 0, 1, 1001)",
+        )
+        .run(account.id, username, nick, gender & 0xff, charType, charColor);
+      const chars = this.getCharactersByAccount(account.id);
+      const ch = chars[0]!;
+      // Starter needle item
+      this.db
+        .prepare(
+          "INSERT INTO inventory (char_sn, item_id, slot_type, meta, expires_at_ms, qty, equipped, part_slot) VALUES (?, 1001, 1, 'Starter', ?, 10, 1, 1)",
+        )
+        .run(ch.sn, now + 365 * MS_PER_DAY);
+      return { account, characters: chars };
+    });
+    return tx();
+  }
+
+  authenticateOrRegister(
+    username: string,
+    password: string,
+    autoRegister: boolean,
+  ):
+    | { ok: true; account: AccountRow; characters: CharacterRow[] }
+    | { ok: false; code: typeof LOGIN_RESULT.NOT_REGISTERED | typeof LOGIN_RESULT.BANNED_UNTIL; bannedUntil?: number } {
+    const cleanUser = username.trim();
+    const existing =
+      this.db.query<AccountRow, [string]>("SELECT * FROM accounts WHERE username = ?").get(username) ??
+      (cleanUser !== username
+        ? this.db.query<AccountRow, [string]>("SELECT * FROM accounts WHERE username = ?").get(cleanUser)
+        : undefined);
+    if (!existing) {
+      if (
+        !autoRegister ||
+        !cleanUser ||
+        cleanUser.length > 32 ||
+        password.length === 0 ||
+        password.length > 64 ||
+        this.getCharacterByCharId(cleanUser) !== null
+      ) {
+        return { ok: false, code: LOGIN_RESULT.NOT_REGISTERED };
+      }
+      const created = this.createAccountWithCharacter(cleanUser, password);
+      return { ok: true, account: created.account, characters: created.characters };
+    }
+
+    if (existing.banned_until > Date.now()) {
+      return { ok: false, code: LOGIN_RESULT.BANNED_UNTIL, bannedUntil: existing.banned_until };
+    }
+
+    if (!verifyPassword(password, existing.password_hash)) {
+      return { ok: false, code: LOGIN_RESULT.NOT_REGISTERED };
+    }
+
+    const chars = this.getCharactersByAccount(existing.id);
+    return { ok: true, account: existing, characters: chars };
+  }
+
+  getAccountById(id: number): AccountRow | null {
+    return this.db.query<AccountRow, [number]>("SELECT * FROM accounts WHERE id = ?").get(id) ?? null;
+  }
+
+  getAccountByUsername(username: string): AccountRow | null {
+    return this.db.query<AccountRow, [string]>("SELECT * FROM accounts WHERE username = ?").get(username) ?? null;
+  }
+
+  getCharactersByAccount(accountId: number): CharacterRow[] {
+    return this.db
+      .query<CharacterRow, [number]>("SELECT * FROM characters WHERE account_id = ? ORDER BY slot ASC")
+      .all(accountId);
+  }
+
+  getCharacterBySn(sn: number): CharacterRow | null {
+    return this.db.query<CharacterRow, [number]>("SELECT * FROM characters WHERE sn = ?").get(sn) ?? null;
+  }
+
+  getCharacterByCharId(charId: string): CharacterRow | null {
+    return this.db.query<CharacterRow, [string]>("SELECT * FROM characters WHERE char_id = ?").get(charId) ?? null;
+  }
+
+  getCharacterByNick(nick: string): CharacterRow | null {
+    return this.db.query<CharacterRow, [string]>("SELECT * FROM characters WHERE nick = ?").get(nick) ?? null;
+  }
+
+  getInventory(charSn: number): InventoryRow[] {
+    return this.db.query<InventoryRow, [number]>("SELECT * FROM inventory WHERE char_sn = ? ORDER BY sn ASC").all(charSn);
+  }
+
+  getInventoryItem(charSn: number, itemSn: number): InventoryRow | null {
+    return (
+      this.db
+        .query<InventoryRow, [number, number]>("SELECT * FROM inventory WHERE sn = ? AND char_sn = ?")
+        .get(itemSn, charSn) ?? null
+    );
+  }
+
+  /** Resolve owned item by DB `sn` first, falling back to `item_id` (real CA.exe sends itemId in C2S 271/273/274/283/286) */
+  resolveInventoryItem(charSn: number, idOrSn: number, preferEquipped = false): InventoryRow | null {
+    const bySn = this.getInventoryItem(charSn, idOrSn);
+    if (bySn) return bySn;
+    const sql = preferEquipped
+      ? "SELECT * FROM inventory WHERE char_sn = ? AND item_id = ? ORDER BY equipped DESC, sn ASC LIMIT 1"
+      : "SELECT * FROM inventory WHERE char_sn = ? AND item_id = ? ORDER BY equipped ASC, sn ASC LIMIT 1";
+    return this.db.query<InventoryRow, [number, number]>(sql).get(charSn, idOrSn) ?? null;
+  }
+
+  updateCharacterIntro(charSn: number, intro: string): CharacterRow | null {
+    this.db.prepare("UPDATE characters SET intro = ? WHERE sn = ?").run(intro, charSn);
+    return this.getCharacterBySn(charSn);
+  }
+
+  updateCharacterProfile(
+    charSn: number,
+    fields: {
+      realName?: string;
+      gender?: number;
+      intro?: string;
+      comment?: string;
+      publicFlag?: number;
+    },
+  ): CharacterRow | null {
+    const cur = this.getCharacterBySn(charSn);
+    if (!cur) return null;
+    const realName = fields.realName !== undefined ? fields.realName : (cur.real_name ?? "");
+    const gender = fields.gender === 0 || fields.gender === 1 ? fields.gender : cur.gender;
+    const intro = fields.intro !== undefined ? fields.intro : (cur.intro ?? "");
+    const comment = fields.comment !== undefined ? fields.comment : (cur.profile_comment ?? "");
+    const publicFlag = fields.publicFlag !== undefined ? (fields.publicFlag ? 1 : 0) : (cur.profile_public ?? 1);
+    this.db
+      .prepare(
+        "UPDATE characters SET real_name = ?, gender = ?, intro = ?, profile_comment = ?, profile_public = ? WHERE sn = ?",
+      )
+      .run(realName, gender, intro, comment, publicFlag, charSn);
+    return this.getCharacterBySn(charSn);
+  }
+
+  getGuild(id: number): GuildRow | null {
+    return this.db.query<GuildRow, [number]>("SELECT * FROM guilds WHERE id = ?").get(id) ?? null;
+  }
+
+  getGuildByName(name: string): GuildRow | null {
+    const clean = name.trim();
+    if (!clean) return null;
+    return this.db.query<GuildRow, [string]>("SELECT * FROM guilds WHERE name = ?").get(clean) ?? null;
+  }
+
+  getGuildMembers(guildId: number): CharacterRow[] {
+    return this.db
+      .query<CharacterRow, [number]>("SELECT * FROM characters WHERE guild_id = ? ORDER BY sn ASC")
+      .all(guildId);
+  }
+
+  listGuilds(): GuildRow[] {
+    return this.db.query<GuildRow, []>("SELECT * FROM guilds ORDER BY id ASC").all();
+  }
+
+  createGuild(name: string): GuildRow {
+    const clean = name.trim();
+    const existing = this.db.query<GuildRow, [string]>("SELECT * FROM guilds WHERE name = ?").get(clean);
+    if (existing) return existing;
+    const res = this.db
+      .prepare("INSERT INTO guilds (name, icon_ver, created_at) VALUES (?, 1, ?)")
+      .run(clean, Date.now());
+    return this.getGuild(Number(res.lastInsertRowid))!;
+  }
+
+  setCharacterGuild(charSn: number, guildId: number | null): CharacterRow | null {
+    this.db.prepare("UPDATE characters SET guild_id = ? WHERE sn = ?").run(guildId, charSn);
+    return this.getCharacterBySn(charSn);
+  }
+
+  getFriends(charSn: number): CharacterRow[] {
+    return this.db
+      .query<CharacterRow, [number]>(
+        "SELECT c.* FROM friends f JOIN characters c ON c.sn = f.friend_sn WHERE f.char_sn = ?",
+      )
+      .all(charSn);
+  }
+
+  addFriend(charSn: number, targetCharId: string): boolean {
+    const target = this.getCharacterByCharId(targetCharId);
+    if (!target || target.sn === charSn) return false;
+    this.db
+      .prepare("INSERT OR IGNORE INTO friends (char_sn, friend_sn, memo) VALUES (?, ?, '')")
+      .run(charSn, target.sn);
+    return true;
+  }
+
+  removeFriend(charSn: number, friendSn: number): boolean {
+    const res = this.db
+      .prepare("DELETE FROM friends WHERE char_sn = ? AND friend_sn = ?")
+      .run(charSn, friendSn);
+    return res.changes > 0;
+  }
+
+  updateCharacterType(charSn: number, charType: number): CharacterRow | null {
+    this.db.prepare("UPDATE characters SET char_type = ? WHERE sn = ?").run(charType, charSn);
+    return this.getCharacterBySn(charSn);
+  }
+
+  getMemos(charId: string): MemoRow[] {
+    return this.db.query<MemoRow, [string]>("SELECT * FROM memos WHERE to_id = ? ORDER BY id DESC LIMIT 20").all(charId);
+  }
+
+  getMemoCount(charId: string): number {
+    const row = this.db.query<{ cnt: number }, [string]>("SELECT COUNT(*) AS cnt FROM memos WHERE to_id = ?").get(charId);
+    return row?.cnt ?? 0;
+  }
+
+  sendMemo(fromId: string, toId: string, body: string): MemoRow | null {
+    const target = this.getCharacterByCharId(toId);
+    if (!target) return null;
+    const now = Date.now();
+    const res = this.db
+      .prepare("INSERT INTO memos (from_id, to_id, body, sent_at, is_read) VALUES (?, ?, ?, ?, 0)")
+      .run(fromId, toId, body, now);
+    return this.db.query<MemoRow, [number]>("SELECT * FROM memos WHERE id = ?").get(Number(res.lastInsertRowid))!;
+  }
+
+  markMemoRead(charId: string, memoId?: number): void {
+    if (memoId !== undefined && memoId > 0) {
+      this.db.prepare("UPDATE memos SET is_read = 1 WHERE to_id = ? AND id = ?").run(charId, memoId);
+    } else {
+      this.db.prepare("UPDATE memos SET is_read = 1 WHERE to_id = ?").run(charId);
+    }
+  }
+
+  deleteMemo(charId: string, memoId: number): boolean {
+    const res = this.db.prepare("DELETE FROM memos WHERE to_id = ? AND id = ?").run(charId, memoId);
+    return res.changes > 0;
+  }
+
+  deleteMemos(charId: string): void {
+    this.db.prepare("DELETE FROM memos WHERE to_id = ?").run(charId);
+  }
+
+  getShopItem(itemId: number): ShopCatalogRow | null {
+    return this.db.query<ShopCatalogRow, [number]>("SELECT * FROM shop_catalog WHERE item_id = ?").get(itemId) ?? null;
+  }
+
+  listShopItems(): ShopCatalogRow[] {
+    return this.db.query<ShopCatalogRow, []>("SELECT * FROM shop_catalog ORDER BY item_id ASC").all();
+  }
+
+  buyShopItem(
+    accountId: number,
+    charSn: number,
+    itemId: number,
+    qtyOverride?: number,
+  ):
+    | { ok: true; item: InventoryRow; newLucci: number; newCash: number }
+    | { ok: false; reason: "not_found" | "insufficient_funds" } {
+    if (qtyOverride !== undefined && (!Number.isFinite(qtyOverride) || qtyOverride < 0 || qtyOverride > 99)) {
+      return { ok: false, reason: "not_found" };
+    }
+    const packs = qtyOverride && qtyOverride > 0 ? Math.trunc(qtyOverride) : 1;
+    const tx = this.db.transaction(() => {
+      const catalog = this.getShopItem(itemId);
+      const ch = this.getCharacterBySn(charSn);
+      const acc = this.getAccountById(accountId);
+      if (!catalog || !ch || !acc) {
+        return { ok: false as const, reason: "not_found" as const };
+      }
+
+      const totalLucci = catalog.price_lucci * packs;
+      const totalCash = catalog.price_cash * packs;
+      if (totalLucci > ch.lucci || totalCash > acc.cash) {
+        return { ok: false as const, reason: "insufficient_funds" as const };
+      }
+
+      const newLucci = ch.lucci - totalLucci;
+      const newCash = acc.cash - totalCash;
+      this.db.prepare("UPDATE characters SET lucci = ? WHERE sn = ?").run(newLucci, charSn);
+      this.db.prepare("UPDATE accounts SET cash = ? WHERE id = ?").run(newCash, accountId);
+
+      const now = Date.now();
+      const expiresAt = calcExpiresAtMs(now, catalog.period_days);
+      const qty = Math.max(1, catalog.qty) * packs;
+      const ins = this.db
+        .prepare(
+          "INSERT INTO inventory (char_sn, item_id, slot_type, meta, expires_at_ms, qty, equipped, part_slot) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+        )
+        .run(charSn, itemId, catalog.slot_type, catalog.name, expiresAt, qty, catalog.part_slot);
+      const item = this.db
+        .query<InventoryRow, [number]>("SELECT * FROM inventory WHERE sn = ?")
+        .get(Number(ins.lastInsertRowid))!;
+
+      return { ok: true as const, item, newLucci, newCash };
+    });
+    return tx();
+  }
+
+  buyShopCart(
+    accountId: number,
+    charSn: number,
+    entries: Array<{ itemId: number; qty?: number }>,
+  ):
+    | { ok: true; items: InventoryRow[]; newLucci: number; newCash: number }
+    | { ok: false; reason: "not_found" | "insufficient_funds" } {
+    if (entries.length === 0) return { ok: false, reason: "not_found" };
+    const tx = this.db.transaction(() => {
+      const ch = this.getCharacterBySn(charSn);
+      const acc = this.getAccountById(accountId);
+      if (!ch || !acc) return { ok: false as const, reason: "not_found" as const };
+
+      let totalLucci = 0;
+      let totalCash = 0;
+      const catalogs: Array<{ cat: ShopCatalogRow; qty: number }> = [];
+      for (const e of entries) {
+        const count = e.qty !== undefined ? Math.trunc(e.qty) : 1;
+        if (!Number.isFinite(count) || count < 1 || count > 99) {
+          return { ok: false as const, reason: "not_found" as const };
+        }
+        const cat = this.getShopItem(e.itemId);
+        if (!cat) return { ok: false as const, reason: "not_found" as const };
+        totalLucci += cat.price_lucci * count;
+        totalCash += cat.price_cash * count;
+        catalogs.push({ cat, qty: Math.max(1, cat.qty) * count });
+      }
+      if (totalLucci > ch.lucci || totalCash > acc.cash) {
+        return { ok: false as const, reason: "insufficient_funds" as const };
+      }
+
+      const newLucci = ch.lucci - totalLucci;
+      const newCash = acc.cash - totalCash;
+      this.db.prepare("UPDATE characters SET lucci = ? WHERE sn = ?").run(newLucci, charSn);
+      this.db.prepare("UPDATE accounts SET cash = ? WHERE id = ?").run(newCash, accountId);
+
+      const now = Date.now();
+      const inserted: InventoryRow[] = [];
+      for (const { cat, qty } of catalogs) {
+        const expiresAt = calcExpiresAtMs(now, cat.period_days);
+        const ins = this.db
+          .prepare(
+            "INSERT INTO inventory (char_sn, item_id, slot_type, meta, expires_at_ms, qty, equipped, part_slot) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+          )
+          .run(charSn, cat.item_id, cat.slot_type, cat.name, expiresAt, qty, cat.part_slot);
+        inserted.push(
+          this.db.query<InventoryRow, [number]>("SELECT * FROM inventory WHERE sn = ?").get(Number(ins.lastInsertRowid))!,
+        );
+      }
+      return { ok: true as const, items: inserted, newLucci, newCash };
+    });
+    return tx();
+  }
+
+  giftShopItem(
+    senderAccountId: number,
+    senderCharSn: number,
+    itemId: number,
+    targetCharId: string,
+    message: string,
+  ):
+    | { ok: true; item: InventoryRow; recipientCharSn: number; newLucci: number; newCash: number }
+    | { ok: false; reason: "not_found" | "target_not_found" | "insufficient_funds" } {
+    const tx = this.db.transaction(() => {
+      const cat = this.getShopItem(itemId);
+      const sender = this.getCharacterBySn(senderCharSn);
+      const acc = this.getAccountById(senderAccountId);
+      if (!cat || !sender || !acc) return { ok: false as const, reason: "not_found" as const };
+
+      const target = this.getCharacterByCharId(targetCharId) ?? this.getCharacterByNick(targetCharId);
+      if (!target) return { ok: false as const, reason: "target_not_found" as const };
+
+      if (cat.price_lucci > sender.lucci || cat.price_cash > acc.cash) {
+        return { ok: false as const, reason: "insufficient_funds" as const };
+      }
+
+      const newLucci = sender.lucci - cat.price_lucci;
+      const newCash = acc.cash - cat.price_cash;
+      this.db.prepare("UPDATE characters SET lucci = ? WHERE sn = ?").run(newLucci, senderCharSn);
+      this.db.prepare("UPDATE accounts SET cash = ? WHERE id = ?").run(newCash, senderAccountId);
+
+      const now = Date.now();
+      const expiresAt = calcExpiresAtMs(now, cat.period_days);
+      const ins = this.db
+        .prepare(
+          "INSERT INTO inventory (char_sn, item_id, slot_type, meta, expires_at_ms, qty, equipped, part_slot) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+        )
+        .run(target.sn, cat.item_id, cat.slot_type, cat.name, expiresAt, cat.qty, cat.part_slot);
+      const item = this.db
+        .query<InventoryRow, [number]>("SELECT * FROM inventory WHERE sn = ?")
+        .get(Number(ins.lastInsertRowid))!;
+
+      const note = message ? `[禮物: ${cat.name}] ${message}` : `[禮物] 送給你 ${cat.name}`;
+      this.db
+        .prepare("INSERT INTO memos (from_id, to_id, body, sent_at, is_read) VALUES (?, ?, ?, ?, 0)")
+        .run(sender.char_id, target.char_id, note, now);
+
+      return { ok: true as const, item, recipientCharSn: target.sn, newLucci, newCash };
+    });
+    return tx();
+  }
+
+  equipItem(charSn: number, equipSlot: number, itemIdOrSn: number): { ok: boolean; item?: InventoryRow } {
+    const tx = this.db.transaction(() => {
+      let equipItemId = 0;
+      let targetInv: InventoryRow | undefined;
+      if (itemIdOrSn !== 0) {
+        const inv = this.resolveInventoryItem(charSn, itemIdOrSn, false);
+        if (!inv) return { ok: false };
+        targetInv = inv;
+        equipItemId = inv.item_id;
+      }
+
+      if (targetInv) {
+        // Only unequip existing items in the same CA.exe equip bag group + part_slot
+        const targetGroup = equipBagGroup(targetInv.slot_type);
+        const sameSlotRows = this.db
+          .query<{ sn: number; slot_type: number }, [number, number]>(
+            "SELECT sn, slot_type FROM inventory WHERE char_sn = ? AND part_slot = ? AND equipped != 0",
+          )
+          .all(charSn, equipSlot);
+        for (const row of sameSlotRows) {
+          if (row.sn !== targetInv.sn && equipBagGroup(row.slot_type) === targetGroup) {
+            this.db.prepare("UPDATE inventory SET equipped = 0 WHERE sn = ?").run(row.sn);
+          }
+        }
+        this.db.prepare("UPDATE inventory SET equipped = 1, part_slot = ? WHERE sn = ?").run(equipSlot, targetInv.sn);
+      } else {
+        this.db.prepare("UPDATE inventory SET equipped = 0 WHERE char_sn = ? AND part_slot = ?").run(charSn, equipSlot);
+      }
+
+      const updated = targetInv
+        ? this.db.query<InventoryRow, [number]>("SELECT * FROM inventory WHERE sn = ?").get(targetInv.sn)!
+        : undefined;
+
+      if (equipSlot === 1) {
+        this.db.prepare("UPDATE characters SET equip_1 = ? WHERE sn = ?").run(equipItemId, charSn);
+      } else if (equipSlot === 2) {
+        this.db.prepare("UPDATE characters SET equip_2 = ? WHERE sn = ?").run(equipItemId, charSn);
+      } else if (equipSlot === 3) {
+        this.db.prepare("UPDATE characters SET equip_3 = ? WHERE sn = ?").run(equipItemId, charSn);
+      }
+
+      return { ok: true, item: updated };
+    });
+    return tx();
+  }
+
+  private clearCharEquipRef(charSn: number, itemId: number): void {
+    this.db.prepare("UPDATE characters SET equip_1 = 0 WHERE sn = ? AND equip_1 = ?").run(charSn, itemId);
+    this.db.prepare("UPDATE characters SET equip_2 = 0 WHERE sn = ? AND equip_2 = ?").run(charSn, itemId);
+    this.db.prepare("UPDATE characters SET equip_3 = 0 WHERE sn = ? AND equip_3 = ?").run(charSn, itemId);
+  }
+
+  unequipItem(charSn: number, itemIdOrSn: number): boolean {
+    const tx = this.db.transaction(() => {
+      const inv = this.resolveInventoryItem(charSn, itemIdOrSn, true);
+      if (!inv) return false;
+      this.db.prepare("UPDATE inventory SET equipped = 0 WHERE sn = ?").run(inv.sn);
+      this.clearCharEquipRef(charSn, inv.item_id);
+      return true;
+    });
+    return tx();
+  }
+
+  syncEquips(charSn: number, pairs: Array<{ partSlot: number; itemSn: number }>): boolean {
+    const tx = this.db.transaction(() => {
+      for (const { partSlot, itemSn } of pairs) {
+        if (partSlot === ITEM_PART_SLOT.UNEQUIPPED) {
+          this.unequipItem(charSn, itemSn);
+        } else {
+          this.equipItem(charSn, partSlot, itemSn);
+        }
+      }
+      return true;
+    });
+    return tx();
+  }
+
+  ensureSecondaryChar(accountId: number): CharacterRow | null {
+    const existing = this.getCharactersByAccount(accountId);
+    if (existing.length >= 2) return existing[1]!;
+    const p1 = existing[0];
+    if (!p1) return null;
+    const p2CharId = `${p1.char_id}_2P`;
+    const p2Nick = `${p1.nick}_2P`;
+    this.db
+      .prepare(
+        "INSERT OR IGNORE INTO characters (account_id, slot, char_id, nick, gender, char_type, char_color, lucci, exp, level) VALUES (?, 1, ?, ?, 0, 2, 2, 100000, 0, 1)",
+      )
+      .run(accountId, p2CharId, p2Nick);
+    return this.getCharactersByAccount(accountId)[1] ?? null;
+  }
+
+  deleteInventoryItem(charSn: number, itemIdOrSn: number): boolean {
+    const tx = this.db.transaction(() => {
+      const ch = this.getCharacterBySn(charSn);
+      const inv = this.resolveInventoryItem(charSn, itemIdOrSn, false);
+      if (!ch || !inv) return false;
+      const res = this.db.prepare("DELETE FROM inventory WHERE sn = ? AND char_sn = ?").run(inv.sn, charSn);
+      if (res.changes > 0 && inv.equipped) {
+        this.clearCharEquipRef(charSn, inv.item_id);
+      }
+      return res.changes > 0;
+    });
+    return tx();
+  }
+
+  updateInventoryMeta(charSn: number, itemIdOrSn: number, meta: string): boolean {
+    const inv = this.resolveInventoryItem(charSn, itemIdOrSn, false);
+    if (!inv) return false;
+    const res = this.db
+      .prepare("UPDATE inventory SET meta = ? WHERE sn = ? AND char_sn = ?")
+      .run(meta, inv.sn, charSn);
+    return res.changes > 0;
+  }
+
+  makeInventoryPermanent(charSn: number, itemIdOrSn: number): boolean {
+    const inv = this.resolveInventoryItem(charSn, itemIdOrSn, false);
+    if (!inv) return false;
+    const res = this.db
+      .prepare("UPDATE inventory SET expires_at_ms = 0 WHERE sn = ? AND char_sn = ?")
+      .run(inv.sn, charSn);
+    return res.changes > 0;
+  }
+
+  /**
+   * Resolve a timed non-permanent target for `slot_type === 38` (`CItemPeriodChangerDlg` / `sub_594629`).
+   * Real `CA.exe` sends `CInvenItem+0` (`item_id`), while synthetic tests may pass `inventory.sn`.
+   * Restricting matches to `expires_at_ms > nowMs` avoids colliding with unrelated permanent items.
+   */
+  resolvePeriodChangerTarget(charSn: number, itemIdOrSn: number, nowMs = Date.now()): InventoryRow | null {
+    const bySn = this.getInventoryItem(charSn, itemIdOrSn);
+    if (bySn && bySn.expires_at_ms > nowMs) return bySn;
+    return (
+      this.db
+        .query<InventoryRow, [number, number, number]>(
+          "SELECT * FROM inventory WHERE char_sn = ? AND item_id = ? AND expires_at_ms > ? ORDER BY sn ASC LIMIT 1",
+        )
+        .get(charSn, itemIdOrSn, nowMs) ?? null
+    );
+  }
+
+  hasActiveOwnedItem(charSn: number, itemId: number, nowMs = Date.now()): boolean {
+    return (
+      this.db
+        .query<{ sn: number }, [number, number, number]>(
+          "SELECT sn FROM inventory WHERE char_sn = ? AND item_id = ? AND (expires_at_ms = 0 OR expires_at_ms > ?) LIMIT 1",
+        )
+        .get(charSn, itemId, nowMs) !== null
+    );
+  }
+
+  resellInventoryItem(
+    charSn: number,
+    itemIdOrSn: number,
+  ):
+    | { ok: true; itemName: string; itemSn: number; itemId: number; lucciGained: number; newLucci: number }
+    | { ok: false } {
+    const nowMs = Date.now();
+    const tx = this.db.transaction(() => {
+      const ch = this.getCharacterBySn(charSn);
+      const inv = this.resolveInventoryItem(charSn, itemIdOrSn, false);
+      if (!ch || !inv) return { ok: false as const };
+      if (inv.expires_at_ms > 0 && inv.expires_at_ms <= nowMs) {
+        return { ok: false as const };
+      }
+      const cat = this.getShopItem(inv.item_id);
+      if (cat && cat.price_lucci <= 0) {
+        return { ok: false as const };
+      }
+      if (inv.equipped) {
+        this.clearCharEquipRef(charSn, inv.item_id);
+      }
+      const baseValue = cat && cat.price_lucci > 0 ? Math.floor(cat.price_lucci / 2) : 500;
+      const lucciGained = Math.max(100, baseValue);
+      const newLucci = ch.lucci + lucciGained;
+      if (newLucci > MAX_LUCCI) {
+        return { ok: false as const };
+      }
+      this.db.prepare("DELETE FROM inventory WHERE sn = ? AND char_sn = ?").run(inv.sn, charSn);
+      this.db.prepare("UPDATE characters SET lucci = ? WHERE sn = ?").run(newLucci, charSn);
+      return {
+        ok: true as const,
+        itemName: cat?.name || inv.meta || `Item #${inv.item_id}`,
+        itemSn: inv.sn,
+        itemId: inv.item_id,
+        lucciGained,
+        newLucci,
+      };
+    });
+    return tx();
+  }
+
+  transferExchangeAssets(
+    aCharSn: number,
+    aOfferLucci: number,
+    aItemSns: number[],
+    bCharSn: number,
+    bOfferLucci: number,
+    bItemSns: number[],
+  ): { ok: true; aLucci: number; bLucci: number } | { ok: false } {
+    if (
+      aCharSn === bCharSn ||
+      !Number.isSafeInteger(aOfferLucci) ||
+      !Number.isSafeInteger(bOfferLucci) ||
+      aOfferLucci < 0 ||
+      bOfferLucci < 0
+    ) {
+      return { ok: false };
+    }
+    const nowMs = Date.now();
+    const tx = this.db.transaction(() => {
+      const chA = this.getCharacterBySn(aCharSn);
+      const chB = this.getCharacterBySn(bCharSn);
+      if (!chA || !chB || chA.lucci < aOfferLucci || chB.lucci < bOfferLucci) {
+        return { ok: false as const };
+      }
+      const uniqueA = Array.from(new Set(aItemSns));
+      const uniqueB = Array.from(new Set(bItemSns));
+      const tradedA: InventoryRow[] = [];
+      for (const sn of uniqueA) {
+        const inv = this.getInventoryItem(aCharSn, sn);
+        if (!inv || (inv.expires_at_ms > 0 && inv.expires_at_ms <= nowMs)) return { ok: false as const };
+        tradedA.push(inv);
+      }
+      const tradedB: InventoryRow[] = [];
+      for (const sn of uniqueB) {
+        const inv = this.getInventoryItem(bCharSn, sn);
+        if (!inv || (inv.expires_at_ms > 0 && inv.expires_at_ms <= nowMs)) return { ok: false as const };
+        tradedB.push(inv);
+      }
+      const aLucci = chA.lucci - aOfferLucci + bOfferLucci;
+      const bLucci = chB.lucci - bOfferLucci + aOfferLucci;
+      if (aLucci < 0 || bLucci < 0 || aLucci > MAX_LUCCI || bLucci > MAX_LUCCI) {
+        return { ok: false as const };
+      }
+      this.db.prepare("UPDATE characters SET lucci = ? WHERE sn = ?").run(aLucci, aCharSn);
+      this.db.prepare("UPDATE characters SET lucci = ? WHERE sn = ?").run(bLucci, bCharSn);
+      for (const inv of tradedA) {
+        if (inv.equipped) this.clearCharEquipRef(aCharSn, inv.item_id);
+        this.db.prepare("UPDATE inventory SET char_sn = ?, equipped = 0 WHERE sn = ?").run(bCharSn, inv.sn);
+      }
+      for (const inv of tradedB) {
+        if (inv.equipped) this.clearCharEquipRef(bCharSn, inv.item_id);
+        this.db.prepare("UPDATE inventory SET char_sn = ?, equipped = 0 WHERE sn = ?").run(aCharSn, inv.sn);
+      }
+      return { ok: true as const, aLucci, bLucci };
+    });
+    return tx();
+  }
+
+  recordMatchResult(charSn: number, outcome: "win" | "draw" | "loss", deltaLucci: number, deltaExp: number): CharacterRow | null {
+    const tx = this.db.transaction(() => {
+      const ch = this.getCharacterBySn(charSn);
+      if (!ch) return null;
+      const wins = ch.wins + (outcome === "win" ? 1 : 0);
+      const draws = ch.draws + (outcome === "draw" ? 1 : 0);
+      const losses = ch.losses + (outcome === "loss" ? 1 : 0);
+      const lucci = Math.max(0, Math.min(MAX_LUCCI, ch.lucci + deltaLucci));
+      const exp = Math.max(0, ch.exp + deltaExp);
+      const level = Math.max(1, Math.min(255, 1 + Math.floor(exp / 1000)));
+      const rankFlag = Math.max(ch.rank_flag, Math.min(10, Math.floor(wins / 3)));
+      this.db
+        .prepare(
+          "UPDATE characters SET wins = ?, draws = ?, losses = ?, lucci = ?, exp = ?, level = ?, rank_flag = ? WHERE sn = ?",
+        )
+        .run(wins, draws, losses, lucci, exp, level, rankFlag, charSn);
+      return this.getCharacterBySn(charSn);
+    });
+    return tx();
+  }
+
+  setCharacterRank(charSn: number, rankFlag: number, level?: number): CharacterRow | null {
+    const clampedGrade = Math.max(0, Math.min(10, Math.trunc(rankFlag)));
+    if (level !== undefined) {
+      const clampedLevel = Math.max(1, Math.min(255, Math.trunc(level)));
+      this.db.prepare("UPDATE characters SET rank_flag = ?, level = ? WHERE sn = ?").run(clampedGrade, clampedLevel, charSn);
+    } else {
+      this.db.prepare("UPDATE characters SET rank_flag = ? WHERE sn = ?").run(clampedGrade, charSn);
+    }
+    return this.getCharacterBySn(charSn) ?? null;
+  }
+
+  recordMatchHistory(
+    mapId: number,
+    mode: number,
+    winTeam: number,
+    durationMs: number,
+    players: Array<{ slot: number; charId: string; outcome: string }>,
+  ): void {
+    this.db
+      .prepare(
+        "INSERT INTO match_history (map_id, mode, win_team, duration_ms, players_json, finished_at) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(mapId, mode, winTeam, durationMs, JSON.stringify(players), Date.now());
+  }
+
+  listMatchHistory(limit = 30): MatchHistoryRow[] {
+    return this.db
+      .query<MatchHistoryRow, [number]>("SELECT * FROM match_history ORDER BY id DESC LIMIT ?")
+      .all(limit);
+  }
+
+  redeemCoupon(
+    accountId: number,
+    charSn: number,
+    rawCode: string,
+  ):
+    | { ok: true; item?: InventoryRow; newLucci: number; newCash: number }
+    | { ok: false; code: typeof COUPON_RESULT.ERROR | typeof COUPON_RESULT.USED | typeof COUPON_RESULT.EXPIRED_TW } {
+    const code = rawCode.trim().toUpperCase();
+    const tx = this.db.transaction(() => {
+      const coupon = this.db.query<CouponRow, [string]>("SELECT * FROM coupons WHERE code = ?").get(code);
+      if (!coupon) return { ok: false as const, code: COUPON_RESULT.ERROR };
+      const now = Date.now();
+      if (coupon.expires_at_ms > 0 && now > coupon.expires_at_ms) {
+        return { ok: false as const, code: COUPON_RESULT.EXPIRED_TW };
+      }
+      if (coupon.uses >= coupon.max_uses) {
+        return { ok: false as const, code: COUPON_RESULT.USED };
+      }
+      const already = this.db
+        .query<{ c: number }, [string, number]>("SELECT COUNT(*) AS c FROM coupon_claims WHERE code = ? AND account_id = ?")
+        .get(code, accountId);
+      if (already && already.c > 0) {
+        return { ok: false as const, code: COUPON_RESULT.USED };
+      }
+
+      const ch = this.getCharacterBySn(charSn);
+      const acc = this.getAccountById(accountId);
+      if (!ch || !acc) return { ok: false as const, code: COUPON_RESULT.ERROR };
+
+      this.db.prepare("UPDATE coupons SET uses = uses + 1 WHERE code = ?").run(code);
+      this.db
+        .prepare("INSERT INTO coupon_claims (code, account_id, claimed_at) VALUES (?, ?, ?)")
+        .run(code, accountId, now);
+
+      const newLucci = Math.max(0, Math.min(MAX_LUCCI, ch.lucci + coupon.reward_lucci));
+      const newCash = acc.cash + coupon.reward_cash;
+      this.db.prepare("UPDATE characters SET lucci = ? WHERE sn = ?").run(newLucci, charSn);
+      this.db.prepare("UPDATE accounts SET cash = ? WHERE id = ?").run(newCash, accountId);
+
+      let item: InventoryRow | undefined;
+      if (coupon.reward_item_id > 0) {
+        const cat = this.getShopItem(coupon.reward_item_id);
+        const ins = this.db
+          .prepare(
+            "INSERT INTO inventory (char_sn, item_id, slot_type, meta, expires_at_ms, qty, equipped, part_slot) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+          )
+          .run(
+            charSn,
+            coupon.reward_item_id,
+            cat?.slot_type ?? 2,
+            cat?.name ?? `Gift #${coupon.reward_item_id}`,
+            calcExpiresAtMs(now, cat?.period_days ?? 30),
+            cat?.qty ?? 1,
+            cat?.part_slot ?? 0,
+          );
+        item = this.db.query<InventoryRow, [number]>("SELECT * FROM inventory WHERE sn = ?").get(Number(ins.lastInsertRowid)) ?? undefined;
+      }
+
+      return { ok: true as const, item, newLucci, newCash };
+    });
+    return tx();
+  }
+
+  exchangeCashForLucci(
+    accountId: number,
+    charSn: number,
+    cashToSpend: number,
+    rate = 100,
+  ): { ok: true; newLucci: number; newCash: number } | { ok: false } {
+    if (!Number.isSafeInteger(cashToSpend) || cashToSpend <= 0 || !Number.isSafeInteger(rate) || rate <= 0) {
+      return { ok: false };
+    }
+    const lucciGain = cashToSpend * rate;
+    if (!Number.isSafeInteger(lucciGain) || lucciGain <= 0 || lucciGain > MAX_LUCCI) {
+      return { ok: false };
+    }
+    const tx = this.db.transaction(() => {
+      const acc = this.getAccountById(accountId);
+      const ch = this.getCharacterBySn(charSn);
+      if (!acc || !ch || acc.cash < cashToSpend) return { ok: false as const };
+      const newCash = acc.cash - cashToSpend;
+      const newLucci = ch.lucci + lucciGain;
+      if (newLucci > MAX_LUCCI) return { ok: false as const };
+      this.db.prepare("UPDATE accounts SET cash = ? WHERE id = ?").run(newCash, accountId);
+      this.db.prepare("UPDATE characters SET lucci = ? WHERE sn = ?").run(newLucci, charSn);
+      return { ok: true as const, newLucci, newCash };
+    });
+    return tx();
+  }
+
+  getCouple(charSn: number): (CoupleRow & { partner_char_id: string; partner_nick: string }) | null {
+    return (
+      this.db
+        .query<CoupleRow & { partner_char_id: string; partner_nick: string }, [number]>(
+          "SELECT c.*, p.char_id AS partner_char_id, p.nick AS partner_nick FROM couples c JOIN characters p ON p.sn = c.partner_sn WHERE c.char_sn = ?",
+        )
+        .get(charSn) ?? null
+    );
+  }
+
+  setCouple(charSnA: number, charSnB: number, ringLevel = 1): boolean {
+    if (charSnA === charSnB) return false;
+    const now = Date.now();
+    const tx = this.db.transaction(() => {
+      this.db.prepare("DELETE FROM couples WHERE char_sn IN (?, ?) OR partner_sn IN (?, ?)").run(charSnA, charSnB, charSnA, charSnB);
+      this.db.prepare("INSERT INTO couples (char_sn, partner_sn, ring_level, created_at) VALUES (?, ?, ?, ?)").run(charSnA, charSnB, ringLevel, now);
+      this.db.prepare("INSERT INTO couples (char_sn, partner_sn, ring_level, created_at) VALUES (?, ?, ?, ?)").run(charSnB, charSnA, ringLevel, now);
+      return true;
+    });
+    return tx();
+  }
+
+  divorceCouple(charSn: number): number | null {
+    const cur = this.getCouple(charSn);
+    if (!cur) return null;
+    this.db.prepare("DELETE FROM couples WHERE char_sn IN (?, ?)").run(charSn, cur.partner_sn);
+    return cur.partner_sn;
+  }
+
+  updateCoupleMessage(charSn: number, message: string): boolean {
+    const res = this.db.prepare("UPDATE couples SET message = ? WHERE char_sn = ?").run(message, charSn);
+    return res.changes > 0;
+  }
+
+  updateCoupleBio(charSn: number, bio: string): boolean {
+    const cur = this.getCouple(charSn);
+    if (!cur) return false;
+    const res = this.db
+      .prepare("UPDATE couples SET bio = ? WHERE char_sn IN (?, ?)")
+      .run(bio, charSn, cur.partner_sn);
+    return res.changes > 0;
+  }
+
+  grantCurrency(charSn: number, deltaLucci: number, deltaCash: number): { ch: CharacterRow; acc: AccountRow } | null {
+    const tx = this.db.transaction(() => {
+      const ch = this.getCharacterBySn(charSn);
+      if (!ch) return null;
+      const acc = this.getAccountById(ch.account_id);
+      if (!acc) return null;
+      this.db
+        .prepare("UPDATE characters SET lucci = MIN(?, MAX(0, lucci + ?)) WHERE sn = ?")
+        .run(MAX_LUCCI, deltaLucci, charSn);
+      this.db.prepare("UPDATE accounts SET cash = MAX(0, cash + ?) WHERE id = ?").run(deltaCash, acc.id);
+      return {
+        ch: this.getCharacterBySn(charSn)!,
+        acc: this.getAccountById(acc.id)!,
+      };
+    });
+    return tx();
+  }
+
+  grantItemToChar(charSn: number, itemId: number, qty = 1, periodDays = 30): InventoryRow | null {
+    const ch = this.getCharacterBySn(charSn);
+    if (!ch) return null;
+    const cat = this.getShopItem(itemId);
+    const now = Date.now();
+    const ins = this.db
+      .prepare(
+        "INSERT INTO inventory (char_sn, item_id, slot_type, meta, expires_at_ms, qty, equipped, part_slot) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+      )
+      .run(
+        charSn,
+        itemId,
+        cat?.slot_type ?? 2,
+        cat?.name ?? `Item #${itemId}`,
+        calcExpiresAtMs(now, periodDays),
+        qty,
+        cat?.part_slot ?? 0,
+      );
+    return this.db.query<InventoryRow, [number]>("SELECT * FROM inventory WHERE sn = ?").get(Number(ins.lastInsertRowid)) ?? null;
+  }
+
+  purgeExpiredInventory(charSn: number, nowMs = Date.now()): number {
+    const tx = this.db.transaction(() => {
+      const expired = this.db
+        .query<Pick<InventoryRow, "sn" | "item_id" | "equipped" | "part_slot">, [number, number]>(
+          "SELECT sn, item_id, equipped, part_slot FROM inventory WHERE char_sn = ? AND expires_at_ms > 0 AND expires_at_ms <= ?",
+        )
+        .all(charSn, nowMs);
+      if (expired.length === 0) return 0;
+      for (const row of expired) {
+        if (row.equipped !== 0) {
+          this.clearCharEquipRef(charSn, row.item_id);
+        }
+      }
+      const res = this.db
+        .prepare("DELETE FROM inventory WHERE char_sn = ? AND expires_at_ms > 0 AND expires_at_ms <= ?")
+        .run(charSn, nowMs);
+      return res.changes;
+    });
+    return tx();
+  }
+
+  upsertShopItem(item: ShopCatalogRow): ShopCatalogRow {
+    this.db
+      .prepare(
+        `INSERT INTO shop_catalog (item_id, name, slot_type, part_slot, price_lucci, price_cash, period_days, qty)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(item_id) DO UPDATE SET
+           name=excluded.name, slot_type=excluded.slot_type, part_slot=excluded.part_slot,
+           price_lucci=excluded.price_lucci, price_cash=excluded.price_cash,
+           period_days=excluded.period_days, qty=excluded.qty`,
+      )
+      .run(item.item_id, item.name, item.slot_type, item.part_slot, item.price_lucci, item.price_cash, item.period_days, item.qty);
+    return this.getShopItem(item.item_id)!;
+  }
+
+  createCoupon(input: Omit<CouponRow, "uses">): CouponRow {
+    const code = input.code.trim().toUpperCase();
+    this.db
+      .prepare(
+        `INSERT INTO coupons (code, reward_item_id, reward_lucci, reward_cash, max_uses, uses, expires_at_ms)
+         VALUES (?, ?, ?, ?, ?, 0, ?)
+         ON CONFLICT(code) DO UPDATE SET
+           reward_item_id=excluded.reward_item_id, reward_lucci=excluded.reward_lucci,
+           reward_cash=excluded.reward_cash, max_uses=excluded.max_uses, expires_at_ms=excluded.expires_at_ms`,
+      )
+      .run(code, input.reward_item_id, input.reward_lucci, input.reward_cash, input.max_uses, input.expires_at_ms);
+    return this.db.query<CouponRow, [string]>("SELECT * FROM coupons WHERE code = ?").get(code)!;
+  }
+
+  listCoupons(): CouponRow[] {
+    return this.db.query<CouponRow, []>("SELECT * FROM coupons ORDER BY code ASC").all();
+  }
+
+  setAccountBan(username: string, bannedUntilMs: number): boolean {
+    const res = this.db.prepare("UPDATE accounts SET banned_until = ? WHERE username = ?").run(bannedUntilMs, username);
+    return res.changes > 0;
+  }
+
+  setAccountMute(username: string, mutedUntilMs: number): boolean {
+    const res = this.db.prepare("UPDATE accounts SET muted_until = ? WHERE username = ?").run(mutedUntilMs, username);
+    return res.changes > 0;
+  }
+
+  setAccountAuthFlag(username: string, authFlag: number): boolean {
+    const res = this.db.prepare("UPDATE accounts SET auth_flag = ? WHERE username = ?").run(authFlag, username);
+    return res.changes > 0;
+  }
+
+  recordPlayerReport(
+    reporterCharSn: number,
+    targetId: string,
+    actionCode: number,
+    periodDays: number,
+    reason: string,
+  ): PlayerReportRow {
+    const res = this.db
+      .prepare(
+        "INSERT INTO player_reports (reporter_char_sn, target_id, action_code, period_days, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(reporterCharSn, targetId, actionCode, periodDays, reason, Date.now());
+    return this.db
+      .query<PlayerReportRow, [number]>("SELECT * FROM player_reports WHERE id = ?")
+      .get(Number(res.lastInsertRowid))!;
+  }
+
+  listPlayerReports(limit = 50): PlayerReportRow[] {
+    return this.db
+      .query<PlayerReportRow, [number]>("SELECT * FROM player_reports ORDER BY id DESC LIMIT ?")
+      .all(limit);
+  }
+
+  listAccounts(): Array<Pick<AccountRow, "id" | "username" | "banned_until" | "muted_until" | "pcbang" | "cash" | "auth_flag" | "created_at">> {
+    return this.db
+      .query<Pick<AccountRow, "id" | "username" | "banned_until" | "muted_until" | "pcbang" | "cash" | "auth_flag" | "created_at">, []>(
+        "SELECT id, username, banned_until, muted_until, pcbang, cash, auth_flag, created_at FROM accounts ORDER BY id ASC",
+      )
+      .all();
+  }
+
+  listCharacters(): CharacterRow[] {
+    return this.db.query<CharacterRow, []>("SELECT * FROM characters ORDER BY sn ASC").all();
+  }
+
+  drawGachapon(
+    charSn: number,
+    poolIds: number[] = [2001, 2002, 2003, 1001, 1002],
+    preferredCoinSn?: number,
+  ): { ok: true; prize: InventoryRow; newLucci: number; isRare: boolean } | { ok: false; reason: "not_found" | "insufficient_funds" } {
+    const tx = this.db.transaction(() => {
+      const ch = this.getCharacterBySn(charSn);
+      if (!ch) return { ok: false as const, reason: "not_found" as const };
+
+      const nowMs = Date.now();
+      // Prefer consuming exact coin SN when valid (3001 token), else any active Gachapon Token (3001); fallback to 1000 Lucci
+      const preferredToken =
+        preferredCoinSn && preferredCoinSn > 0
+          ? this.db
+              .query<InventoryRow, [number, number, number]>(
+                "SELECT * FROM inventory WHERE sn = ? AND char_sn = ? AND item_id = 3001 AND qty > 0 AND (expires_at_ms = 0 OR expires_at_ms > ?) LIMIT 1",
+              )
+              .get(preferredCoinSn, charSn, nowMs)
+          : null;
+      const tokenRow =
+        preferredToken ??
+        this.db
+          .query<InventoryRow, [number, number]>(
+            "SELECT * FROM inventory WHERE char_sn = ? AND item_id = 3001 AND qty > 0 AND (expires_at_ms = 0 OR expires_at_ms > ?) ORDER BY sn ASC LIMIT 1",
+          )
+          .get(charSn, nowMs);
+
+      let newLucci = ch.lucci;
+      if (tokenRow) {
+        if (tokenRow.qty > 1) {
+          this.db.prepare("UPDATE inventory SET qty = qty - 1 WHERE sn = ?").run(tokenRow.sn);
+        } else {
+          this.db.prepare("DELETE FROM inventory WHERE sn = ?").run(tokenRow.sn);
+        }
+      } else {
+        if (ch.lucci < 1000) return { ok: false as const, reason: "insufficient_funds" as const };
+        newLucci = ch.lucci - 1000;
+        this.db.prepare("UPDATE characters SET lucci = ? WHERE sn = ?").run(newLucci, charSn);
+      }
+
+      const itemId = poolIds[Math.floor(Math.random() * poolIds.length)] ?? 2002;
+      const prize = this.grantItemToChar(charSn, itemId, 1, 30)!;
+      return { ok: true as const, prize, newLucci, isRare: itemId === 2002 || itemId === 2003 };
+    });
+    return tx();
+  }
+
+  getQuests(charSn: number, tab = 0): QuestRow[] {
+    let rows = this.db
+      .query<QuestRow, [number, number]>(
+        "SELECT * FROM character_quests WHERE char_sn = ? AND tab = ? ORDER BY quest_id ASC",
+      )
+      .all(charSn, tab);
+    if (rows.length === 0 && tab === 0) {
+      const now = Date.now();
+      const ins = this.db.prepare(
+        "INSERT OR IGNORE INTO character_quests (char_sn, tab, quest_id, log1, log2, log3, log4, log5, log6, updated_at) VALUES (?, 0, ?, ?, 0, 0, 0, 0, 0, ?)",
+      );
+      this.db.transaction(() => {
+        ins.run(charSn, 1, 1, now);
+        ins.run(charSn, 2, 0, now);
+        ins.run(charSn, 3, 0, now);
+      })();
+      rows = this.db
+        .query<QuestRow, [number, number]>(
+          "SELECT * FROM character_quests WHERE char_sn = ? AND tab = ? ORDER BY quest_id ASC",
+        )
+        .all(charSn, tab);
+    }
+    return rows;
+  }
+
+  updateQuestStep(charSn: number, tab: number, questId: number, step: number): QuestRow[] {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO character_quests (char_sn, tab, quest_id, log1, log2, log3, log4, log5, log6, updated_at)
+         VALUES (?, ?, ?, ?, 0, 0, 0, 0, 0, ?)
+         ON CONFLICT(char_sn, tab, quest_id) DO UPDATE SET log1 = excluded.log1, updated_at = excluded.updated_at`,
+      )
+      .run(charSn, tab, questId, step, now);
+    return this.getQuests(charSn, tab);
+  }
+
+  setGuildNotice(guildId: number, notice: string): boolean {
+    const res = this.db.prepare("UPDATE guilds SET notice = ? WHERE id = ?").run(notice, guildId);
+    return res.changes > 0;
+  }
+
+  verifyAccountPassword(accountId: number, password: string): boolean {
+    if (!password) return false;
+    const acc = this.getAccountById(accountId);
+    if (!acc) return false;
+    return verifyPassword(password, acc.password_hash);
+  }
+
+  changePassword(accountId: number, oldPw: string, newPw: string): boolean {
+    const acc = this.getAccountById(accountId);
+    if (!acc || !verifyPassword(oldPw, acc.password_hash) || newPw.length === 0 || newPw.length > 64) return false;
+    this.db.prepare("UPDATE accounts SET password_hash = ? WHERE id = ?").run(hashPassword(newPw), accountId);
+    return true;
+  }
+
+  recoverAccountPassword(
+    loginId: string,
+    ssn: string,
+    email: string,
+  ):
+    | { status: typeof PASSWORD_RECOVERY_RESULT.OK; username: string; password: string }
+    | {
+        status:
+          | typeof PASSWORD_RECOVERY_RESULT.NOT_EXIST_USER
+          | typeof PASSWORD_RECOVERY_RESULT.PW_NOT_MATCH
+          | typeof PASSWORD_RECOVERY_RESULT.FAILED;
+      } {
+    const cleanId = loginId.trim();
+    if (!cleanId) return { status: PASSWORD_RECOVERY_RESULT.NOT_EXIST_USER };
+    const acc = this.getAccountByUsername(cleanId);
+    if (!acc) return { status: PASSWORD_RECOVERY_RESULT.NOT_EXIST_USER };
+
+    const storedSsn = (acc.ssn ?? "").trim();
+    const storedEmail = (acc.email ?? "").trim();
+    const reqSsn = ssn.trim();
+    const reqEmail = email.trim();
+    if (!storedSsn && !storedEmail) {
+      return { status: PASSWORD_RECOVERY_RESULT.PW_NOT_MATCH };
+    }
+    if ((storedSsn && reqSsn !== storedSsn) || (storedEmail && reqEmail.toLowerCase() !== storedEmail.toLowerCase())) {
+      return { status: PASSWORD_RECOVERY_RESULT.PW_NOT_MATCH };
+    }
+
+    const tempPw = randomBytes(5).toString("hex");
+    this.db.prepare("UPDATE accounts SET password_hash = ? WHERE id = ?").run(hashPassword(tempPw), acc.id);
+    return { status: PASSWORD_RECOVERY_RESULT.OK, username: acc.username, password: tempPw };
+  }
+
+  consumeItemByItemId(charSn: number, itemId: number, qty = 1): boolean {
+    const need = Math.max(1, Math.trunc(qty));
+    const nowMs = Date.now();
+    const tx = this.db.transaction(() => {
+      const rows = this.db
+        .query<InventoryRow, [number, number, number]>(
+          "SELECT * FROM inventory WHERE char_sn = ? AND item_id = ? AND qty > 0 AND (expires_at_ms = 0 OR expires_at_ms > ?) ORDER BY sn ASC",
+        )
+        .all(charSn, itemId, nowMs);
+      const totalAvail = rows.reduce((sum, r) => sum + r.qty, 0);
+      if (rows.length === 0 || totalAvail < need) return false;
+      let rem = need;
+      for (const row of rows) {
+        if (rem <= 0) break;
+        if (row.qty > rem) {
+          this.db.prepare("UPDATE inventory SET qty = qty - ? WHERE sn = ?").run(rem, row.sn);
+          rem = 0;
+        } else {
+          this.db.prepare("DELETE FROM inventory WHERE sn = ?").run(row.sn);
+          rem -= row.qty;
+        }
+      }
+      return rem === 0;
+    });
+    return tx();
+  }
+
+  consumeSpeakerItem(charSn: number, speakerType: number): boolean {
+    const nowMs = Date.now();
+    const tx = this.db.transaction(() => {
+      const decRow = (row: InventoryRow) => {
+        if (row.qty > 1) {
+          this.db.prepare("UPDATE inventory SET qty = qty - 1 WHERE sn = ?").run(row.sn);
+        } else {
+          this.db.prepare("DELETE FROM inventory WHERE sn = ?").run(row.sn);
+        }
+      };
+      const typed = this.db
+        .query<InventoryRow, [number, number, number]>(
+          `SELECT inv.* FROM inventory inv
+           JOIN shop_catalog sc ON sc.item_id = inv.item_id
+           WHERE inv.char_sn = ? AND inv.qty > 0 AND (inv.expires_at_ms = 0 OR inv.expires_at_ms > ?) AND sc.slot_type = 15 AND sc.part_slot = ?
+           ORDER BY inv.sn ASC LIMIT 1`,
+        )
+        .get(charSn, nowMs, speakerType);
+      if (typed) {
+        decRow(typed);
+        if (speakerType >= 1 && speakerType <= 4) {
+          const baseSpeaker = this.db
+            .query<InventoryRow, [number, number]>(
+              `SELECT inv.* FROM inventory inv
+               JOIN shop_catalog sc ON sc.item_id = inv.item_id
+               WHERE inv.char_sn = ? AND inv.qty > 0 AND (inv.expires_at_ms = 0 OR inv.expires_at_ms > ?) AND sc.slot_type = 15 AND sc.part_slot = 0
+               ORDER BY inv.sn ASC LIMIT 1`,
+            )
+            .get(charSn, nowMs);
+          if (baseSpeaker) decRow(baseSpeaker);
+        }
+        return true;
+      }
+      const fallback = this.db
+        .query<InventoryRow, [number, number]>(
+          "SELECT * FROM inventory WHERE char_sn = ? AND item_id = 3001 AND qty > 0 AND (expires_at_ms = 0 OR expires_at_ms > ?) ORDER BY sn ASC LIMIT 1",
+        )
+        .get(charSn, nowMs);
+      if (!fallback) return false;
+      decRow(fallback);
+      return true;
+    });
+    return tx();
+  }
+}

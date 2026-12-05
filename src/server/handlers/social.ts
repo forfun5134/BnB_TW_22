@@ -1,0 +1,988 @@
+import { resolveChannelEntries } from "../../config.ts";
+import type { CharacterRow } from "../../db/store.ts";
+import {
+  AUTH_FLAG_MASK,
+  C2S_OP,
+  COUPLE_REPLY_ACTION,
+  COUPLE_RESULT_CODE,
+  EXCHANGE_ACTION,
+  EXCHANGE_EVENT,
+  EXCHANGE_INVITE_REQ,
+  EXCHANGE_INVITE_RESP,
+  EXCHANGE_UI_STATE,
+  FIND_USER_ROOM_NUM,
+  FIND_USER_SERVER_KIND,
+  ITEM_PART_SLOT,
+  MEMO_ACK_CODE,
+  REPORT_ACTION_CODE,
+  ROOM_MODE,
+  STAGE_ID,
+  WHISPER_ERR,
+} from "../../protocol/opcodes.ts";
+import { encodeCP950 } from "../../protocol/cp950.ts";
+import { type PacketReader, readSystemTime } from "../../protocol/packet.ts";
+import { smartStreamVersion } from "../../protocol/smartstream.ts";
+import {
+  buildCharacterAccessory,
+  buildS2C17ForceDisconnect,
+  buildS2C23Whisper,
+  buildS2C24WhisperError,
+  buildS2C49System,
+  buildS2C65GuildIconMeta,
+  buildS2C70UserInfo,
+  buildS2C71FindUserResult,
+  buildS2C73ExchangeInvite,
+  buildS2C99StageRedirect,
+  buildS2C102SlotJoin,
+  buildS2C126ExchangeReset,
+  buildS2C127ExchangeState,
+  buildS2C128ExchangeContainer,
+  buildS2C129ExchangeEquipList,
+  buildS2C185UserRestrict,
+  buildS2C198CashUpdate,
+  buildS2C220UserAvatar,
+  buildS2C221CoupleAvatar,
+  buildS2C222CoupleMsg,
+  buildS2C224MyPageResult,
+  buildS2C242MemoAck,
+  buildS2C243MemoList,
+  buildS2C244MemoDeleteAck,
+  buildS2C245MemoDeleteAck,
+  buildS2C246NewMailFlag,
+  buildS2C248QuestSync,
+  buildS2C251CoupleProposal,
+  buildS2C252CoupleResult,
+  buildS2C254CoupleDivorce,
+} from "../packets.ts";
+import type { ClientSession } from "../session.ts";
+import type { ExchangeOfferItem } from "../types.ts";
+import type { RouterRuntime } from "./context.ts";
+
+function buildFanfareArgs(rt: RouterRuntime, charSn: number) {
+  const inv = rt.ctx.store.getInventory(charSn);
+  const equips = inv
+    .filter((i) => i.equipped !== 0 && i.part_slot >= 0 && i.part_slot <= ITEM_PART_SLOT.MAX_EQUIP_PART_SLOT)
+    .map((i) => ({ partSlot: i.part_slot, itemId: i.item_id }));
+  const effectItem = inv.find((i) => i.equipped !== 0 && i.slot_type === 6);
+  return { equips, effectItemId: effectItem?.item_id ?? 0 };
+}
+
+function buildUserInfoCoupleArg(rt: RouterRuntime, ch: CharacterRow) {
+  const cpl = rt.ctx.store.getCouple(ch.sn);
+  if (!cpl) return null;
+  return {
+    ringLevel: cpl.ring_level,
+    partnerCharId: cpl.partner_char_id,
+    anniversaryDays: Math.floor(Math.max(0, Date.now() - cpl.created_at) / 86_400_000),
+    bio: cpl.bio,
+    message: cpl.message,
+  };
+}
+
+function startExchangeSession(rt: RouterRuntime, initiator: ClientSession, acceptor: ClientSession): void {
+  if (!initiator.activeChar || !acceptor.activeChar) return;
+  if (initiator.exchange) rt.cleanupExchange(initiator, EXCHANGE_ACTION.LEAVE_11);
+  if (acceptor.exchange) rt.cleanupExchange(acceptor, EXCHANGE_ACTION.LEAVE_11);
+
+  const chA = initiator.activeChar;
+  const chB = acceptor.activeChar;
+  initiator.exchange = {
+    partnerSessionId: acceptor.id,
+    partnerCharSn: chB.sn,
+    partnerCharId: chB.char_id,
+    mySlot: 0,
+    locked: false,
+    confirmed: false,
+    offerLucci: 0,
+    offerItems: [],
+  };
+  acceptor.exchange = {
+    partnerSessionId: initiator.id,
+    partnerCharSn: chA.sn,
+    partnerCharId: chA.char_id,
+    mySlot: 1,
+    locked: false,
+    confirmed: false,
+    offerLucci: 0,
+    offerItems: [],
+  };
+  initiator.stage = STAGE_ID.EXCHANGE;
+  acceptor.stage = STAGE_ID.EXCHANGE;
+
+  const invA = rt.ctx.store.getInventory(chA.sn);
+  const invB = rt.ctx.store.getInventory(chB.sn);
+  const rawCplA = rt.ctx.store.getCouple(chA.sn);
+  const rawCplB = rt.ctx.store.getCouple(chB.sn);
+  const cplA = rawCplA ? { partnerNick: rawCplA.partner_nick, ringLevel: rawCplA.ring_level } : null;
+  const cplB = rawCplB ? { partnerNick: rawCplB.partner_nick, ringLevel: rawCplB.ring_level } : null;
+
+  for (const s of [initiator, acceptor]) {
+    s.sendPacket(buildS2C99StageRedirect(STAGE_ID.EXCHANGE));
+    s.sendPacket(
+      buildS2C102SlotJoin(0, chA, { ready: false, charId: chA.char_type, colorId: chA.char_color, isHost: true }, true, cplA, invA),
+    );
+    s.sendPacket(
+      buildS2C102SlotJoin(1, chB, { ready: false, charId: chB.char_type, colorId: chB.char_color, isHost: false }, true, cplB, invB),
+    );
+    s.sendPacket(
+      buildS2C129ExchangeEquipList([buildCharacterAccessory(chA, invA), buildCharacterAccessory(chB, invB)]),
+    );
+    s.sendPacket(buildS2C126ExchangeReset(EXCHANGE_UI_STATE.TRADING));
+  }
+  initiator.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.JOINED, chB.char_id));
+  acceptor.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.JOINED, chA.char_id));
+}
+
+function handleExchangeEnter(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.activeChar) return;
+  const targetId = r.remaining >= 2 ? r.str() : "";
+  if (!targetId) return;
+  if (session.exchange && session.exchange.partnerCharId === targetId) {
+    const partner = rt.getSessionById(session.exchange.partnerSessionId);
+    if (partner?.activeChar) {
+      session.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.JOINED, partner.activeChar.char_id));
+    }
+    return;
+  }
+  if (
+    session.localChars.length > 1 ||
+    session.roomSn !== null ||
+    session.exchange !== null ||
+    session.role === "shop" ||
+    session.stage === STAGE_ID.SHOP
+  ) {
+    session.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.LEAVED, targetId));
+    return;
+  }
+  const partner = rt.findOnlineByChar(targetId, session.id);
+  if (
+    !partner ||
+    !partner.activeChar ||
+    partner.localChars.length > 1 ||
+    partner.roomSn !== null ||
+    partner.exchange !== null ||
+    partner.role === "shop" ||
+    partner.stage === STAGE_ID.SHOP
+  ) {
+    session.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.LEAVED, targetId));
+    return;
+  }
+  startExchangeSession(rt, session, partner);
+}
+
+function handleExchangeAction(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  const ex = session.exchange;
+  if (!ex || !session.activeChar || r.remaining < 1) return;
+  const act = r.u8();
+  const partner = rt.getSessionById(ex.partnerSessionId);
+  if (!partner || !partner.exchange || !partner.activeChar) {
+    rt.cleanupExchange(session, EXCHANGE_ACTION.LEAVE_11);
+    return;
+  }
+  const pEx = partner.exchange;
+  const myCharId = session.activeChar.char_id;
+
+  // `act=1` (`ExUnlocked`) and `act=2` (`sub_55B374` Cancel in state 3/4 OR `sub_558278` `CExchangeDlg` NO in state 4)
+  if (act === EXCHANGE_ACTION.UNLOCK || act === EXCHANGE_ACTION.CANCEL_CONFIRM_OR_UNLOCK) {
+    ex.locked = false;
+    ex.confirmed = false;
+    ex.offerLucci = 0;
+    ex.offerItems = [];
+    pEx.locked = false;
+    pEx.confirmed = false;
+    pEx.offerLucci = 0;
+    pEx.offerItems = [];
+    session.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.EX_UNLOCKED, myCharId));
+    partner.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.EX_UNLOCKED, myCharId));
+    session.sendPacket(buildS2C126ExchangeReset(EXCHANGE_UI_STATE.TRADING));
+    partner.sendPacket(buildS2C126ExchangeReset(EXCHANGE_UI_STATE.TRADING));
+    return;
+  }
+
+  if (act === EXCHANGE_ACTION.LOCK_OFFER) {
+    const offerLucci = r.remaining >= 4 ? r.u32() : 0;
+    const cnt = r.remaining >= 1 ? Math.min(r.u8(), 20) : 0;
+    const offerItems: ExchangeOfferItem[] = [];
+    for (let i = 0; i < cnt && r.remaining >= 20; i++) {
+      const itemSn = r.u32();
+      const expiresAtMs = readSystemTime(r);
+      offerItems.push({ itemSn, expiresAtMs });
+    }
+    const ch = rt.ctx.store.getCharacterBySn(session.activeChar.sn);
+    if (!ch || offerLucci > ch.lucci) {
+      session.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.ILLEGAL_LUCCI));
+      return;
+    }
+    const nowMs = Date.now();
+    const seenOfferSns = new Set<number>();
+    for (const it of offerItems) {
+      const inv = rt.ctx.store.resolveInventoryItem(ch.sn, it.itemSn, false);
+      if (!inv || seenOfferSns.has(inv.sn) || (inv.expires_at_ms > 0 && inv.expires_at_ms <= nowMs)) {
+        session.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.RESET_ON_ERROR));
+        return;
+      }
+      seenOfferSns.add(inv.sn);
+      it.itemSn = inv.sn;
+      if (it.expiresAtMs === 0) it.expiresAtMs = inv.expires_at_ms;
+    }
+    ex.offerLucci = offerLucci;
+    ex.offerItems = offerItems;
+    ex.locked = true;
+    ex.confirmed = false;
+    pEx.confirmed = false;
+
+    partner.sendPacket(buildS2C128ExchangeContainer(ex.mySlot, ex.offerLucci, ex.offerItems));
+    session.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.CONFIRM, myCharId));
+    partner.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.CONFIRM, myCharId));
+    if (ex.locked && pEx.locked) {
+      session.sendPacket(buildS2C126ExchangeReset(EXCHANGE_UI_STATE.BOTH_LOCKED_CONFIRM));
+      partner.sendPacket(buildS2C126ExchangeReset(EXCHANGE_UI_STATE.BOTH_LOCKED_CONFIRM));
+    } else {
+      session.sendPacket(buildS2C126ExchangeReset(EXCHANGE_UI_STATE.SELF_LOCKED));
+    }
+    return;
+  }
+
+  // `act=5` is native `CExchangeDlg` YES (`sub_558278` L308568); `4`/`8` retained for test/compat callers.
+  if (act === 4 || act === EXCHANGE_ACTION.CONFIRM_EXCHANGE || act === 8) {
+    ex.confirmed = true;
+    session.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.EXCHANGE_PRESSED, myCharId));
+    partner.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.EXCHANGE_PRESSED, myCharId));
+    if (ex.confirmed && pEx.confirmed) {
+      const slot0 = ex.mySlot === 0 ? { s: session, ex } : { s: partner, ex: pEx };
+      const slot1 = ex.mySlot === 0 ? { s: partner, ex: pEx } : { s: session, ex };
+      const xfer = rt.ctx.store.transferExchangeAssets(
+        slot0.s.activeChar!.sn,
+        slot0.ex.offerLucci,
+        slot0.ex.offerItems.map((i) => i.itemSn),
+        slot1.s.activeChar!.sn,
+        slot1.ex.offerLucci,
+        slot1.ex.offerItems.map((i) => i.itemSn),
+      );
+      if (!xfer.ok) {
+        ex.locked = false;
+        ex.confirmed = false;
+        ex.offerLucci = 0;
+        ex.offerItems = [];
+        pEx.locked = false;
+        pEx.confirmed = false;
+        pEx.offerLucci = 0;
+        pEx.offerItems = [];
+        session.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.RESET_ON_ERROR));
+        partner.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.RESET_ON_ERROR));
+        session.sendPacket(buildS2C126ExchangeReset(EXCHANGE_UI_STATE.TRADING));
+        partner.sendPacket(buildS2C126ExchangeReset(EXCHANGE_UI_STATE.TRADING));
+        return;
+      }
+      const containers = [
+        { lucci: slot0.ex.offerLucci, items: slot0.ex.offerItems },
+        { lucci: slot1.ex.offerLucci, items: slot1.ex.offerItems },
+      ];
+      for (const side of [slot0.s, slot1.s]) {
+        rt.refreshSessionCharState(side, side.activeChar!.sn);
+        side.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.COMMIT_EXCHANGE, "", 0, 0, containers));
+        side.sendPacket(buildS2C198CashUpdate(side.account?.cash ?? 0, 0));
+        rt.sendSessionInventory(side);
+      }
+      ex.locked = false;
+      ex.confirmed = false;
+      ex.offerLucci = 0;
+      ex.offerItems = [];
+      pEx.locked = false;
+      pEx.confirmed = false;
+      pEx.offerLucci = 0;
+      pEx.offerItems = [];
+    } else {
+      session.sendPacket(buildS2C126ExchangeReset(EXCHANGE_UI_STATE.WAIT_PARTNER_CONFIRM));
+    }
+    return;
+  }
+
+  if (act === EXCHANGE_ACTION.LEAVE_6 || act === EXCHANGE_ACTION.LEAVE_11) {
+    rt.cleanupExchange(session, act);
+    return;
+  }
+
+  if (act === EXCHANGE_ACTION.RESET_OFFER) {
+    ex.locked = false;
+    ex.confirmed = false;
+    ex.offerLucci = 0;
+    ex.offerItems = [];
+    pEx.locked = false;
+    pEx.confirmed = false;
+    pEx.offerLucci = 0;
+    pEx.offerItems = [];
+    session.sendPacket(buildS2C126ExchangeReset(EXCHANGE_UI_STATE.TRADING));
+    partner.sendPacket(buildS2C126ExchangeReset(EXCHANGE_UI_STATE.TRADING));
+    session.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.RESET, myCharId));
+    partner.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.RESET, myCharId));
+  }
+}
+
+function handleMyPageOrGuildSave(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.activeChar) return;
+  const localSlot = r.u8();
+  const firstStr = r.str();
+  const secondStr = r.remaining >= 2 ? r.str() : "";
+  const ch = session.localChars[localSlot] ?? session.activeChar;
+  if (r.remaining > 0) {
+    // Real CA.exe `CMyPageDialog::sub_5495CD`:
+    // u8 localSlot, str pwConfirm, str realName, u8 gender, str intro, u8 publicFlag, str comment, u16 0, str coupleBio, u8 flag
+    const gender = r.remaining >= 1 ? r.u8() : ch.gender;
+    const intro = (r.remaining >= 2 ? r.str() : "").slice(0, 90);
+    const publicFlag = r.remaining >= 1 ? r.u8() : (ch.profile_public ?? 1);
+    const comment = (r.remaining >= 2 ? r.str() : "").slice(0, 64);
+    if (r.remaining >= 2) r.u16();
+    const coupleBio = (r.remaining >= 2 ? r.str() : "").slice(0, 128);
+    if (r.remaining >= 1) r.u8();
+    const updated = rt.ctx.store.updateCharacterProfile(ch.sn, {
+      realName: secondStr.slice(0, 24),
+      gender,
+      intro,
+      comment,
+      publicFlag,
+    });
+    if (updated) session.updateCachedChar(updated);
+    if (coupleBio.length > 0 && rt.ctx.store.getCouple(ch.sn)) {
+      rt.ctx.store.updateCoupleBio(ch.sn, coupleBio);
+    }
+    rt.syncAfterInventoryChange(session, ch.sn, false);
+    session.sendPacket(
+      buildS2C224MyPageResult(
+        true,
+        intro,
+        smartStreamVersion(rt.ctx.smartData.fxstock),
+        smartStreamVersion(rt.ctx.smartData.stringtable),
+        smartStreamVersion(rt.ctx.smartData.packagemap),
+      ),
+    );
+    rt.pushGuildSync(session);
+    return;
+  }
+  const cleanGuildName = firstStr.trim().slice(0, 32);
+  if (cleanGuildName.length > 0) {
+    if (rt.ctx.store.getGuildByName(cleanGuildName)) {
+      session.sendPacket(buildS2C49System(`公會名稱 [${cleanGuildName}] 已被使用`));
+      return;
+    }
+    const guild = rt.ctx.store.createGuild(cleanGuildName);
+    const noticeText = secondStr.trim().slice(0, 256);
+    if (noticeText.length > 0) {
+      rt.ctx.store.setGuildNotice(guild.id, noticeText);
+    }
+    const updated = rt.ctx.store.setCharacterGuild(ch.sn, guild.id);
+    if (updated) session.updateCachedChar(updated);
+    rt.syncAfterInventoryChange(session, ch.sn, false);
+    rt.pushGuildSync(session);
+    session.sendPacket(buildS2C49System(`已建立並加入公會 [${guild.name}]`));
+  }
+}
+
+function handleExchangeInvite(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.activeChar || r.remaining < 3) return;
+  const mode = r.u8();
+  const targetId = r.str();
+
+  if (mode === EXCHANGE_INVITE_REQ.INVITE) {
+    if (session.localChars.length > 1) {
+      session.sendPacket(buildS2C73ExchangeInvite(EXCHANGE_INVITE_RESP.ASK_EX_2P_USER, session.activeChar.char_id));
+      return;
+    }
+    if (
+      session.roomSn !== null ||
+      session.exchange !== null ||
+      session.role === "shop" ||
+      session.stage === STAGE_ID.SHOP
+    ) {
+      session.sendPacket(buildS2C73ExchangeInvite(EXCHANGE_INVITE_RESP.BUSY, session.activeChar.char_id));
+      return;
+    }
+    const peer = rt.findOnlineByChar(targetId, session.id);
+    if (!peer || !peer.activeChar) {
+      session.sendPacket(buildS2C73ExchangeInvite(EXCHANGE_INVITE_RESP.NO_USER, targetId));
+      return;
+    }
+    if (peer.localChars.length > 1) {
+      session.sendPacket(buildS2C73ExchangeInvite(EXCHANGE_INVITE_RESP.ASK_EX_2P_USER, peer.activeChar.char_id));
+      return;
+    }
+    if (
+      peer.roomSn !== null ||
+      peer.exchange !== null ||
+      peer.pendingExchangeInvite !== null ||
+      peer.role === "shop" ||
+      peer.stage === STAGE_ID.SHOP
+    ) {
+      session.sendPacket(buildS2C73ExchangeInvite(EXCHANGE_INVITE_RESP.BUSY, peer.activeChar.char_id));
+      return;
+    }
+    peer.pendingExchangeInvite = {
+      fromSessionId: session.id,
+      fromCharSn: session.activeChar.sn,
+      fromCharId: session.activeChar.char_id,
+      fromNick: session.activeChar.nick,
+    };
+    peer.sendPacket(buildS2C73ExchangeInvite(EXCHANGE_INVITE_RESP.ASK_EXCHANGE, session.activeChar.char_id, 0));
+    return;
+  }
+
+  if (mode === EXCHANGE_INVITE_REQ.ACCEPT) {
+    const inv = session.pendingExchangeInvite;
+    session.pendingExchangeInvite = null;
+    const requester =
+      (inv ? rt.getSessionById(inv.fromSessionId) : undefined) ?? rt.findOnlineByChar(targetId, session.id);
+    if (!requester || !requester.activeChar) {
+      session.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.LEAVED, targetId));
+      return;
+    }
+    const requesterBusy =
+      requester.localChars.length > 1 ||
+      requester.roomSn !== null ||
+      requester.exchange !== null ||
+      requester.role === "shop" ||
+      requester.stage === STAGE_ID.SHOP;
+    const acceptorBusy =
+      session.localChars.length > 1 ||
+      session.roomSn !== null ||
+      session.exchange !== null ||
+      session.role === "shop" ||
+      session.stage === STAGE_ID.SHOP;
+    if (requesterBusy || acceptorBusy) {
+      session.sendPacket(buildS2C73ExchangeInvite(EXCHANGE_INVITE_RESP.BUSY, requester.activeChar.char_id));
+      requester.sendPacket(buildS2C73ExchangeInvite(EXCHANGE_INVITE_RESP.ANSWER_NO, session.activeChar.char_id));
+      return;
+    }
+    requester.sendPacket(buildS2C73ExchangeInvite(EXCHANGE_INVITE_RESP.ANSWER_YES, session.activeChar.char_id));
+    startExchangeSession(rt, requester, session);
+    return;
+  }
+
+  if (mode === EXCHANGE_INVITE_REQ.DECLINE) {
+    const inv = session.pendingExchangeInvite;
+    session.pendingExchangeInvite = null;
+    const requester =
+      (inv ? rt.getSessionById(inv.fromSessionId) : undefined) ?? rt.findOnlineByChar(targetId, session.id);
+    requester?.sendPacket(buildS2C73ExchangeInvite(EXCHANGE_INVITE_RESP.ANSWER_NO, session.activeChar.char_id));
+  }
+}
+
+function handleSendMemo(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.activeChar) return;
+  if (rt.isSessionMuted(session)) {
+    session.sendPacket(buildS2C49System("您目前處於禁言狀態，無法寄送紙條"));
+    session.sendPacket(buildS2C242MemoAck(MEMO_ACK_CODE.WRONG_LENGTH));
+    return;
+  }
+  const from = r.str();
+  const to = r.str();
+  const body = r.str();
+  const sender = session.localChars.find((c) => c.char_id === from) ?? session.activeChar;
+  if (to === sender.char_id) {
+    session.sendPacket(buildS2C242MemoAck(MEMO_ACK_CODE.CANNOT_SEND_SELF));
+    return;
+  }
+  if (body.length === 0 || encodeCP950(body).length > 200) {
+    session.sendPacket(buildS2C242MemoAck(MEMO_ACK_CODE.WRONG_LENGTH));
+    return;
+  }
+  const recipient = rt.ctx.store.getCharacterByCharId(to);
+  if (!recipient) {
+    session.sendPacket(buildS2C242MemoAck(MEMO_ACK_CODE.WRONG_ID));
+    return;
+  }
+  if (rt.ctx.store.getMemoCount(recipient.char_id) >= 20) {
+    session.sendPacket(buildS2C242MemoAck(MEMO_ACK_CODE.RECEIVER_BOX_FULL));
+    return;
+  }
+  const memo = rt.ctx.store.sendMemo(sender.char_id, recipient.char_id, body);
+  session.sendPacket(buildS2C242MemoAck(memo ? MEMO_ACK_CODE.OK : MEMO_ACK_CODE.WRONG_ID));
+  if (memo) {
+    rt.findOnlineByCharSn(recipient.sn)?.sendPacket(buildS2C246NewMailFlag(true));
+  }
+}
+
+function handleCoupleProposal(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.activeChar) return;
+  const localSlot = r.u8();
+  const targetId = r.str();
+  const msg = (r.remaining >= 2 ? r.str() : "").slice(0, 200);
+  const proposer = session.localChars[localSlot] ?? session.activeChar;
+  const targetChar = rt.ctx.store.getCharacterByCharId(targetId) ?? rt.ctx.store.getCharacterByNick(targetId);
+  if (!targetChar) {
+    session.sendPacket(buildS2C252CoupleResult(localSlot, COUPLE_RESULT_CODE.INVALID_ID, targetId, ""));
+    return;
+  }
+  if (targetChar.sn === proposer.sn || session.localChars.some((c) => c.sn === targetChar.sn)) {
+    session.sendPacket(
+      buildS2C252CoupleResult(localSlot, COUPLE_RESULT_CODE.CANT_PROPOSE_SELF, targetChar.char_id, targetChar.nick),
+    );
+    return;
+  }
+  if (rt.ctx.store.getCouple(proposer.sn)) {
+    session.sendPacket(
+      buildS2C252CoupleResult(localSlot, COUPLE_RESULT_CODE.CANT_COUPLE_COUPLE, targetChar.char_id, targetChar.nick),
+    );
+    return;
+  }
+  if (rt.ctx.store.getCouple(targetChar.sn)) {
+    session.sendPacket(
+      buildS2C252CoupleResult(localSlot, COUPLE_RESULT_CODE.ALREADY_COUPLE, targetChar.char_id, targetChar.nick),
+    );
+    return;
+  }
+  const peer = rt.findOnlineByCharSn(targetChar.sn, session.id);
+  if (!peer || !peer.activeChar || peer.pendingCoupleProposal !== null) {
+    session.sendPacket(
+      buildS2C252CoupleResult(localSlot, COUPLE_RESULT_CODE.NOT_SAME_CHANNEL, targetChar.char_id, targetChar.nick),
+    );
+    return;
+  }
+  peer.pendingCoupleProposal = {
+    proposerSessionId: session.id,
+    proposerSn: proposer.sn,
+    proposerCharId: proposer.char_id,
+    proposerNick: proposer.nick,
+    proposerSlot: localSlot,
+  };
+  const targetSlot = Math.max(
+    0,
+    peer.localChars.findIndex((c) => c.sn === targetChar.sn),
+  );
+  peer.sendPacket(buildS2C251CoupleProposal(targetSlot, proposer.char_id, msg, 1));
+}
+
+function handleCoupleResponse(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  if (!session.activeChar || !session.pendingCoupleProposal) return;
+  const localSlot = r.u8();
+  const accept = r.u8() !== COUPLE_REPLY_ACTION.DECLINE;
+  const prop = session.pendingCoupleProposal;
+  session.pendingCoupleProposal = null;
+  const acceptor = session.localChars[localSlot] ?? session.activeChar;
+  const proposerSession = rt.getSessionById(prop.proposerSessionId);
+  if (!accept) {
+    proposerSession?.sendPacket(
+      buildS2C252CoupleResult(prop.proposerSlot, COUPLE_RESULT_CODE.DECLINED, acceptor.char_id, acceptor.nick),
+    );
+    return;
+  }
+  if (rt.ctx.store.getCouple(prop.proposerSn) || rt.ctx.store.getCouple(acceptor.sn)) {
+    session.sendPacket(
+      buildS2C252CoupleResult(localSlot, COUPLE_RESULT_CODE.ALREADY_COUPLE, prop.proposerCharId, prop.proposerNick),
+    );
+    proposerSession?.sendPacket(
+      buildS2C252CoupleResult(prop.proposerSlot, COUPLE_RESULT_CODE.ALREADY_COUPLE, acceptor.char_id, acceptor.nick),
+    );
+    return;
+  }
+  rt.ctx.store.setCouple(prop.proposerSn, acceptor.sn, 1);
+  session.sendPacket(
+    buildS2C252CoupleResult(localSlot, COUPLE_RESULT_CODE.ACCEPTED, prop.proposerCharId, prop.proposerNick, 1),
+  );
+  proposerSession?.sendPacket(
+    buildS2C252CoupleResult(prop.proposerSlot, COUPLE_RESULT_CODE.ACCEPTED, acceptor.char_id, acceptor.nick, 1),
+  );
+  rt.pushCoupleSync(session);
+  if (proposerSession) rt.pushCoupleSync(proposerSession);
+}
+
+export function handleSocialPacket(rt: RouterRuntime, session: ClientSession, op: number, r: PacketReader): boolean {
+  switch (op) {
+    case C2S_OP.REQUEST_QUEST_DATA: {
+      if (!session.activeChar || r.remaining < 9) return true;
+      const tab = r.u8();
+      const questId = r.u32() & 0x7fffffff;
+      const step = r.u32();
+      const targetChar = (tab < session.localChars.length ? session.localChars[tab] : undefined) ?? session.activeChar;
+      const entries =
+        questId > 0
+          ? rt.ctx.store.updateQuestStep(targetChar.sn, tab, questId, step)
+          : rt.ctx.store.getQuests(targetChar.sn, tab);
+      session.sendPacket(buildS2C248QuestSync(tab, questId, entries));
+      return true;
+    }
+
+    case C2S_OP.REQUEST_ONLINE_USER_LIST: {
+      const page = r.remaining >= 2 ? r.u16() : 0;
+      rt.sendOnlineUsers(session, page);
+      return true;
+    }
+
+    case C2S_OP.SAVE_MY_PAGE_PROFILE:
+      handleMyPageOrGuildSave(rt, session, r);
+      return true;
+
+    case C2S_OP.QUERY_USER_INFO: {
+      if (r.remaining < 2) return true;
+      const targetId = r.str();
+      const querySelfFlag = r.remaining >= 1 ? r.u8() : 0;
+      const ch = rt.ctx.store.getCharacterByCharId(targetId) ?? rt.ctx.store.getCharacterByNick(targetId);
+      if (!ch) {
+        session.sendPacket(buildS2C70UserInfo(false));
+        return true;
+      }
+      const guild = ch.guild_id ? rt.ctx.store.getGuild(ch.guild_id) : null;
+      const isSelf = querySelfFlag === 1 || session.activeChars.some((c) => c.sn === ch.sn);
+      const targetOnline = rt.findOnlineByCharSn(ch.sn);
+      const rm = targetOnline?.roomSn !== null && targetOnline?.roomSn !== undefined
+        ? rt.ctx.rooms.getRoom(targetOnline.roomSn)
+        : undefined;
+      const channelName =
+        (targetOnline
+          ? resolveChannelEntries(rt.ctx.config).find((c) => c.chType === targetOnline.channelType)?.name
+          : undefined) ?? rt.ctx.config.channelName;
+      session.sendPacket(
+        buildS2C70UserInfo(true, ch, guild?.name ?? "", buildUserInfoCoupleArg(rt, ch), {
+          isSelf,
+          channelName,
+          roomIdx: rm ? rm.roomIdx + 1 : 0,
+          roomName: rm?.title ?? ch.title,
+        }),
+      );
+      return true;
+    }
+
+    case C2S_OP.FIND_USER: {
+      if (!session.activeChar || r.remaining < 2) return true;
+      const targetId = r.str();
+      const peer = rt.findOnlineByChar(targetId);
+      if (peer?.activeChar) {
+        let hasShopSession = peer.role === "shop" || peer.stage === STAGE_ID.SHOP;
+        if (!hasShopSession) {
+          for (const s of rt.ctx.getAllSessions()) {
+            if (
+              !s.closed &&
+              s.role === "shop" &&
+              (s.activeChar?.char_id === targetId ||
+                s.activeChar?.nick === targetId ||
+                s.localChars.some((c) => c.char_id === targetId || c.nick === targetId))
+            ) {
+              hasShopSession = true;
+              break;
+            }
+          }
+        }
+        const rm = peer.roomSn !== null ? rt.ctx.rooms.getRoom(peer.roomSn) : undefined;
+        const roomNum =
+          peer.stage === STAGE_ID.GAME
+            ? FIND_USER_ROOM_NUM.IN_GAME
+            : rm
+              ? rm.roomIdx + 1
+              : FIND_USER_ROOM_NUM.IN_LOBBY;
+        const roomName =
+          peer.exchange ? "Exchange" : rm?.mode === ROOM_MODE.PRACTICE ? "Practice" : (rm?.title ?? "");
+        session.sendPacket(
+          buildS2C71FindUserResult({
+            found: true,
+            targetId,
+            serverKind: hasShopSession
+              ? FIND_USER_SERVER_KIND.SHOP
+              : peer.role === "login"
+                ? FIND_USER_SERVER_KIND.LOGIN
+                : FIND_USER_SERVER_KIND.CHANNEL,
+            channelIdx: 0,
+            serverName: rt.ctx.config.channelName,
+            roomNum,
+            roomName,
+          }),
+        );
+      } else {
+        const exists =
+          rt.ctx.store.getCharacterByCharId(targetId) ?? rt.ctx.store.getCharacterByNick(targetId);
+        session.sendPacket(
+          buildS2C71FindUserResult(
+            exists
+              ? {
+                  found: true,
+                  targetId,
+                  serverKind: FIND_USER_SERVER_KIND.OFFLINE,
+                  serverName: rt.ctx.config.channelName,
+                  roomNum: 0,
+                  roomName: "",
+                }
+              : { found: false },
+          ),
+        );
+      }
+      return true;
+    }
+
+    case C2S_OP.QUERY_GUILD_ICON_META: {
+      if (r.remaining < 4) return true;
+      const guildId = r.u32();
+      const guild = rt.ctx.store.getGuild(guildId);
+      session.sendPacket(buildS2C65GuildIconMeta(guildId, guild?.name ?? "", guild?.icon_ver ?? 0));
+      return true;
+    }
+
+    case C2S_OP.EXCHANGE_INVITE_ACTION:
+      handleExchangeInvite(rt, session, r);
+      return true;
+
+    case C2S_OP.CHANNEL_CHAT_TOGGLE:
+      session.whisperEnabled = r.remaining >= 1 ? r.u8() !== 0 : true;
+      return true;
+
+    case C2S_OP.SET_LOCAL_CHAR_TYPE: {
+      if (!session.activeChar) return true;
+      if (r.remaining >= 1) {
+        const cnt = Math.min(r.u8(), 2);
+        for (let i = 0; i < cnt && r.remaining >= 1; i++) {
+          const charType = r.u8();
+          if (charType > 12) continue;
+          const ch = session.localChars[i];
+          if (!ch) continue;
+          rt.updateCharTypeAndSyncRoom(session, ch.sn, charType);
+        }
+      }
+      return true;
+    }
+
+    case C2S_OP.REQUEST_FRIEND_OR_GUILD_LIST: {
+      const page = r.remaining >= 2 ? r.u16() : 0;
+      rt.sendFriendsAndGuildList(session, page);
+      return true;
+    }
+
+    case C2S_OP.REQUEST_LOCAL_GUILD_AND_USER_SYNC:
+      rt.pushGuildSync(session);
+      return true;
+
+    case C2S_OP.EXCHANGE_STAGE_ACTION:
+      if (session.exchange) handleExchangeAction(rt, session, r);
+      return true;
+
+    case C2S_OP.EXCHANGE_ENTER_TARGET:
+      handleExchangeEnter(rt, session, r);
+      return true;
+
+    case C2S_OP.REPORT_PLAYER: {
+      const targetId = r.remaining >= 2 ? r.str().trim().slice(0, 32) : "";
+      const actionCode = r.remaining >= 2 ? r.u16() : REPORT_ACTION_CODE.CHAT_MUTE;
+      const periodDays = r.remaining >= 1 ? r.u8() : 0;
+      const reason = r.remaining >= 2 ? r.str().trim().slice(0, 256) : "";
+      if (!session.activeChar || !targetId) return true;
+
+      rt.ctx.store.recordPlayerReport(session.activeChar.sn, targetId, actionCode, periodDays, reason);
+
+      const isGm = ((session.account?.auth_flag ?? 0) & AUTH_FLAG_MASK.GM) !== 0;
+      const targetChar =
+        rt.ctx.store.getCharacterByCharId(targetId) ?? rt.ctx.store.getCharacterByNick(targetId);
+      const targetAcc = targetChar ? rt.ctx.store.getAccountById(targetChar.account_id) : null;
+
+      if (isGm && targetAcc) {
+        const untilMs = Date.now() + (periodDays > 0 ? periodDays : 3650) * 86_400_000;
+        if (actionCode === REPORT_ACTION_CODE.CHAT_MUTE) {
+          rt.ctx.store.setAccountMute(targetAcc.username, untilMs);
+          rt.syncAccountStateForSessions(targetAcc.id);
+          const daysClamped = Math.min(255, Math.max(0, periodDays));
+          const muteMsg = `[系統] 您已被管理員禁言${periodDays > 0 ? ` ${periodDays} 天` : ""}：${reason || "違反規定"}`;
+          for (const onlinePeer of rt.ctx.getAllSessions()) {
+            if (onlinePeer.closed) continue;
+            if (
+              onlinePeer.account?.id === targetAcc.id ||
+              onlinePeer.localChars.some((c) => c.account_id === targetAcc.id)
+            ) {
+              onlinePeer.sendPacket(buildS2C49System(muteMsg));
+              onlinePeer.sendPacket(buildS2C185UserRestrict(1, daysClamped));
+            }
+          }
+          session.sendPacket(
+            buildS2C49System(`已對 ${targetId} 執行禁言${periodDays > 0 ? ` (${periodDays} 天)` : ""}`),
+          );
+          return true;
+        }
+        if (actionCode >= REPORT_ACTION_CODE.ACCOUNT_BAN_1022 && actionCode <= REPORT_ACTION_CODE.ACCOUNT_BAN_1024) {
+          rt.ctx.store.setAccountBan(targetAcc.username, untilMs);
+          rt.syncAccountStateForSessions(targetAcc.id);
+          for (const onlinePeer of rt.ctx.getAllSessions()) {
+            if (onlinePeer.closed) continue;
+            if (
+              onlinePeer.account?.id === targetAcc.id ||
+              onlinePeer.localChars.some((c) => c.account_id === targetAcc.id)
+            ) {
+              onlinePeer.sendPacket(
+                buildS2C49System(
+                  `[系統] 帳號已被管理員停權${periodDays > 0 ? ` ${periodDays} 天` : ""}：${reason || "違反規定"}`,
+                ),
+              );
+              onlinePeer.sendPacket(buildS2C17ForceDisconnect());
+              onlinePeer.close();
+            }
+          }
+          session.sendPacket(
+            buildS2C49System(`已對 ${targetId} 執行帳號停權${periodDays > 0 ? ` (${periodDays} 天)` : ""}`),
+          );
+          return true;
+        }
+      }
+
+      session.sendPacket(buildS2C49System(`已收到對 ${targetId} 的檢舉`));
+      return true;
+    }
+
+    case C2S_OP.NEXON_CLUB_OR_COMPAT_WHISPER: {
+      if (!session.activeChar) return true;
+      if (rt.isSessionMuted(session)) {
+        session.sendPacket(buildS2C49System("您目前處於禁言狀態，無法發言"));
+        return true;
+      }
+      const slotOrMode = r.u8();
+      const target = r.str();
+      const msg = r.str().slice(0, 256);
+      const sender = session.localChars[slotOrMode] ?? session.activeChar;
+      const peer = rt.findOnlineByChar(target);
+      if (!peer) {
+        session.sendPacket(buildS2C24WhisperError(target, WHISPER_ERR.NOT_IN_SAME_CHANNEL));
+        return true;
+      }
+      if (!peer.whisperEnabled) {
+        session.sendPacket(buildS2C24WhisperError(target, WHISPER_ERR.NOT_IN_SAME_CHANNEL));
+        return true;
+      }
+      peer.sendPacket(buildS2C23Whisper(sender.nick, msg));
+      return true;
+    }
+
+    case C2S_OP.QUERY_USER_PAGE_PROFILE: {
+      const targetCharId = r.remaining >= 2 ? r.str() : "";
+      const target = (targetCharId ? rt.ctx.store.getCharacterByCharId(targetCharId) : null) ?? session.activeChar;
+      if (!target) {
+        session.sendPacket(buildS2C224MyPageResult(false));
+        return true;
+      }
+      session.sendPacket(
+        buildS2C224MyPageResult(
+          true,
+          target.intro ?? "",
+          smartStreamVersion(rt.ctx.smartData.fxstock),
+          smartStreamVersion(rt.ctx.smartData.stringtable),
+          smartStreamVersion(rt.ctx.smartData.packagemap),
+        ),
+      );
+      const { equips, effectItemId } = buildFanfareArgs(rt, target.sn);
+      session.sendPacket(buildS2C220UserAvatar(equips, effectItemId, target.char_type));
+      return true;
+    }
+
+    case C2S_OP.QUERY_COUPLE_AVATAR_PAGE: {
+      if (r.remaining < 2) return true;
+      const targetId = r.str();
+      const target = rt.ctx.store.getCharacterByCharId(targetId) ?? rt.ctx.store.getCharacterByNick(targetId);
+      if (!target) return true;
+      const { equips, effectItemId } = buildFanfareArgs(rt, target.sn);
+      session.sendPacket(buildS2C221CoupleAvatar(equips, effectItemId, target.char_type, target.wins, target.losses));
+      return true;
+    }
+
+    case C2S_OP.SAVE_COUPLE_MESSAGE: {
+      if (!session.activeChar || r.remaining < 3) return true;
+      const localSlot = r.u8();
+      const coupleMsg = r.str().slice(0, 120);
+      const ch = session.localChars[localSlot] ?? session.activeChar;
+      rt.ctx.store.updateCoupleMessage(ch.sn, coupleMsg);
+      return true;
+    }
+
+    case C2S_OP.QUERY_COUPLE_MESSAGE: {
+      if (r.remaining < 2) return true;
+      const targetId = r.str();
+      const ch = rt.ctx.store.getCharacterByCharId(targetId) ?? rt.ctx.store.getCharacterByNick(targetId);
+      const cpl = ch ? rt.ctx.store.getCouple(ch.sn) : null;
+      session.sendPacket(buildS2C222CoupleMsg(cpl?.message ?? ""));
+      return true;
+    }
+
+    case C2S_OP.LOBBY_STATS_CHECK:
+      rt.ensureLobbyStageIfChannelSelect(session);
+      return true;
+
+    case C2S_OP.REFRESH_LOBBY_SOCIAL_LISTS: {
+      rt.ensureLobbyStageIfChannelSelect(session);
+      rt.sendFriendsAndGuildList(session, 0);
+      rt.sendOnlineUsers(session, 0);
+      rt.sendTopUsers(session);
+      return true;
+    }
+
+    case C2S_OP.MEMO_SEND:
+      handleSendMemo(rt, session, r);
+      return true;
+
+    case C2S_OP.MEMO_LIST_INBOX: {
+      if (!session.activeChar) return true;
+      const reqId = r.remaining >= 2 ? r.str() : session.activeChar.char_id;
+      const reqType = r.remaining >= 1 ? r.u8() : 0;
+      const targetChar = session.localChars.find((c) => c.char_id === reqId) ?? session.activeChar;
+      if (reqType === 1) {
+        const hasUnread = session.localChars.some((c) => rt.ctx.store.getMemos(c.char_id).some((m) => m.is_read === 0));
+        session.sendPacket(buildS2C246NewMailFlag(hasUnread));
+        return true;
+      }
+      const memos = rt.ctx.store.getMemos(targetChar.char_id);
+      session.sendPacket(buildS2C243MemoList(memos));
+      rt.ctx.store.markMemoRead(targetChar.char_id);
+      const hasUnread = session.localChars.some((c) => rt.ctx.store.getMemos(c.char_id).some((m) => m.is_read === 0));
+      session.sendPacket(buildS2C246NewMailFlag(hasUnread));
+      return true;
+    }
+
+    case C2S_OP.MEMO_DELETE_ONE: {
+      if (!session.activeChar) return true;
+      const targetId = r.remaining >= 2 ? r.str() : session.activeChar.char_id;
+      const memoId = r.remaining >= 4 ? r.u32() : undefined;
+      const allowedId = session.localChars.find((c) => c.char_id === targetId)?.char_id ?? session.activeChar.char_id;
+      const deleted = memoId !== undefined && memoId > 0 ? rt.ctx.store.deleteMemo(allowedId, memoId) : false;
+      session.sendPacket(buildS2C244MemoDeleteAck(deleted));
+      const hasUnread = session.localChars.some((c) => rt.ctx.store.getMemos(c.char_id).some((m) => m.is_read === 0));
+      session.sendPacket(buildS2C246NewMailFlag(hasUnread));
+      return true;
+    }
+
+    case C2S_OP.MEMO_DELETE: {
+      if (!session.activeChar) return true;
+      const targetId = r.remaining >= 2 ? r.str() : session.activeChar.char_id;
+      const allowedId = session.localChars.find((c) => c.char_id === targetId)?.char_id ?? session.activeChar.char_id;
+      rt.ctx.store.deleteMemos(allowedId);
+      session.sendPacket(buildS2C245MemoDeleteAck(true));
+      const hasUnread = session.localChars.some((c) => rt.ctx.store.getMemos(c.char_id).some((m) => m.is_read === 0));
+      session.sendPacket(buildS2C246NewMailFlag(hasUnread));
+      return true;
+    }
+
+    case C2S_OP.COUPLE_PAGE_SYNC_ACK:
+      rt.pushCoupleSync(session);
+      return true;
+
+    case C2S_OP.COUPLE_PROPOSE:
+      handleCoupleProposal(rt, session, r);
+      return true;
+
+    case C2S_OP.COUPLE_PROPOSAL_REPLY:
+      handleCoupleResponse(rt, session, r);
+      return true;
+
+    case C2S_OP.COUPLE_DIVORCE: {
+      if (!session.activeChar) return true;
+      const localSlot = r.u8();
+      const ch = session.localChars[localSlot] ?? session.activeChar;
+      const partnerSn = rt.ctx.store.divorceCouple(ch.sn);
+      session.sendPacket(buildS2C254CoupleDivorce(localSlot));
+      rt.pushCoupleSync(session);
+      if (partnerSn !== null) {
+        const partner = rt.findOnlineByCharSn(partnerSn);
+        if (partner) {
+          const partnerSlot = Math.max(
+            0,
+            partner.localChars.findIndex((c) => c.sn === partnerSn),
+          );
+          partner.sendPacket(buildS2C254CoupleDivorce(partnerSlot));
+          rt.pushCoupleSync(partner);
+        }
+      }
+      return true;
+    }
+
+    default:
+      return false;
+  }
+}

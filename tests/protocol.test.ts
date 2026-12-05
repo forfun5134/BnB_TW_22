@@ -1,0 +1,5159 @@
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { deflateSync } from "node:zlib";
+import { describe, expect, test } from "bun:test";
+import { assertAdminAccessConfig, isLoopbackBindHost, loadConfig, ipv4ToUint32, ipv4ToUint32Net, uint32ToIpv4 } from "../src/config.ts";
+import { GameStore, MAX_LUCCI, equipBagGroup } from "../src/db/store.ts";
+import { ADMIN_HTML } from "../src/server/adminHtml.ts";
+import {
+  ADMIN_ROOM_ACTION,
+  ADMIN_ROOM_MSG,
+  AUTH_FLAG_MASK,
+  C2S_OP,
+  C2S_OP_NAME,
+  CHANNEL_TYPE,
+  CONNECT_OP,
+  DYNAMIC_ITEM_INDEX,
+  EXCHANGE_LUCCI_STATUS,
+  EXCHANGE_UI_STATE,
+  GAME_DIAGNOSTIC_REASON,
+  GAME_EVENT_SUB_OP,
+  GM_PERMISSION_PROFILE_ID,
+  LOGIN_RESULT,
+  MTUDP_CONTROL,
+  NPC_AI_ACTION,
+  PASSWORD_RECOVERY_RESULT,
+  RABBIT_CATCH_SUB_OP,
+  REPORT_ACTION_CODE,
+  ROOM_MODE,
+  ROOM_MODE_NAME,
+  ROOM_START_RESTRICTION,
+  ROOM_STATE_FLAG,
+  S2C_OP,
+  S2C_OP_NAME,
+  SHOP_BUY_RESULT,
+  SLOT_LEAVE_REASON,
+  STAGE_CLEAR_SUB_MODE,
+  STAGE_ID,
+  STAGE_ID_NAME,
+  START_STATUS,
+  SURVIVAL_DEFAULT_LIVES,
+  UDP_OP,
+  UDP_OP_NAME,
+  VOTE_KICK_STATUS,
+  formatC2SOp,
+  formatS2COp,
+} from "../src/protocol/opcodes.ts";
+import { GameServer, buildMultiSvrSsi1File } from "../src/server/app.ts";
+import { PacketRouter } from "../src/server/handlers.ts";
+import { buildCatalogItemTemplates, toShopCatalogEntry } from "../src/server/handlers/context.ts";
+import { RoomManager } from "../src/server/rooms.ts";
+import { ClientSession } from "../src/server/session.ts";
+import type { AuthTokenEntry, SmartDataCache } from "../src/server/types.ts";
+import { startUdpServers } from "../src/server/udp.ts";
+import {
+  SOCKET_CONSTANTS,
+  computeWireByte0,
+  decodeBufferMasked,
+  decryptStream,
+  encodeBufferMasked,
+  encryptStream,
+  recoverSeedFromWireByte0,
+} from "../src/protocol/cipher.ts";
+import { decodeCP950, encodeCP950 } from "../src/protocol/cp950.ts";
+import { adler32, ccrc8, ccrc32 } from "../src/protocol/crc.ts";
+import {
+  DEFAULT_TW_MAP_ID,
+  getBomberAttr,
+  getBomberStatCaps,
+  getMapGroup,
+  loadFxGameData,
+  loadFxIdxMaps,
+  resolveGroupMapIds,
+  resolveTwMapPath,
+} from "../src/protocol/fxidx.ts";
+import { buildGuildIconI16, decodeGuildIconI16 } from "../src/protocol/guildicon.ts";
+import {
+  MTUDP_PROBE_REQUEST,
+  MTUDP_PROBE_RESPONSE,
+  decodeMtudpFrames,
+  encodeMtudpFrames,
+  unwrapMtudpRelay,
+  wrapMtudpRelay,
+} from "../src/protocol/mtudp.ts";
+import {
+  PacketReader,
+  PacketWriter,
+  TcpFrameDecoder,
+  encodeTcpFrame,
+  oleDateToUnixMs,
+  readSystemTime,
+  unixMsToOleDate,
+  writeSystemTime,
+} from "../src/protocol/packet.ts";
+import { DECODE_SBOX, ENCODE_SBOX, sboxDecodeByte, sboxEncodeByte } from "../src/protocol/sboxes.ts";
+import {
+  SmartBodyReader,
+  buildChannelListSmartStream,
+  buildMultiSvrSmartStream,
+  buildShopCatalogSmartStream,
+  buildSingleShopItemSmartStream,
+  buildSsi1File,
+  buildSmartStream,
+  parseSsi1File,
+  readChannelListSmartStream,
+  readCurseFilterSmartStream,
+  readMultiSvrSmartStream,
+  readShopCatalogSmartStream,
+  readSingleShopItemSmartStream,
+  readStringTableSmartStream,
+  readSysStringsSmartStream,
+  smartStreamVersion,
+  ssi1Checksum,
+  unpackSmartStream,
+} from "../src/protocol/smartstream.ts";
+import {
+  decodeSlotAvatar3B,
+  encodeSlotAvatar3B,
+  readInventoryItem,
+  readPlayerPacket,
+  readRoomDelta,
+  readRoomInfo,
+  readSetPlayerPacket,
+  readSlotAccessoryPacket,
+  writeInventoryItem,
+  writePlayerPacket,
+  writeRoomDelta,
+  writeRoomInfo,
+  writeSetPlayerPacket,
+  writeSlotAccessoryPacket,
+} from "../src/protocol/structs.ts";
+import {
+  buildS2C16ShopEnter,
+  buildS2C18Keepalive,
+  buildS2C25RoomInvite,
+  buildS2C66Friends,
+  buildS2C69OnlineUsers,
+  buildS2C71FindUserResult,
+  buildS2C93RoomInfoChanged,
+  buildS2C110VoteKickAsk,
+  buildS2C111VoteKickResult,
+  buildS2C115SlotEquip,
+  buildS2C137BombExplode,
+  buildS2C138BombPlace,
+  buildS2C139BombMove,
+  buildS2C140BombChain,
+  buildS2C141TrapBubble,
+  buildS2C142TileDestroy,
+  buildS2C145Dart,
+  buildS2C146KickBomb,
+  buildS2C148MatchEnd,
+  buildS2C154BubblePop,
+  buildS2C168TimingSync,
+  buildS2C171ItemThrow,
+  buildS2C181SpawnItem,
+  buildS2C211LucciUpdate,
+  buildS2C220UserAvatar,
+  buildS2C221CoupleAvatar,
+  buildS2C222CoupleMsg,
+  buildS2C240TopUsers,
+  buildS2C256GuildSync,
+  toPlayerPacket,
+  toUserSimpleInfoPacket,
+} from "../src/server/packets.ts";
+
+describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
+  test("S-boxes match verified CA.exe SHA-256 digests and 16x256 inverse property", () => {
+    expect(ENCODE_SBOX.length).toBe(4096);
+    expect(DECODE_SBOX.length).toBe(4096);
+    const encHash = createHash("sha256").update(ENCODE_SBOX).digest("hex");
+    const decHash = createHash("sha256").update(DECODE_SBOX).digest("hex");
+    expect(encHash).toBe("6eee0700c7096c57a992b1cf787e06d2b661cfb0fd8871c481e089c3a55fabfe");
+    expect(decHash).toBe("89a66b67ca44457bc782c85cffff41abb45930c723983fd03bd9f2bc20b331d7");
+
+    for (let row = 0; row < 16; row++) {
+      for (let b = 0; b < 256; b++) {
+        expect(sboxDecodeByte(row, sboxEncodeByte(row, b))).toBe(b);
+      }
+    }
+  });
+
+  test("CA.exe stream cipher and masked string buffer roundtrip on all alignment tails", () => {
+    for (const len of [0, 1, 2, 3, 4, 5, 7, 13, 19, 64]) {
+      const plain = new Uint8Array(len);
+      for (let i = 0; i < len; i++) plain[i] = (i * 37 + 11) & 0xff;
+      const enc = encryptStream(plain, 9);
+      const dec = decryptStream(enc, 9);
+      expect(Array.from(dec)).toEqual(Array.from(plain));
+
+      const mEnc = encodeBufferMasked(plain);
+      const mDec = decodeBufferMasked(mEnc);
+      expect(Array.from(mDec)).toEqual(Array.from(plain));
+    }
+
+    // Known test vector check: CCRC8 over MTUDP probe "03 00 05" -> 0xA6, "03 00 02" -> 0xB3
+    expect(ccrc8(0, new Uint8Array([0x03, 0x00, 0x05]))).toBe(0xa6);
+    expect(ccrc8(0, new Uint8Array([0x03, 0x00, 0x02]))).toBe(0xb3);
+    expect(ccrc32(5, new Uint8Array([1, 2, 3, 4, 5]))).toBeGreaterThanOrEqual(0);
+  });
+
+  test("CP950 / Big5 encoding roundtrips ASCII and Traditional Chinese strings", () => {
+    const samples = ["player1", "玩家一號", "快樂爆爆王", "自由頻道 1", "測試/房間#22"];
+    for (const s of samples) {
+      const bytes = encodeCP950(s);
+      expect(decodeCP950(bytes)).toBe(s);
+    }
+  });
+
+  test("Connect deg0 + Base deg1/deg2/deg3 framing handles rolling keys, chunking & coalescing", () => {
+    const seed = 11;
+    const w0 = computeWireByte0(seed, 40);
+    expect(recoverSeedFromWireByte0(w0, 40)).toBe(seed);
+
+    const dec = new TcpFrameDecoder({ isServerSide: false, initialKey: 40, isConnect: true });
+    const greetPayload = PacketWriter.connect(CONNECT_OP.SERVER_HELLO, 0)
+      .u16(SOCKET_CONSTANTS.CLIENT_VERSION)
+      .u16(SOCKET_CONSTANTS.CLIENT_VERSION)
+      .u32(0x424e0001)
+      .str("127.0.0.1")
+      .u8(0)
+      .toUint8Array();
+    const greetFrame = encodeTcpFrame(greetPayload, { degree: 0, seedByte: seed, rollingKey: 40, isConnect: true });
+
+    // Feed greeting 1 byte at a time
+    for (let i = 0; i < greetFrame.length - 1; i++) {
+      expect(dec.push(greetFrame.subarray(i, i + 1)).length).toBe(0);
+    }
+    const gFrames = dec.push(greetFrame.subarray(greetFrame.length - 1));
+    expect(gFrames.length).toBe(1);
+    expect(gFrames[0]!.opcode).toBe(CONNECT_OP.SERVER_HELLO);
+    expect(dec.currentSeed).toBe(seed);
+    expect(dec.currentKey).toBe(43);
+
+    // Upgrade to deg 3 and coalesce two Base frames back-to-back
+    dec.setDegree(3);
+    const p1 = PacketWriter.base(S2C_OP.LOGIN_RESULT, 3).u8(LOGIN_RESULT.OK).str("哈囉").toUint8Array();
+    const p2 = PacketWriter.base(S2C_OP.CHAT_MESSAGE, 3).str("測試聊天").u8(0).toUint8Array();
+    const f1 = encodeTcpFrame(p1, { degree: 3, seedByte: seed, rollingKey: 43, isConnect: false });
+    const f2 = encodeTcpFrame(p2, { degree: 3, seedByte: seed, rollingKey: 46, isConnect: false });
+    const coalesced = Buffer.concat([f1, f2]);
+    const out = dec.push(coalesced);
+    expect(out.length).toBe(2);
+    expect(out[0]!.opcode).toBe(S2C_OP.LOGIN_RESULT);
+    expect(out[1]!.opcode).toBe(S2C_OP.CHAT_MESSAGE);
+    const r2 = new PacketReader(out[1]!.payload, 3);
+    expect(r2.u16()).toBe(S2C_OP.CHAT_MESSAGE);
+    expect(r2.str()).toBe("測試聊天");
+    expect(r2.u8()).toBe(0);
+
+    // Server side Base deg 2 decoder & Base deg 1 CRC32 check
+    const srvDec = new TcpFrameDecoder({ isServerSide: true, seedByte: seed, initialKey: 40, degree: 2 });
+    const c2s = PacketWriter.base(C2S_OP.LOGIN_REQUEST, 2)
+      .u8(1)
+      .encStr("idTW", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
+      .encStr("pwTW", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
+      .toUint8Array();
+    const c2sWire = encodeTcpFrame(c2s, { degree: 2, seedByte: seed, rollingKey: 40 });
+    const c2sParsed = srvDec.push(c2sWire);
+    expect(c2sParsed.length).toBe(1);
+    const c2sReader = new PacketReader(c2sParsed[0]!.payload, 2);
+    expect(c2sReader.u16()).toBe(C2S_OP.LOGIN_REQUEST);
+    expect(c2sReader.u8()).toBe(1);
+    expect(c2sReader.encStr(SOCKET_CONSTANTS.ENC_STR_KEY_ID)).toBe("idTW");
+    expect(c2sReader.encStr(SOCKET_CONSTANTS.ENC_STR_KEY_PW)).toBe("pwTW");
+
+    // Degree 1 CRC32 verify
+    const dec1 = new TcpFrameDecoder({ isServerSide: true, seedByte: 4, initialKey: 40, degree: 1 });
+    const fDeg1 = encodeTcpFrame(PacketWriter.base(C2S_OP.CLIENT_CHECKSUM_REPORT, 1).u32(0x12345678).toUint8Array(), {
+      degree: 1,
+      seedByte: 4,
+      rollingKey: 40,
+    });
+    const outDeg1 = dec1.push(fDeg1);
+    expect(outDeg1[0]!.opcode).toBe(C2S_OP.CLIENT_CHECKSUM_REPORT);
+  });
+
+  test("Real workspace SmartStream / ssi1 files parse, validate Adler32 & roundtrip", () => {
+    const raw = readFileSync("stringtable.ini");
+    const { adler, smartStream } = parseSsi1File(raw);
+    expect(adler).toBe(0x4463b8c9);
+    expect(ssi1Checksum(smartStream)).toBe(0x4463b8c9);
+    expect(smartStreamVersion(smartStream)).toBe(0x6683b836); // CA.exe `sub_6984B0`: adler32(smartStream[5:], 0)
+    const inflated = unpackSmartStream(smartStream);
+    expect(inflated.length).toBe(9801);
+    const parsedStrTable = readStringTableSmartStream(smartStream);
+    expect(parsedStrTable.length).toBe(114);
+    expect(parsedStrTable[0]!.text.length).toBeGreaterThan(0);
+
+    const rebuiltSsi1 = buildSsi1File(buildSmartStream(inflated, true));
+    const parsed2 = parseSsi1File(rebuiltSsi1);
+    expect(unpackSmartStream(parsed2.smartStream)).toEqual(inflated);
+
+    for (const [name, expectedFileAdler, expectedVersion] of [
+      ["esfn.ssd", 0x4f120754, 0x491e0722],
+      ["filterstr.ssd", 0x76064a25, 0x000e496d],
+      ["csysstr.ssd", 0xc240d0ce, 0xe734d04f],
+    ] as const) {
+      const res = parseSsi1File(readFileSync(name));
+      expect(res.adler).toBe(expectedFileAdler);
+      expect(ssi1Checksum(res.smartStream)).toBe(expectedFileAdler);
+      expect(smartStreamVersion(res.smartStream)).toBe(expectedVersion);
+      expect(adler32(res.smartStream, 0)).toBe(expectedFileAdler);
+    }
+
+    // Real `csysstr.ssd` (`sub_5CFE6C`) & `filterstr.ssd` (`sub_5C89D7`) decode cleanly with u32LE string lengths (`sub_6997B0`)
+    const sysStrings = readSysStringsSmartStream(parseSsi1File(readFileSync("csysstr.ssd")).smartStream);
+    expect(sysStrings.length).toBe(5335);
+    expect(sysStrings[0]!.key.length).toBeGreaterThan(0);
+    const filterStrings = readCurseFilterSmartStream(parseSsi1File(readFileSync("filterstr.ssd")).smartStream);
+    expect(filterStrings.length).toBe(30);
+
+    // Populated fxstock.ini SmartStream roundtrip (`sub_593FF6` + `sub_588ED2`)
+    const stockSmart = buildShopCatalogSmartStream(
+      [
+        {
+          stockSn: 2001,
+          kind: 2,
+          name: "海盜帽",
+          tab: 2,
+          subtab: 1,
+          itemId: 2001,
+          qtyOrDays: 1,
+          desc: "帥氣海盜帽",
+          priceLucci: 3500,
+          priceCash: 0,
+          payType: 1,
+          saleFlags: 1,
+        },
+        {
+          stockSn: 3001,
+          kind: 3,
+          name: "水球造型",
+          tab: 3,
+          subtab: 2,
+          itemId: 3001,
+          qtyOrDays: 1,
+          desc: "特效水球",
+          priceLucci: 0,
+          priceCash: 45,
+          payType: 2,
+          saleFlags: 1,
+        },
+      ],
+      true,
+    );
+    const parsedStock = readShopCatalogSmartStream(stockSmart);
+    expect(parsedStock.length).toBe(2);
+    expect(parsedStock[0]!.name).toBe("海盜帽");
+    expect(parsedStock[0]!.priceLucci).toBe(3500);
+    expect(parsedStock[1]!.name).toBe("水球造型");
+    expect(parsedStock[1]!.priceCash).toBe(45);
+    expect(parsedStock[1]!.payType).toBe(2);
+
+    // multisvr.ssd + channel2_??.ssd SmartStream roundtrip
+    const multiSmart = buildMultiSvrSmartStream(
+      [{ name: "Taiwan", desc: "BnB TW v22", attr: 0 }],
+      [{ ipNet: ipv4ToUint32Net("127.0.0.1"), port: 27010, groupIdx: 0 }],
+      0,
+    );
+    const parsedMulti = readMultiSvrSmartStream(multiSmart);
+    expect(parsedMulti.groups[0]!.name).toBe("Taiwan");
+    expect(parsedMulti.servers[0]!.port).toBe(27010);
+
+    const multiSsi1 = buildMultiSvrSsi1File({ serverGroupName: "TW-BnB-v22", publicIp: "127.0.0.1", loginPort: 27015 });
+    const parsedSsi1Multi = readMultiSvrSmartStream(parseSsi1File(multiSsi1).smartStream);
+    expect(parsedSsi1Multi.groups[0]!.name).toBe("TW-BnB-v22");
+    expect(parsedSsi1Multi.servers[0]!.ipNet).toBe(ipv4ToUint32Net("127.0.0.1"));
+    expect(parsedSsi1Multi.servers[0]!.port).toBe(27015);
+
+    const chSmart = buildChannelListSmartStream([
+      {
+        name: "自由頻道 1",
+        maxUsers: 200,
+        channelKind: 2,
+        chType: 10,
+        communityTag: 0,
+        restrictionFlags: 0,
+        tabIndex: 0,
+        minGrade: 0,
+        maxGrade: 250,
+        minLevel: 0,
+        maxLevel: 250,
+      },
+    ]);
+    const parsedCh = readChannelListSmartStream(chSmart);
+    expect(parsedCh.length).toBe(1);
+    expect(parsedCh[0]!.name).toBe("自由頻道 1");
+    expect(parsedCh[0]!.maxUsers).toBe(200);
+    expect(parsedCh[0]!.channelKind).toBe(2);
+    expect(parsedCh[0]!.chType).toBe(10);
+    expect(parsedCh[0]!.tabIndex).toBe(0);
+    expect(parsedCh[0]!.maxLevel).toBe(250);
+
+    // Fx.idx Map/* extraction (`0x719CAB30`)
+    const fxMaps = loadFxIdxMaps();
+    expect(fxMaps.length).toBe(319);
+    expect(resolveTwMapPath(0, fxMaps)).toBe("Bonus01");
+    expect(resolveTwMapPath(18, fxMaps)).toBe("Camp01");
+    expect(resolveTwMapPath(269, fxMaps)).toBe("Patrit01");
+    expect(resolveTwMapPath(302, fxMaps)).toBe("Village10");
+    expect(resolveTwMapPath(302, [])).toBe("Village10");
+  });
+
+  test("Shared CA.exe structs & MTUDP relay frames serialize/deserialize accurately", () => {
+    const now = 1_760_000_000_000;
+    const ole = unixMsToOleDate(now);
+    expect(Math.abs(oleDateToUnixMs(ole) - now)).toBeLessThan(1);
+
+    const w = new PacketWriter(3);
+    writePlayerPacket(w, {
+      charId: "p1",
+      charType: 3,
+      charColor: 2,
+      level: 15,
+      rankFlag: 1,
+      wins: 10,
+      draws: 2,
+      losses: 3,
+      exp: 4500,
+      genderOrFlags: 0,
+      guildUnk: 7,
+      equip1: 2001,
+      equip2: 0,
+      equip3: 0,
+    });
+    writeSetPlayerPacket(
+      w,
+      {
+        slot: 0,
+        userSn: 42,
+        hasExt: 1,
+        localIdx: 0,
+        slotState: 1,
+        unk: 0,
+        extVal: 9,
+        avatar3b: { open: true, isHost: false, readyOrStateBit: 1, rawByte0: 0x04, charId: 3, colorId: 2 },
+        player: {
+          charId: "p1",
+          charType: 3,
+          charColor: 2,
+          level: 15,
+          rankFlag: 1,
+          wins: 10,
+          draws: 2,
+          losses: 3,
+          exp: 4500,
+          genderOrFlags: 0,
+          guildUnk: 7,
+          equip1: 2001,
+          equip2: 0,
+          equip3: 0,
+        },
+        guildId: 7,
+        coupleFlag: 1,
+        coupleNick: "情侶",
+        coupleVal: 88,
+      },
+      true,
+    );
+    writeSlotAccessoryPacket(w, {
+      equips: [{ partSlot: 1, itemId: 2001 }],
+      stocks: [{ a: 1, b: 2, c: 3 }],
+      f1: 1,
+      f2: 2,
+      f3: 3,
+      val33: 33,
+      extras: [{ a: 7, b: 8, c: 9 }],
+    });
+    writeRoomInfo(w, {
+      roomSn: 1001,
+      title: "房間A",
+      mode: 1,
+      mapSub: 0,
+      stateFlag: 0,
+      mapId: 12,
+      curPlayers: 2,
+      maxPlayers: 8,
+      hasPw: 1,
+      ruleFlags: 0x0f,
+      itemMode: 1,
+    });
+    // RoomDelta tests the subtle 0x20 (mode) BEFORE 0x10 (title) order!
+    writeRoomDelta(w, {
+      roomSn: 1001,
+      curPlayers: 3,
+      title: "新房名",
+      mode: 5,
+    });
+    writeInventoryItem(w, {
+      itemId: 2001,
+      partSlot: 1,
+      itemSn: 55,
+      meta: "海盜帽",
+      expiresAtMs: now,
+      qtyOrUses: 1,
+      equipFlag: 1,
+    });
+
+    const r = new PacketReader(w.toUint8Array(), 3);
+    expect(readPlayerPacket(r).charId).toBe("p1");
+    const sp = readSetPlayerPacket(r, true);
+    expect(sp.extVal).toBe(9);
+    expect(sp.coupleNick).toBe("情侶");
+    expect(sp.avatar3b.open).toBe(true);
+    expect(sp.avatar3b.isHost).toBe(false);
+    expect(sp.avatar3b.readyOrStateBit).toBe(1);
+    expect(sp.avatar3b.rawByte0).toBe(0x04);
+    expect(Array.from(encodeSlotAvatar3B({ open: false, isHost: true, readyOrStateBit: 0, rawByte0: 0, charId: 5, colorId: 3 }))).toEqual([
+      0x03, 5, 3,
+    ]);
+    expect(decodeSlotAvatar3B(new Uint8Array([0x02, 5, 3]))).toEqual({
+      open: true,
+      isHost: true,
+      readyOrStateBit: 0,
+      rawByte0: 0x02,
+      charId: 5,
+      colorId: 3,
+    });
+    const acc = readSlotAccessoryPacket(r);
+    expect(acc.equips[0]!.itemId).toBe(2001);
+    expect(readRoomInfo(r).title).toBe("房間A");
+    const delta = readRoomDelta(r);
+    expect(delta.mode).toBe(5);
+    expect(delta.title).toBe("新房名");
+    const item = readInventoryItem(r);
+    expect(item.itemId).toBe(2001);
+    expect(item.partSlot).toBe(1);
+    expect(item.itemSn).toBe(55);
+    expect(item.meta).toBe("海盜帽");
+    expect(r.remaining).toBe(0);
+
+    // MTUDP probe exact wire bytes check: req [03 00 05 A6], resp [03 00 02 B3]
+    const probeWire = encodeMtudpFrames([MTUDP_PROBE_REQUEST]);
+    expect(Array.from(probeWire)).toEqual([0x03, 0x00, 0x05, 0xa6]);
+    expect(decodeMtudpFrames(probeWire)[0]).toEqual(MTUDP_PROBE_REQUEST);
+
+    const replyWire = encodeMtudpFrames([MTUDP_PROBE_RESPONSE]);
+    expect(Array.from(replyWire)).toEqual([0x03, 0x00, 0x02, 0xb3]);
+    expect(decodeMtudpFrames(replyWire)[0]).toEqual(MTUDP_PROBE_RESPONSE);
+
+    const relayed = wrapMtudpRelay(0x7f000001, 27030, new Uint8Array([1, 2, 3]));
+    const unwrapped = unwrapMtudpRelay(relayed);
+    expect(unwrapped.dstIp).toBe(0x7f000001);
+    expect(unwrapped.dstPort).toBe(27030);
+    expect(Array.from(unwrapped.innerPayload)).toEqual([1, 2, 3]);
+  });
+
+  test("GuildIcon .i16 24-bit RLE codec & IPv4 byte-order helpers roundtrip", () => {
+    expect(ipv4ToUint32("127.0.0.1")).toBe(0x7f000001);
+    expect(ipv4ToUint32("::ffff:127.0.0.1")).toBe(0x7f000001);
+    expect(ipv4ToUint32Net("127.0.0.1")).toBe(0x0100007f);
+    expect(ipv4ToUint32Net("::ffff:10.20.30.40")).toBe(ipv4ToUint32Net("10.20.30.40"));
+    expect(uint32ToIpv4(0x7f000001)).toBe("127.0.0.1");
+    expect(() => ipv4ToUint32("::1")).toThrow();
+    expect(() => ipv4ToUint32("127abc.0.0.1")).toThrow();
+    expect(() => ipv4ToUint32("127.0.0.1:27015")).toThrow();
+    expect(() => ipv4ToUint32("256.0.0.1")).toThrow();
+
+    const i16 = buildGuildIconI16(7);
+    const decoded = decodeGuildIconI16(i16);
+    expect(decoded.frameCount).toBe(1);
+    expect(decoded.width).toBe(16);
+    expect(decoded.height).toBe(16);
+    expect(decoded.pixels.length).toBe(16 * 16 * 4);
+    // Corner pixel (0,0) is transparent colorkey skip; center pixel (8,8) is opaque emblem
+    expect(decoded.pixels[3]).toBe(0);
+    const centerIdx = (8 * 16 + 8) * 4;
+    expect(decoded.pixels[centerIdx + 3]).toBe(255);
+  });
+
+  test("Admin API cannot bind beyond loopback without a Bearer token", () => {
+    const loopbackConfig = { adminPort: 8080, adminToken: "", bindHost: "127.0.0.1" };
+    const publicConfig = { adminPort: 8080, adminToken: "", bindHost: "0.0.0.0" };
+    expect(isLoopbackBindHost("127.0.0.1")).toBe(true);
+    expect(isLoopbackBindHost("[::1]")).toBe(true);
+    expect(isLoopbackBindHost("localhost")).toBe(true);
+    expect(isLoopbackBindHost("0.0.0.0")).toBe(false);
+    expect(() => assertAdminAccessConfig(loopbackConfig)).not.toThrow();
+    expect(() => assertAdminAccessConfig({ ...publicConfig, adminToken: "gm-secret" })).not.toThrow();
+    expect(() => assertAdminAccessConfig({ ...publicConfig, adminPort: -1 })).not.toThrow();
+    expect(() => assertAdminAccessConfig(publicConfig)).toThrow("BNB_ADMIN_TOKEN");
+  });
+
+  test("In-Game S2C 137..181 & GameResult S2C 148 exact CA.exe wire layouts", () => {
+    // S2C 138 (`sub_4EC331`): plain and throw-flag (0x20) variants
+    const w138a = buildS2C138BombPlace({
+      slot: 1,
+      tick: 12345,
+      px: 2 * 40 + 20,
+      py: 3 * 40 + 39,
+      row: 3,
+      col: 2,
+      bombStyle: 4,
+      flags: 0x01,
+      bombId: 77,
+      extra: 0,
+      mode: 0,
+    });
+    const r138a = new PacketReader(w138a.toUint8Array(), 3);
+    expect(r138a.u16()).toBe(138);
+    expect(r138a.u8()).toBe(1);
+    expect(r138a.u32()).toBe(12345);
+    expect(r138a.u32()).toBe(100);
+    expect(r138a.u32()).toBe(159);
+    expect(r138a.u8()).toBe(3);
+    expect(r138a.u8()).toBe(2);
+    expect(r138a.u8()).toBe(4);
+    expect(r138a.u8()).toBe(0x01);
+    expect(r138a.u16()).toBe(77);
+    expect(r138a.u16()).toBe(0);
+    expect(r138a.u8()).toBe(0);
+    expect(r138a.remaining).toBe(0);
+
+    const w138b = buildS2C138BombPlace({
+      slot: 0,
+      tick: 99,
+      px: 60,
+      py: 79,
+      row: 1,
+      col: 1,
+      bombStyle: 2,
+      flags: 0x20,
+      throwF1: 11,
+      throwF2: 22,
+      throwF3: 33,
+      bombId: 88,
+      extra: 555,
+      mode: 0,
+    });
+    const r138b = new PacketReader(w138b.toUint8Array(), 3);
+    r138b.u16();
+    r138b.raw(16);
+    expect(r138b.u8()).toBe(0x20);
+    expect([r138b.u8(), r138b.u8(), r138b.u8()]).toEqual([11, 22, 33]);
+    expect(r138b.u16()).toBe(88);
+    expect(r138b.u16()).toBe(555);
+    expect(r138b.u8()).toBe(0);
+    expect(r138b.remaining).toBe(0);
+
+    // S2C 139, 137, 140, 142, 145, 146, 154, 171, 181
+    const r139 = new PacketReader(buildS2C139BombMove(2, 3, 77, 5, 6).toUint8Array(), 3);
+    expect(r139.u16()).toBe(139);
+    expect(r139.u8()).toBe(0x32);
+    expect(r139.u16()).toBe(77);
+    expect([r139.u8(), r139.u8()]).toEqual([5, 6]);
+    expect(r139.remaining).toBe(0);
+
+    const r137 = new PacketReader(buildS2C137BombExplode([{ bombId: 77, flag: 0, delayMs: 450 }]).toUint8Array(), 3);
+    expect(r137.u16()).toBe(137);
+    expect(r137.u8()).toBe(1);
+    expect(r137.u16()).toBe(77);
+    expect(r137.u8()).toBe(0);
+    expect(r137.u32()).toBe(450);
+    expect(r137.remaining).toBe(0);
+
+    const r140 = new PacketReader(buildS2C140BombChain(1, 2, 3, 4, 5, 6).toUint8Array(), 3);
+    expect(r140.u16()).toBe(140);
+    expect([r140.u8(), r140.u8(), r140.u8(), r140.u8(), r140.u8(), r140.u8()]).toEqual([1, 2, 3, 4, 5, 6]);
+
+    const r142 = new PacketReader(buildS2C142TileDestroy(1, 8, 9).toUint8Array(), 3);
+    expect(r142.u16()).toBe(142);
+    expect([r142.u8(), r142.u8(), r142.u8()]).toEqual([1, 8, 9]);
+
+    const r145 = new PacketReader(buildS2C145Dart(0, 120, 200, 3, 99).toUint8Array(), 3);
+    expect(r145.u16()).toBe(145);
+    expect(r145.u8()).toBe(0);
+    expect([r145.u16(), r145.u16(), r145.u8(), r145.u16()]).toEqual([120, 200, 3, 99]);
+
+    const r146 = new PacketReader(buildS2C146KickBomb(2, 4, 7).toUint8Array(), 3);
+    expect(r146.u16()).toBe(146);
+    expect([r146.u8(), r146.u8(), r146.u8()]).toEqual([2, 4, 7]);
+
+    const r154 = new PacketReader(buildS2C154BubblePop(4, 9, 2, 5).toUint8Array(), 3);
+    expect(r154.u16()).toBe(154);
+    expect([r154.u8(), r154.u8(), r154.u8()]).toEqual([4, 9, (2 << 4) | 5]);
+
+    const r171 = new PacketReader(buildS2C171ItemThrow(1, 2, 7, 3, 4, 5, 6).toUint8Array(), 3);
+    expect(r171.u16()).toBe(171);
+    expect([r171.u8(), r171.u8(), r171.u8(), r171.u8(), r171.u8(), r171.u8()]).toEqual([
+      (2 << 4) | 1,
+      7,
+      3,
+      4,
+      5,
+      6,
+    ]);
+
+    const r181 = new PacketReader(buildS2C181SpawnItem(1, 9, 3, 8).toUint8Array(), 3);
+    expect(r181.u16()).toBe(181);
+    expect([r181.u8(), r181.u8(), r181.u8(), r181.u8()]).toEqual([1, 9, 3, 8]);
+
+    // S2C 148 (`sub_4F2F8B` + `sub_455957`, TW `nation=8` feat 9=1)
+    const w148 = buildS2C148MatchEnd(0, 0, [
+      {
+        slot: 0,
+        type: 1,
+        sn: 1001,
+        outcome: 0,
+        wp: 0,
+        grade: 5,
+        exp: 200,
+        expBarPct: 640,
+        guildPt: 10,
+        bonusFlags: 0x40,
+        expBonusCheck: 25,
+        lucci: 300,
+        niceBanner: 0,
+      },
+      {
+        slot: 1,
+        type: 1,
+        sn: 1002,
+        outcome: 2,
+        wp: 0,
+        grade: 3,
+        exp: 50,
+        expBarPct: 220,
+        guildPt: 0,
+        bonusFlags: 0,
+        expBonusCheck: 0,
+        lucci: 75,
+        niceBanner: 0,
+      },
+      { slot: 2, type: 2 },
+    ]);
+    const r148 = new PacketReader(w148.toUint8Array(), 3);
+    expect(r148.u16()).toBe(148);
+    expect([r148.u8(), r148.u8(), r148.u8(), r148.u8(), r148.u8()]).toEqual([0, 0, 0, 0, 0]);
+    for (let s = 0; s < 8; s++) {
+      const t = r148.u8();
+      if (s === 0 || s === 1) {
+        expect(t).toBe(1);
+        const sn = r148.u32();
+        const outcome = r148.u8();
+        r148.raw(3); // kills, saves, deaths
+        const wp = r148.i32();
+        const grade = r148.u8();
+        const exp = r148.i32();
+        const bar1 = r148.u16();
+        const bar2 = r148.u16();
+        const guildPt = r148.u16();
+        r148.u8(); // badge1
+        r148.u8(); // tw feat 9
+        const bonusFlags = r148.u16();
+        const expBonusCheck = r148.u16();
+        const lucci = r148.i32();
+        if (s === 0) {
+          expect([sn, outcome, wp, grade, exp, bar1, bar2, guildPt, bonusFlags, expBonusCheck, lucci]).toEqual([
+            1001, 0, 0, 5, 200, 640, 640, 10, 0x40, 25, 300,
+          ]);
+        } else {
+          expect([sn, outcome, wp, grade, exp, bar1, bar2, guildPt, bonusFlags, expBonusCheck, lucci]).toEqual([
+            1002, 2, 0, 3, 50, 220, 220, 0, 0, 0, 75,
+          ]);
+        }
+      } else if (s === 2) {
+        expect(t).toBe(2);
+        r148.raw(5);
+      } else {
+        expect(t).toBe(0);
+      }
+    }
+    expect([r148.u8(), r148.u8()]).toEqual([0, 0]);
+    expect(r148.remaining).toBe(0);
+
+    // S2C 103 (`sub_4B789B` / `sub_4D4154`): strictly 6 bytes (u8 slot, u32 sn, u8 isBan)
+    const { buildS2C103SlotLeave, buildS2C113MatchStart } =
+      require("../src/server/packets.ts") as typeof import("../src/server/packets.ts");
+    const r103 = new PacketReader(buildS2C103SlotLeave(0, 1001, 0).toUint8Array(), 3);
+    expect(r103.u16()).toBe(103);
+    expect([r103.u8(), r103.u32(), r103.u8()]).toEqual([0, 1001, 0]);
+    expect(r103.remaining).toBe(0);
+
+    // S2C 113 Normal (`sub_4D9F8A` `!sub_59DC29()`) vs Ladder (`isLadder = true`)
+    const dummyRoom = {
+      roomSn: 100,
+      roomIdx: 0,
+      title: "r",
+      password: "",
+      mannerFlag: false,
+      mode: 1,
+      mapSub: 0,
+      mapId: 302,
+      stateFlag: 1,
+      maxPlayers: 8,
+      ruleFlags: 0,
+      itemMode: 1,
+      hostSlot: 0,
+      roomKey: 0xdeadbeef,
+      nextBombId: 1,
+      slots: [],
+      matchStartMs: null,
+      matchInitialized: false,
+    };
+    const r113Norm = new PacketReader(buildS2C113MatchStart(dummyRoom, "Village10", [], false).toUint8Array(), 3);
+    expect(r113Norm.u16()).toBe(113);
+    expect(r113Norm.u32()).toBe(0xdeadbeef);
+    expect(r113Norm.u16()).toBe(302);
+    expect(r113Norm.str()).toBe("Village10");
+    expect([r113Norm.u32(), r113Norm.u8(), r113Norm.u8(), r113Norm.u8(), r113Norm.u8()]).toEqual([0, 1, 1, 0, 0]);
+    expect(r113Norm.remaining).toBe(0);
+
+    const r113Ladder = new PacketReader(buildS2C113MatchStart(dummyRoom, "Village10", [], true).toUint8Array(), 3);
+    expect(r113Ladder.u16()).toBe(113);
+    for (let i = 0; i < 8; i++) {
+      expect(r113Ladder.u8()).toBe(1);
+      r113Ladder.raw(3);
+    }
+    expect(r113Ladder.u32()).toBe(0xdeadbeef);
+  });
+
+  test("S2C 135 CA.exe IP byte orders, multi-slot accessory equips & PacketReader peekU8At/peekU16At", () => {
+    const { buildCharacterAccessory, buildS2C135GameInit } = require("../src/server/packets.ts") as typeof import("../src/server/packets.ts");
+    const w135 = buildS2C135GameInit(0x11223344, 180, 150, ipv4ToUint32Net("10.20.30.40"), 27030, 0, [
+      { ipHostOrder: ipv4ToUint32("192.168.1.55"), port: 14001 },
+    ]);
+    const r135 = new PacketReader(w135.toUint8Array(), 3);
+    expect(r135.u16()).toBe(135);
+    expect(r135.u32()).toBe(0x11223344);
+    expect(r135.u32()).toBe(0);
+    expect(r135.u32()).toBe(180);
+    expect(r135.u32()).toBe(150);
+    expect(r135.u32()).toBe(180);
+    expect(r135.u8()).toBe(0);
+    expect(r135.u32()).toBe(ipv4ToUint32Net("10.20.30.40"));
+    expect(r135.u16()).toBe(27030);
+    expect(r135.u8()).toBe(0);
+    expect(r135.u8()).toBe(1);
+    expect(r135.u32()).toBe(ipv4ToUint32("192.168.1.55"));
+    expect(r135.u16()).toBe(14001);
+
+    const acc = buildCharacterAccessory(
+      {
+        sn: 1,
+        account_id: 1,
+        slot: 0,
+        char_id: "p1",
+        nick: "p1",
+        gender: 0,
+        char_type: 1,
+        char_color: 1,
+        level: 1,
+        rank_flag: 0,
+        wins: 0,
+        draws: 0,
+        losses: 0,
+        exp: 0,
+        lucci: 0,
+        guild_id: null,
+        equip_1: 1001,
+        equip_2: 0,
+        equip_3: 0,
+        title: "",
+      },
+      [
+        { sn: 9, char_sn: 1, item_id: 5501, slot_type: 5, part_slot: 5, meta: "", expires_at_ms: 0, qty: 1, equipped: 1 },
+      ],
+    );
+    expect(acc.equips).toEqual([
+      { partSlot: 1, itemId: 1001 },
+      { partSlot: 5, itemId: 5501 },
+    ]);
+
+    const wPeek = PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("Room1").str("").u8(0).u8(1).u8(1).u8(14).u32(0x12345678);
+    const rPeek = new PacketReader(wPeek.toUint8Array(), 2);
+    expect(rPeek.u16()).toBe(C2S_OP.CREATE_ROOM);
+    expect(rPeek.peekU16At(0)).toBe(5);
+    expect(rPeek.peekU16At(7)).toBe(0);
+    expect(rPeek.peekU8At(9)).toBe(0);
+    expect(rPeek.peekU8At(10)).toBe(1);
+  });
+
+  test("Fourth-Pass CA.exe Parity Codecs: SingleShopItem SmartStream, SYSTEMTIME, Exchange 73/126/127/128, Speaker 77, Shop/MyPage 199..259", () => {
+    const packets = require("../src/server/packets.ts") as typeof import("../src/server/packets.ts");
+
+    // SingleShopItem SmartStream (sub_5891E4 / sub_5915C1)
+    const singleBlob = buildSingleShopItemSmartStream({
+      stockSn: 777,
+      kind: 2,
+      name: "海盜帽",
+      tab: 2,
+      subtab: 2,
+      itemId: 2002,
+      qtyOrDays: 1,
+      desc: "海盜帽 (30天)",
+      priceLucci: 3500,
+      priceCash: 0,
+      payType: 1,
+      saleFlags: 1,
+    });
+    const parsedSingle = readSingleShopItemSmartStream(singleBlob);
+    expect(parsedSingle.stockSn).toBe(777);
+    expect(parsedSingle.itemId).toBe(2002);
+    expect(parsedSingle.name).toBe("海盜帽");
+    expect(parsedSingle.priceLucci).toBe(3500);
+
+    // 16-byte Win32 SYSTEMTIME roundtrip
+    const ts = Date.UTC(2026, 11, 4, 15, 30, 45, 500);
+    const wSys = PacketWriter.base(S2C_OP.MULTISVR_RESOURCE_SYNC, 2);
+    writeSystemTime(wSys, ts);
+    const rSys = new PacketReader(wSys.toUint8Array(), 2);
+    rSys.u16();
+    expect(readSystemTime(rSys)).toBe(ts);
+
+    // S2C 73 Exchange invite vs S2C 77 Speaker
+    const r73Inv = new PacketReader(packets.buildS2C73ExchangeInvite(0, "p1", 0).toUint8Array(), 3);
+    expect(r73Inv.u16()).toBe(73);
+    expect([r73Inv.u8(), r73Inv.str(), r73Inv.u8()]).toEqual([0, "p1", 0]);
+    expect(r73Inv.remaining).toBe(0);
+
+    const r77Sp = new PacketReader(packets.buildS2C77Speaker(2, "公告").toUint8Array(), 3);
+    expect(r77Sp.u16()).toBe(77);
+    expect([r77Sp.u8(), r77Sp.str()]).toEqual([2, "公告"]);
+    expect(r77Sp.remaining).toBe(0);
+
+    // S2C 126 / 127 / 128 Exchange
+    const r126 = new PacketReader(packets.buildS2C126ExchangeReset(EXCHANGE_UI_STATE.READY).toUint8Array(), 3);
+    expect([r126.u16(), r126.u8()]).toEqual([S2C_OP.EXCHANGE_UI_STATE, EXCHANGE_UI_STATE.READY]);
+
+    const r128 = new PacketReader(
+      packets.buildS2C128ExchangeContainer(0, 1234, [{ itemSn: 88, expiresAtMs: ts }]).toUint8Array(),
+      3,
+    );
+    expect(r128.u16()).toBe(128);
+    expect(r128.u8()).toBe(0);
+    expect(r128.u32()).toBe(1234);
+    expect(r128.u8()).toBe(1);
+    expect(r128.u32()).toBe(88);
+    expect(readSystemTime(r128)).toBe(ts);
+    expect(r128.remaining).toBe(0);
+
+    const r127 = new PacketReader(
+      packets
+        .buildS2C127ExchangeState(10, "", 0, 0, [
+          { lucci: 100, items: [{ itemSn: 11, expiresAtMs: ts }] },
+          { lucci: 200, items: [] },
+        ])
+        .toUint8Array(),
+      3,
+    );
+    expect(r127.u16()).toBe(127);
+    expect(r127.u8()).toBe(10);
+    expect([r127.u32(), r127.u8(), r127.u32()]).toEqual([100, 1, 11]);
+    expect(readSystemTime(r127)).toBe(ts);
+    expect([r127.u32(), r127.u8()]).toEqual([200, 0]);
+    expect(r127.remaining).toBe(0);
+
+    // S2C 199 trailing oleDate on success (`0`/`2`/`22`), S2C 212, S2C 214, S2C 215, S2C 224, S2C 238, S2C 255, S2C 257, S2C 259
+    const r199 = new PacketReader(packets.buildS2C199EquipResult(0, "", ts).toUint8Array(), 3);
+    expect(r199.u16()).toBe(199);
+    expect(r199.u8()).toBe(0);
+    expect(Math.abs(r199.oleDate() - ts)).toBeLessThan(1500);
+    expect(r199.remaining).toBe(0);
+
+    const r212 = new PacketReader(packets.buildS2C212ResellResult(0, "經典水球造型", 99, 0, 1000).toUint8Array(), 3);
+    expect(r212.u16()).toBe(212);
+    expect([r212.u8(), r212.str(), r212.u32(), r212.u32(), r212.u32()]).toEqual([0, "經典水球造型", 99, 0, 1000]);
+    expect(r212.remaining).toBe(0);
+
+    const r214 = new PacketReader(packets.buildS2C214QMarkResult({ status: 2, lucciGained: 500 }).toUint8Array(), 3);
+    expect(r214.u16()).toBe(214);
+    expect([r214.u32(), r214.u32(), r214.u32()]).toEqual([2, 500, 0]);
+    expect(r214.remaining).toBe(0);
+
+    const r215 = new PacketReader(packets.buildS2C215RemoveCartItem(555).toUint8Array(), 3);
+    expect([r215.u16(), r215.u32()]).toEqual([215, 555]);
+    expect(r215.remaining).toBe(0);
+
+    const r224 = new PacketReader(packets.buildS2C224MyPageResult(true, "我的介紹", 1, 2, 3).toUint8Array(), 3);
+    expect(r224.u16()).toBe(224);
+    expect([r224.u8(), r224.u32(), r224.u32(), r224.u32(), r224.str(), r224.i32()]).toEqual([1, 1, 2, 3, "我的介紹", 0]);
+    expect(r224.remaining).toBe(0);
+
+    const r238 = new PacketReader(packets.buildS2C238PresentResult("禮物!", 2001, ts, 0).toUint8Array(), 3);
+    expect(r238.u16()).toBe(238);
+    expect(r238.str()).toBe("禮物!");
+    expect(r238.u32()).toBe(2001);
+    r238.oleDate();
+    expect(r238.u8()).toBe(0);
+    r238.oleDate();
+    expect(r238.remaining).toBe(0);
+
+    const r255 = new PacketReader(packets.buildS2C255GachaponResult(true, 1, "中獎", singleBlob, []).toUint8Array(), 3);
+    expect(r255.u16()).toBe(255);
+    expect([r255.u8(), r255.u32(), r255.str()]).toEqual([1, 1, "中獎"]);
+    expect(readSingleShopItemSmartStream(r255.smartStream()).itemId).toBe(2002);
+    for (let i = 0; i < 8; i++) expect(r255.u32()).toBe(0);
+    expect(r255.remaining).toBe(0);
+
+    const r257 = new PacketReader(
+      packets.buildS2C257BasketResult(true, 1, "籃子", singleBlob, [{ itemId: 2002, qty: 1 }]).toUint8Array(),
+      3,
+    );
+    expect(r257.u16()).toBe(257);
+    expect([r257.u8(), r257.u32(), r257.str()]).toEqual([1, 1, "籃子"]);
+    expect(readSingleShopItemSmartStream(r257.smartStream()).itemId).toBe(2002);
+    expect([r257.u32(), r257.u32(), r257.u32()]).toEqual([2, 2002, 1]);
+    expect(r257.remaining).toBe(0);
+
+    const r259 = new PacketReader(packets.buildS2C259BasketInfo([{ itemId: 2003, qty: 1 }]).toUint8Array(), 3);
+    expect(r259.u16()).toBe(259);
+    expect([r259.u32(), r259.u32(), r259.u32()]).toEqual([1, 2003, 1]);
+    expect(r259.remaining).toBe(0);
+
+    // S2C 250 (`sub_5BBF91`, TW feat 30=true: no duplicate u16 inside hasCouple, exactly one anniversaryDays u16 per slot)
+    const r250 = new PacketReader(
+      packets
+        .buildS2C250CoupleSync([
+          { hasCouple: true, ringLevel: 3, partnerNick: "伴侶A", anniversaryDays: 0 },
+          { hasCouple: false, ringLevel: 0, partnerNick: "", anniversaryDays: 100, dateStr: "100天快樂" },
+        ])
+        .toUint8Array(),
+      3,
+    );
+    expect(r250.u16()).toBe(250);
+    expect(r250.u8()).toBe(2);
+    expect([r250.u8(), r250.u8(), r250.str(), r250.u16()]).toEqual([1, 3, "伴侶A", 0]);
+    expect([r250.u8(), r250.u16(), r250.str()]).toEqual([0, 100, "100天快樂"]);
+    expect(r250.remaining).toBe(0);
+
+    // S2C 23 (`sub_4A8727`), S2C 24 (`sub_4AE106`), S2C 49 (`sub_4ABB7B`), S2C 103 (`CShopStageNew::sub_53660B`)
+    const r23 = new PacketReader(packets.buildS2C23Whisper("玩家一號", "安安").toUint8Array(), 3);
+    expect(r23.u16()).toBe(23);
+    expect(r23.str()).toBe("玩家一號 : 安安");
+    expect(r23.remaining).toBe(0);
+
+    const r24Err = new PacketReader(packets.buildS2C24WhisperError("offlineGuy", 0).toUint8Array(), 3);
+    expect(r24Err.u16()).toBe(24);
+    expect([r24Err.u8(), r24Err.str()]).toEqual([0, "offlineGuy"]);
+    expect(r24Err.remaining).toBe(0);
+
+    const r49 = new PacketReader(packets.buildS2C49System("[系統公告] 歡迎").toUint8Array(), 3);
+    expect(r49.u16()).toBe(49);
+    expect(r49.str()).toBe("[系統公告] 歡迎");
+    expect(r49.remaining).toBe(0);
+
+    const r103Shop = new PacketReader(packets.buildS2C103ShopSync(0, 42).toUint8Array(), 3);
+    expect([r103Shop.u16(), r103Shop.u8(), r103Shop.u32()]).toEqual([S2C_OP.ROOM_SLOT_LEAVE_OR_SHOP_SYNC, 0, 42]);
+    expect(r103Shop.remaining).toBe(0);
+
+    const r62Ok = new PacketReader(packets.buildS2C62SsnResult(0).toUint8Array(), 3);
+    expect([r62Ok.u16(), r62Ok.u8()]).toEqual([S2C_OP.SSN_CHECK_RESULT, 0]);
+    expect(r62Ok.remaining).toBe(0);
+
+    const r62Err = new PacketReader(packets.buildS2C62SsnResult(2).toUint8Array(), 3);
+    expect([r62Err.u16(), r62Err.u8()]).toEqual([S2C_OP.SSN_CHECK_RESULT, 2]);
+    expect(r62Err.remaining).toBe(0);
+  });
+
+  test("PacketRouter enforces 5-minute TOKEN_TTL_MS expiration and prunes stale tokens", () => {
+    const store = new GameStore(":memory:");
+    const acc = store.authenticateOrRegister("ttlUser", "ttlPw", true);
+    expect(acc.ok).toBe(true);
+    if (!acc.ok) return;
+
+    const cfg = loadConfig({ dbPath: ":memory:" });
+    const emptyBuf = new Uint8Array(0);
+    const smartData: SmartDataCache = {
+      csysstr: emptyBuf,
+      filterstr: emptyBuf,
+      stringtable: emptyBuf,
+      fxstock: emptyBuf,
+      packagemap: emptyBuf,
+      multisvr: emptyBuf,
+      dynimg: emptyBuf,
+      channelList: buildChannelListSmartStream([
+        {
+          name: "ch0",
+          maxUsers: 100,
+          channelKind: 2,
+          chType: 10,
+          communityTag: 0,
+          restrictionFlags: 0,
+          tabIndex: 0,
+          minGrade: 0,
+          maxGrade: 250,
+          minLevel: 0,
+          maxLevel: 250,
+        },
+      ]),
+      maps: [],
+    };
+    const tokens = new Map<number, AuthTokenEntry>();
+    const sessions = new Map<number, ClientSession>();
+    const rooms = new RoomManager(store, () => [], (id) => sessions.get(id));
+    const router = new PacketRouter({
+      config: cfg,
+      store,
+      smartData,
+      rooms,
+      tokens,
+      getAllSessions: () => sessions.values(),
+      getActiveChannelCount: () => 0,
+      getPortInfo: () => ({ loginPort: 27000, gamePort: 27020, shopPort: 27025, guildIconPort: 27026 }),
+    });
+
+    const makeChannelSession = (id: number) => {
+      const clientDec = new TcpFrameDecoder({
+        isServerSide: false,
+        initialKey: SOCKET_CONSTANTS.INIT_KEY,
+        degree: 0,
+        isConnect: true,
+      });
+      const outOps: number[] = [];
+      const fakeSock = {
+        remoteAddress: "127.0.0.1",
+        write: (chunk: Uint8Array) => {
+          for (const f of clientDec.push(new Uint8Array(chunk))) {
+            outOps.push(new PacketReader(f.payload, f.degree).u16());
+          }
+          return chunk.length;
+        },
+        end: () => {},
+      } as unknown as NonNullable<ClientSession["socket"]>;
+      const sess = new ClientSession(id, "channel", fakeSock, { onFrame: () => {}, onClose: () => {} });
+      sess.sendGreeting();
+      clientDec.setDegree(3);
+      outOps.length = 0;
+      sessions.set(id, sess);
+      return { sess, outOps };
+    };
+
+    // 1. Expired token (>5 min) is rejected on C2S 6 and evicted
+    tokens.set(0x700001, {
+      token: 0x700001,
+      accountId: acc.account.id,
+      charSn: acc.characters[0]!.sn,
+      createdAt: Date.now() - 6 * 60_000,
+    });
+    const sExpired = makeChannelSession(1);
+    router.dispatch(sExpired.sess, {
+      opcode: C2S_OP.ENTER_CHANNEL_AUTH,
+      degree: 2,
+      seedByte: sExpired.sess.seedByte,
+      rollingKey: SOCKET_CONSTANTS.INIT_KEY,
+      payload: PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2).u8(1).str("").u32(0x700001).toUint8Array(),
+    });
+    expect(sExpired.outOps).toEqual([S2C_OP.CHANNEL_ERROR]); // ErrChannelAuth
+    expect(tokens.has(0x700001)).toBe(false);
+
+    // 2. Stale tokens are pruned when issuing a new token via C2S 5
+    tokens.set(0x700002, {
+      token: 0x700002,
+      accountId: acc.account.id,
+      charSn: acc.characters[0]!.sn,
+      createdAt: Date.now() - 10 * 60_000,
+    });
+    const sLogin = makeChannelSession(2);
+    sLogin.sess.account = acc.account;
+    sLogin.sess.activeChar = acc.characters[0]!;
+    router.dispatch(sLogin.sess, {
+      opcode: C2S_OP.SELECT_CHANNEL_SERVER,
+      degree: 2,
+      seedByte: sLogin.sess.seedByte,
+      rollingKey: SOCKET_CONSTANTS.INIT_KEY,
+      payload: PacketWriter.base(C2S_OP.SELECT_CHANNEL_SERVER, 2).u8(10).u32(0).toUint8Array(),
+    });
+    expect(tokens.has(0x700002)).toBe(false);
+    expect(tokens.size).toBe(1);
+
+    // 3. Valid issued token resolves char even with empty charId
+    const freshToken = Array.from(tokens.values())[0]!;
+    const sFresh = makeChannelSession(3);
+    router.dispatch(sFresh.sess, {
+      opcode: C2S_OP.ENTER_CHANNEL_AUTH,
+      degree: 2,
+      seedByte: sFresh.sess.seedByte,
+      rollingKey: SOCKET_CONSTANTS.INIT_KEY,
+      payload: PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2).u8(1).str("").u32(freshToken.token).toUint8Array(),
+    });
+    expect(sFresh.outOps[0]).toBe(S2C_OP.CHARACTER_INFO_SYNC); // S2C 19 CUserDynamicInfo sync
+    expect(tokens.has(freshToken.token)).toBe(false);
+    // 4. Truncated/undersized payloads do not throw out of PacketRouter.dispatch
+    expect(() =>
+      router.dispatch(sFresh.sess, {
+        opcode: C2S_OP.BOOT_RESOURCE_CRC_CHECK,
+        degree: 2,
+        seedByte: sFresh.sess.seedByte,
+        rollingKey: SOCKET_CONSTANTS.INIT_KEY,
+        payload: new Uint8Array([0]),
+      }),
+    ).not.toThrow();
+    expect(() =>
+      router.dispatch(sFresh.sess, {
+        opcode: C2S_OP.QUERY_USER_INFO,
+        degree: 2,
+        seedByte: sFresh.sess.seedByte,
+        rollingKey: SOCKET_CONSTANTS.INIT_KEY,
+        payload: PacketWriter.base(C2S_OP.QUERY_USER_INFO, 2).u8(0xff).toUint8Array(), // truncated string length
+      }),
+    ).not.toThrow();
+
+    store.close();
+  });
+
+  test("UdpEndpoints.evictSession clears stale endpoint map so [0x01, slot] fallback rebinds matching remoteIp", async () => {
+    const store = new GameStore(":memory:");
+    const acc1 = store.authenticateOrRegister("udpU1", "pw", true);
+    const acc2 = store.authenticateOrRegister("udpU2", "pw", true);
+    const accPeer = store.authenticateOrRegister("udpPeer", "pw", true);
+    if (!acc1.ok || !acc2.ok || !accPeer.ok) throw new Error("seed failed");
+
+    const sessions = new Map<number, ClientSession>();
+    const rooms = new RoomManager(store, () => [], (id) => sessions.get(id));
+    const noopSock = (ip: string) =>
+      ({ remoteAddress: ip, write: () => 0, end: () => {} }) as unknown as NonNullable<ClientSession["socket"]>;
+    const cb = { onFrame: () => {}, onClose: () => {} };
+
+    const sOld = new ClientSession(1, "channel", noopSock("127.0.0.1"), cb);
+    sOld.account = acc1.account;
+    sOld.activeChar = acc1.characters[0]!;
+    sOld.localChars = [acc1.characters[0]!];
+    sessions.set(1, sOld);
+
+    const sPeer = new ClientSession(2, "channel", noopSock("127.0.0.1"), cb);
+    sPeer.account = accPeer.account;
+    sPeer.activeChar = accPeer.characters[0]!;
+    sPeer.localChars = [accPeer.characters[0]!];
+    sessions.set(2, sPeer);
+
+    const rm = rooms.createRoom(sOld, { title: "udpTest", password: "", mode: 0, maxPlayers: 2 });
+    expect(rm).not.toBeNull();
+    if (!rm) return;
+    const joined = rooms.joinRoom(sPeer, rm, "");
+    expect(joined.ok).toBe(true);
+
+    const udp = await startUdpServers({
+      bindHost: "127.0.0.1",
+      probePort: 0,
+      relayPort: 0,
+      getSessions: () => sessions.values(),
+      rooms,
+    });
+
+    const receivedAtPeer: Uint8Array[] = [];
+    const senderGotAck = Promise.withResolvers<void>();
+    const peerGotRelay = Promise.withResolvers<void>();
+
+    const senderSock = await Bun.udpSocket({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        data(_sock, buf) {
+          if (decodeMtudpFrames(buf).length > 0) senderGotAck.resolve();
+        },
+      },
+    });
+    const peerSock = await Bun.udpSocket({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        data(_sock, buf) {
+          for (const f of decodeMtudpFrames(buf)) {
+            receivedAtPeer.push(f);
+            peerGotRelay.resolve();
+          }
+        },
+      },
+    });
+
+    try {
+      sPeer.udpIp = ipv4ToUint32("127.0.0.1");
+      sPeer.udpPort = peerSock.port;
+
+      // Bind senderSock port -> sOld
+      senderSock.send(encodeMtudpFrames([new Uint8Array([0x00, 0x00])]), udp.relayPort, "127.0.0.1");
+      await senderGotAck.promise;
+      expect(sOld.udpPort).toBe(senderSock.port);
+
+      // Evict sOld and replace slot 0 with sNew on same IP 127.0.0.1
+      sOld.closed = true;
+      sessions.delete(sOld.id);
+      udp.evictSession(sOld.id);
+
+      const sNew = new ClientSession(3, "channel", noopSock("127.0.0.1"), cb);
+      sNew.account = acc2.account;
+      sNew.activeChar = acc2.characters[0]!;
+      sNew.localChars = [acc2.characters[0]!];
+      sNew.roomSn = rm.roomSn;
+      sNew.roomSlot = 0;
+      rm.slots[0]!.sessionId = sNew.id;
+      rm.slots[0]!.charSn = acc2.characters[0]!.sn;
+      sessions.set(3, sNew);
+
+      // Sending [0x01, 0x00, 0xca, 0xfe] must bypass stale sOld mapping and match sNew by remoteIp!
+      senderSock.send(encodeMtudpFrames([new Uint8Array([0x01, 0x00, 0xca, 0xfe])]), udp.relayPort, "127.0.0.1");
+      await peerGotRelay.promise;
+      expect(Array.from(receivedAtPeer[0]!)).toEqual([0x01, 0x00, 0xca, 0xfe]);
+      expect(sNew.udpPort).toBe(senderSock.port);
+    } finally {
+      senderSock.close();
+      peerSock.close();
+      udp.stop();
+      store.close();
+    }
+  });
+
+  test("CA.exe TW Shop/Lobby/Invite Wire Builders (S2C 16, 18, 25, 93)", () => {
+    const p16 = buildS2C16ShopEnter({
+      localSlot: 0,
+      lucci: 12345,
+      fxstockCrc: 0x11223344,
+      stringtableCrc: 0x55667788,
+      packagemapCrc: 0x99aabbcc,
+      shopNotice: "歡迎光臨商店",
+      emblems: [{ slotIdx: 0, emblemId: 7, text: "HOT" }],
+    }).toUint8Array();
+    const r16 = new PacketReader(p16, 3);
+    expect([r16.u16(), r16.u8(), r16.u8(), r16.u32(), r16.u32()]).toEqual([
+      S2C_OP.SHOP_ENTER_INFO,
+      0,
+      0,
+      0,
+      12345,
+    ]);
+    expect([r16.u32(), r16.u32(), r16.u32()]).toEqual([0x11223344, 0x55667788, 0x99aabbcc]);
+    expect(r16.str()).toBe("歡迎光臨商店");
+    expect([r16.i32(), r16.u8(), r16.u32(), r16.str(), r16.remaining]).toEqual([1, 0, 7, "HOT", 0]);
+
+    const p18 = buildS2C18Keepalive(0x01020304, 42).toUint8Array();
+    const r18 = new PacketReader(p18, 3);
+    expect([r18.u16(), r18.u32(), r18.u32(), r18.remaining]).toEqual([S2C_OP.KEEPALIVE_PONG, 0x01020304, 42, 0]);
+
+    // S2C 25 (`sub_4C7D37`) ALWAYS writes `str password` even when password is empty!
+    // Normal channel (`sub_59DBD9() !== 128`, default): omits `u8 inviteKind` and `u8 chIdx`.
+    const p25Normal = buildS2C25RoomInvite(3, 999, "房主", "").toUint8Array();
+    const r25Normal = new PacketReader(p25Normal, 3);
+    expect([r25Normal.u16(), r25Normal.u16(), r25Normal.u32(), r25Normal.str(), r25Normal.str(), r25Normal.remaining]).toEqual([
+      S2C_OP.ROOM_INVITE_RECEIVED,
+      3,
+      999,
+      "房主",
+      "",
+      0,
+    ]);
+    // Exchange channel (`sub_59DBD9() === 128`, `isExchangeChannel = true`): includes `u8 inviteKind` and `u8 chIdx`.
+    const p25 = buildS2C25RoomInvite(3, 999, "房主", "", 2, 1, true).toUint8Array();
+    const r25 = new PacketReader(p25, 3);
+    expect([r25.u16(), r25.u16(), r25.u32(), r25.str(), r25.u8(), r25.str(), r25.u8(), r25.remaining]).toEqual([
+      S2C_OP.ROOM_INVITE_RECEIVED,
+      3,
+      999,
+      "房主",
+      1,
+      "",
+      2,
+      0,
+    ]);
+
+    const p93 = buildS2C93RoomInfoChanged("新標題", "123", true, ROOM_MODE.TIMEBOMB, false).toUint8Array();
+    const r93 = new PacketReader(p93, 3);
+    expect([r93.u16(), r93.str(), r93.str(), r93.u8(), r93.u8(), r93.remaining]).toEqual([
+      S2C_OP.ROOM_INFO_CHANGED,
+      "新標題",
+      "123",
+      1,
+      ROOM_MODE.TIMEBOMB,
+      0,
+    ]);
+
+    const { loadConfig } = require("../src/config.ts") as typeof import("../src/config.ts");
+    const cfg = loadConfig({ loginPort: 27015, gamePort: 27020 });
+    expect(cfg.udpProbePort).toBe(27016);
+    expect(cfg.udpRelayPort).toBe(27021);
+
+    const { buildS2C136SlotReady, buildS2C276ExchangeLucciResult } = require("../src/server/packets.ts") as typeof import("../src/server/packets.ts");
+    const r136 = new PacketReader(buildS2C136SlotReady(3).toUint8Array(), 3);
+    expect([r136.u16(), r136.u8(), r136.remaining]).toEqual([S2C_OP.GAME_SLOT_LOAD_READY, 3, 0]);
+
+    const r276 = new PacketReader(
+      buildS2C276ExchangeLucciResult(EXCHANGE_LUCCI_STATUS.OK, 125000, 0).toUint8Array(),
+      3,
+    );
+    expect([r276.u16(), r276.u16(), r276.u32(), r276.u32(), r276.remaining]).toEqual([
+      S2C_OP.EXCHANGE_LUCCI_RESULT,
+      EXCHANGE_LUCCI_STATUS.OK,
+      125000,
+      0,
+      0,
+    ]);
+  });
+
+  test("GameStore Atomic Equip/Delete/Exchange/Gift Invariants", () => {
+    const store = new GameStore(":memory:");
+    try {
+      const a = store.createAccountWithCharacter("invUserA", "pw1", "道具測試A");
+      const b = store.createAccountWithCharacter("invUserB", "pw2", "道具測試B");
+      const chA = a.characters[0]!;
+      const chB = b.characters[0]!;
+
+      const hatA = store.grantItemToChar(chA.sn, 2002, 1, 30)!;
+      expect(store.equipItem(chA.sn, 2, hatA.sn).ok).toBe(true);
+      expect(store.getCharacterBySn(chA.sn)!.equip_2).toBe(2002);
+
+      // Failed equip lookup must NOT clear existing equipped item in slot 2!
+      expect(store.equipItem(chA.sn, 2, 9999999).ok).toBe(false);
+      expect(store.getInventoryItem(chA.sn, hatA.sn)!.equipped).toBe(1);
+      expect(store.getCharacterBySn(chA.sn)!.equip_2).toBe(2002);
+
+      // Trading away an equipped item clears sender's equip_2 + sets equipped=0 on recipient
+      const xfer = store.transferExchangeAssets(chA.sn, 100, [hatA.sn], chB.sn, 0, []);
+      expect(xfer.ok).toBe(true);
+      expect(store.getCharacterBySn(chA.sn)!.equip_2).toBe(0);
+      expect(store.getInventoryItem(chB.sn, hatA.sn)!.equipped).toBe(0);
+
+      // Deleting an equipped item even with part_slot=0 clears matching equip_X atomically
+      const skinB = store.grantItemToChar(chB.sn, 2001, 1, 30)!;
+      store.equipItem(chB.sn, 1, skinB.sn);
+      store.db.prepare("UPDATE inventory SET part_slot = 0 WHERE sn = ?").run(skinB.sn);
+      expect(store.deleteInventoryItem(chB.sn, skinB.sn)).toBe(true);
+      expect(store.getCharacterBySn(chB.sn)!.equip_1).toBe(0);
+
+      // Gift by recipient nick resolves properly
+      const gift = store.giftShopItem(a.account.id, chA.sn, 2001, "道具測試B", "by nick");
+      expect(gift.ok).toBe(true);
+      if (gift.ok) expect(gift.recipientCharSn).toBe(chB.sn);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Fx.idd sub_6731A0, CItemMan LCG Simulation, S2C 83 RoomDetail, S2C 180, & S2C 19 Level/Grade", () => {
+    const { decryptFxIdd, FX_IDD_KEY, loadFxGameData, simulateMatchItemTable } =
+      require("../src/protocol/fxidx.ts") as typeof import("../src/protocol/fxidx.ts");
+    const { buildS2C19EnterSuccess, buildS2C83RoomDetail, buildS2C180SpawnItem } =
+      require("../src/server/packets.ts") as typeof import("../src/server/packets.ts");
+
+    // 1. decryptFxIdd: maskId=0 passthrough vs sub_6731A0 non-aligned decrypt
+    const plain = new Uint8Array([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa]);
+    expect(Array.from(decryptFxIdd(plain, 0))).toEqual(Array.from(plain));
+
+    const mask = 0xaeb8ab90;
+    const enc = new Uint8Array(plain.length);
+    const encView = new DataView(enc.buffer);
+    const plainView = new DataView(plain.buffer);
+    const p0 = plainView.getUint32(0, true);
+    const p1 = plainView.getUint32(4, true);
+    encView.setUint32(0, (p0 ^ mask ^ FX_IDD_KEY) >>> 0, true);
+    const k1 = Math.imul(1, Math.imul(967, 2021)) >>> 0;
+    encView.setUint32(4, (p1 ^ p0 ^ k1 ^ FX_IDD_KEY) >>> 0, true);
+    enc[8] = plain[8]! ^ (p1 & 0xff);
+    enc[9] = plain[9]! ^ ((p1 >>> 8) & 0xff);
+    expect(Array.from(decryptFxIdd(enc, mask))).toEqual(Array.from(plain));
+
+    // 2. Real Fx.idx + Fx.idd load & CItemMan LCG simulation on Village10 & Bonus01
+    const fxData = loadFxGameData("Fx.idx", "Fx.idd");
+    expect(fxData).not.toBeNull();
+    if (fxData) {
+      expect(fxData.items.length).toBe(131);
+      expect(fxData.objectNames.length).toBe(1187);
+      const simA = simulateMatchItemTable(fxData, "Village10", 0x12345678);
+      const simB = simulateMatchItemTable(fxData, "Village10", 0x12345678);
+      expect(simA.size).toBeGreaterThan(20);
+      expect(Array.from(simA.entries())).toEqual(Array.from(simB.entries()));
+      for (const kind of simA.values()) {
+        expect(kind).toBeGreaterThanOrEqual(0);
+        expect(kind).toBeLessThan(131);
+      }
+      const bonus = simulateMatchItemTable(fxData, "Bonus01", 0x12345678);
+      expect(bonus.size).toBeGreaterThan(20);
+      const practice = simulateMatchItemTable(fxData, "Village10", 0x12345678, true);
+      expect(Array.from(practice.values()).includes(87)).toBe(false);
+    }
+
+    // 3. S2C 83 RoomDetail (`sub_4C3DEB`) & S2C 180 (`sub_4EAC86`)
+    const r83Empty = new PacketReader(buildS2C83RoomDetail(null, () => undefined).toUint8Array(), 3);
+    expect([r83Empty.u16(), r83Empty.u8(), r83Empty.remaining]).toEqual([83, 0, 0]);
+
+    const dummyChar = {
+      sn: 55,
+      account_id: 1,
+      slot: 0,
+      char_id: "hero1",
+      nick: "測試英雄",
+      gender: 1,
+      level: 14,
+      exp: 500,
+      lucci: 9000,
+      wins: 3,
+      draws: 0,
+      losses: 1,
+      char_type: 2,
+      char_color: 8,
+      rank_flag: 3,
+      guild_id: 7,
+      title: "",
+      intro: "",
+      equip_0: 0,
+      equip_1: 0,
+      equip_2: 0,
+      equip_3: 0,
+      equip_4: 0,
+      equip_5: 0,
+      equip_6: 0,
+      equip_7: 0,
+      equip_8: 0,
+      equip_9: 0,
+    };
+    const dummyRoom = {
+      roomSn: 1001,
+      roomIdx: 0,
+      title: "DetailRoom",
+      password: "",
+      mannerFlag: false,
+      mode: 0,
+      mapSub: 0,
+      mapId: 302,
+      stateFlag: 0,
+      maxPlayers: 8,
+      ruleFlags: 0,
+      itemMode: 1,
+      hostSlot: 0,
+      roomKey: 12345,
+      nextBombId: 1,
+      matchStartMs: null,
+      matchInitialized: false,
+      slots: Array.from({ length: 8 }, (_, i) => ({
+        slotIndex: i,
+        open: true,
+        sessionId: i === 0 ? 1 : null,
+        charSn: i === 0 ? 55 : null,
+        ready: i === 0,
+        team: 0,
+        avatar: { open: true, isHost: i === 0, readyOrStateBit: 0, rawByte0: i === 0 ? 2 : 0, charId: 2, colorId: 8 },
+        loaded: false,
+        alive: i === 0,
+      })),
+    };
+    const r83 = new PacketReader(buildS2C83RoomDetail(dummyRoom, (sn) => (sn === 55 ? dummyChar : undefined)).toUint8Array(), 3);
+    expect(r83.u16()).toBe(83);
+    expect(r83.u8()).toBe(1);
+    expect([r83.u8(), r83.u8(), r83.str(), r83.u16(), r83.u8(), r83.u8()]).toEqual([1, 2, "測試英雄", 14, 3, 1]);
+    for (let i = 1; i < 8; i++) expect(r83.u8()).toBe(0);
+    expect(r83.u32()).toBe(0);
+    expect(r83.remaining).toBe(0);
+
+    const r180 = new PacketReader(buildS2C180SpawnItem(DYNAMIC_ITEM_INDEX.START, 4, 5, 9).toUint8Array(), 3);
+    expect([r180.u16(), r180.u8(), r180.u8(), r180.u8(), r180.u8(), r180.remaining]).toEqual([
+      S2C_OP.GAME_SPAWN_NEW_ITEM,
+      DYNAMIC_ITEM_INDEX.START,
+      4,
+      5,
+      9,
+      0,
+    ]);
+
+    // 4. S2C 19 (`sub_5ED779`) & S2C 4 (`sub_566E08`) exact CUserDynamicInfo layout (level, grade, char_type, qmark=0)
+    const r19 = new PacketReader(buildS2C19EnterSuccess([dummyChar]).toUint8Array(), 3);
+    expect(r19.u16()).toBe(19);
+    expect([
+      r19.u8(),
+      r19.u16(),
+      r19.u8(),
+      r19.u32(),
+      r19.u8(),
+      r19.u8(),
+      r19.u32(),
+      r19.u32(),
+      r19.u8(),
+      r19.u32(),
+      r19.u8(),
+      r19.u16(),
+      r19.u8(),
+      r19.u8(),
+      r19.str(),
+      r19.u8(),
+      r19.u8(),
+      r19.remaining,
+    ]).toEqual([1, 14, 3, 0, 3, 1, 9000, 0, 0, 0, 2, 0, 0, 0, "測試英雄", 0, 0, 0]);
+
+    const { buildS2C4LoginSuccess, buildS2C61PasswordRecovery } =
+      require("../src/server/packets.ts") as typeof import("../src/server/packets.ts");
+    const r4 = new PacketReader(
+      buildS2C4LoginSuccess(
+        {
+          id: 1,
+          username: "hero1",
+          password_hash: "",
+          banned_until: 0,
+          muted_until: 0,
+          pcbang: 0,
+          cash: 0,
+          auth_flag: 1,
+          ssn: "",
+          email: "",
+          created_at: 0,
+        },
+        [{ ...dummyChar, sn: 55, account_id: 1, slot: 0, char_id: "hero1" }],
+      ).toUint8Array(),
+      3,
+    );
+    expect([r4.u16(), r4.u8(), r4.u16(), r4.u8()]).toEqual([S2C_OP.LOGIN_RESULT, LOGIN_RESULT.OK, 1, 1]);
+    expect([
+      r4.u32(),
+      r4.u32(),
+      r4.u32(),
+      r4.u32(),
+      r4.str(),
+      r4.u8(),
+      r4.u32(),
+      r4.str(),
+      r4.u32(),
+      r4.u8(),
+      r4.u16(),
+      r4.u8(),
+      r4.u8(),
+      r4.u8(),
+      r4.u32(),
+      r4.u16(),
+    ]).toEqual([0, 0, 0, 55, "hero1", 1, 55, "測試英雄", 0, 0, 14, 3, 0, 0, 0, 0]);
+    expect([r4.u8(), r4.u8(), r4.u8(), r4.u8(), r4.u16(), r4.u8(), r4.u32(), r4.remaining]).toEqual([
+      0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+
+    // 5. SmartBodyReader rejects truncated headers/strings cleanly
+    expect(() => new SmartBodyReader(new Uint8Array([1, 2])).u32()).toThrow(RangeError);
+    expect(() => new SmartBodyReader(new Uint8Array([99, 0, 0, 0, 0x41])).str()).toThrow(RangeError);
+
+    // 6. buildS2C148MatchEnd includes CGOGameResultSurvival (mode=10) & CGOGameResultCaptain (mode=12) per-slot fields
+    const r148Surv = new PacketReader(
+      buildS2C148MatchEnd(0, 0, [{ slot: 0, type: 1, sn: 55, outcome: 0 }], 10).toUint8Array(),
+      3,
+    );
+    expect(r148Surv.u16()).toBe(148);
+    r148Surv.skip(5); // header
+    expect(r148Surv.u8()).toBe(1); // slot 0 type=1
+    r148Surv.skip(33); // base human payload (4+1+1+1+1+4+1+4+2+2+2+1+1+2+2+4)
+    expect([r148Surv.u8(), r148Surv.u8()]).toEqual([0, 0]); // Survival +2B
+    for (let s = 1; s < 8; s++) expect(r148Surv.u8()).toBe(0);
+    expect([r148Surv.u8(), r148Surv.remaining]).toEqual([0, 0]); // niceBanner + EOF
+
+    const r148Cap = new PacketReader(
+      buildS2C148MatchEnd(0, 0, [{ slot: 0, type: 1, sn: 55, outcome: 0 }, { slot: 1, type: 2, outcome: 2 }], 12).toUint8Array(),
+      3,
+    );
+    expect(r148Cap.u16()).toBe(148);
+    r148Cap.skip(5);
+    expect(r148Cap.u8()).toBe(1);
+    r148Cap.skip(33);
+    expect([r148Cap.u8(), r148Cap.i32()]).toEqual([0, -1]); // Captain human +1B+4B
+    expect([r148Cap.u8(), r148Cap.u8(), r148Cap.u8(), r148Cap.u8(), r148Cap.u16(), r148Cap.i32()]).toEqual([
+      2,
+      2,
+      0,
+      0,
+      0,
+      -1,
+    ]); // Captain AI +4B
+    for (let s = 2; s < 8; s++) expect(r148Cap.u8()).toBe(0);
+    expect([r148Cap.u8(), r148Cap.remaining]).toEqual([0, 0]);
+
+    // 7. S2C 168 timing sync layout & loadConfig / ClientSession cache helpers
+    const r168 = new PacketReader(buildS2C168TimingSync(11, 22, 33, 4).toUint8Array(), 3);
+    expect([r168.u16(), r168.u32(), r168.u32(), r168.u32(), r168.u8(), r168.remaining]).toEqual([168, 11, 22, 33, 4, 0]);
+
+    const prevLoginPort = process.env.BNB_LOGIN_PORT;
+    const prevAdminPort = process.env.BNB_ADMIN_PORT;
+    try {
+      process.env.BNB_LOGIN_PORT = "not-a-port";
+      expect(() => loadConfig()).toThrow("Invalid port in BNB_LOGIN_PORT");
+      delete process.env.BNB_LOGIN_PORT;
+      process.env.BNB_ADMIN_PORT = "-1";
+      expect(loadConfig().adminPort).toBe(-1);
+    } finally {
+      if (prevLoginPort === undefined) delete process.env.BNB_LOGIN_PORT;
+      else process.env.BNB_LOGIN_PORT = prevLoginPort;
+      if (prevAdminPort === undefined) delete process.env.BNB_ADMIN_PORT;
+      else process.env.BNB_ADMIN_PORT = prevAdminPort;
+    }
+
+    const noopSock = { remoteAddress: "127.0.0.1", write: () => 0, end: () => {} } as unknown as NonNullable<
+      ClientSession["socket"]
+    >;
+    const cacheSess = new ClientSession(99, "channel", noopSock, { onFrame: () => {}, onClose: () => {} });
+    const c1 = { ...dummyChar, sn: 55, lucci: 100 };
+    const c2 = { ...dummyChar, sn: 56, char_id: "c2", lucci: 200 };
+    cacheSess.characters = [c1, c2];
+    cacheSess.localChars = [c1];
+    cacheSess.activeChar = c1;
+    expect(cacheSess.activeChars.map((c) => c.sn)).toEqual([55]);
+    cacheSess.updateCachedChar({ ...c1, lucci: 777 });
+    expect(cacheSess.activeChar.lucci).toBe(777);
+    expect(cacheSess.localChars[0]!.lucci).toBe(777);
+    expect(cacheSess.characters[0]!.lucci).toBe(777);
+
+    // 8. Fx.idx Attr/ItemAttr coin category 97/99, S2C 141 coin extra bytes, S2C 71 FindUser, & Captain flag
+    const fxGame = loadFxGameData();
+    if (fxGame) {
+      expect(fxGame.items[58]?.category).toBe(99); // LucciCoin
+      expect(fxGame.items[68]?.category).toBe(97); // Treasure1
+      expect(fxGame.items[1]?.category).not.toBe(97);
+    }
+    const r141Base = new PacketReader(buildS2C141TrapBubble(0, 2, 1).toUint8Array(), 3);
+    expect([r141Base.u16(), r141Base.u8(), r141Base.u8(), r141Base.u8(), r141Base.remaining]).toEqual([
+      141, 0, 2, 1, 0,
+    ]);
+    const r141Coin = new PacketReader(
+      buildS2C141TrapBubble(1, 3, 58, { mult: 1, pcRoomBonus: 0 }).toUint8Array(),
+      3,
+    );
+    expect([
+      r141Coin.u16(),
+      r141Coin.u8(),
+      r141Coin.u8(),
+      r141Coin.u8(),
+      r141Coin.u8(),
+      r141Coin.u8(),
+      r141Coin.remaining,
+    ]).toEqual([141, 1, 3, 58, 1, 0, 0]);
+
+    const r71Miss = new PacketReader(buildS2C71FindUserResult({ found: false }).toUint8Array(), 3);
+    expect([r71Miss.u16(), r71Miss.u8(), r71Miss.remaining]).toEqual([71, 0, 0]);
+
+    const r71Hit = new PacketReader(
+      buildS2C71FindUserResult({
+        found: true,
+        targetId: "friend1",
+        serverKind: 10,
+        channelIdx: 2,
+        serverName: "CH-1",
+        roomNum: 3,
+        roomName: "RoomTitle",
+      }).toUint8Array(),
+      3,
+    );
+    expect([
+      r71Hit.u16(),
+      r71Hit.u8(),
+      r71Hit.str(),
+      r71Hit.u8(),
+      r71Hit.u32(),
+      r71Hit.str(),
+      r71Hit.u16(),
+      r71Hit.str(),
+      r71Hit.remaining,
+    ]).toEqual([71, 1, "friend1", 10, 2, "CH-1", 3, "RoomTitle", 0]);
+
+    const r148CapFlag = new PacketReader(
+      buildS2C148MatchEnd(0, 0, [{ slot: 0, type: 1, sn: 55, outcome: 0, captainFlag: 1 }], 12).toUint8Array(),
+      3,
+    );
+    r148CapFlag.skip(2 + 5 + 1 + 33);
+    expect([r148CapFlag.u8(), r148CapFlag.i32()]).toEqual([1, -1]);
+
+    // Seventh-Pass S2C 220/221/222 (`sub_544049`, `sub_53E0E5`, `sub_53EC90`)
+    const r220 = new PacketReader(
+      buildS2C220UserAvatar([{ partSlot: 1, itemId: 1001 }], 6001, 4).toUint8Array(),
+      3,
+    );
+    expect([r220.u16(), r220.u8(), r220.u8(), r220.u16(), r220.u16(), r220.u8(), r220.u16(), r220.u16(), r220.remaining]).toEqual([
+      220,
+      1,
+      1,
+      1001,
+      6001,
+      4,
+      0,
+      0,
+      0,
+    ]);
+
+    const r221 = new PacketReader(
+      buildS2C221CoupleAvatar([{ partSlot: 2, itemId: 2001 }], 0, 2, 12, 5).toUint8Array(),
+      3,
+    );
+    expect([
+      r221.u16(),
+      r221.u8(),
+      r221.u8(),
+      r221.u16(),
+      r221.u16(),
+      r221.u8(),
+      r221.u16(),
+      r221.u16(),
+      r221.u32(),
+      r221.u32(),
+      r221.remaining,
+    ]).toEqual([221, 1, 2, 2001, 0, 2, 0, 0, 12, 5, 0]);
+
+    const r222 = new PacketReader(buildS2C222CoupleMsg("一起爆爆王！").toUint8Array(), 3);
+    expect([r222.u16(), r222.str(), r222.remaining]).toEqual([222, "一起爆爆王！", 0]);
+
+    // Eighth-Pass `CUser::sub_4A42E8` vs `UserSimpleInfo::sub_4A4FBD` + 11-per-page cap + `S2C 240`
+    const sampleChar = {
+      sn: 7,
+      account_id: 1,
+      slot: 0,
+      char_id: "heroTW",
+      nick: "英雄",
+      title: "",
+      gender: 1,
+      char_type: 4,
+      char_color: 2,
+      level: 19,
+      exp: 4,
+      wins: 25,
+      draws: 3,
+      losses: 8,
+      lucci: 9000,
+      rank_flag: 5,
+      guild_id: 42,
+      equip_1: 1001,
+      equip_2: 2001,
+      equip_3: 0,
+      intro: "",
+      created_at: 0,
+    };
+    const cUser = toPlayerPacket(sampleChar, 0, { idDecoItemId: 5001, levelIconItemId: 18 });
+    expect([
+      cUser.charColor,
+      cUser.level,
+      cUser.rankFlag,
+      cUser.wins,
+      cUser.draws,
+      cUser.losses,
+      cUser.exp,
+      cUser.guildUnk,
+    ]).toEqual([5, 5, 19, 5001, 18, 42, 0, 42]);
+
+    const simple = toUserSimpleInfoPacket({
+      char: sampleChar,
+      isOnline: true,
+      guildIconVer: 3,
+      idDecoItemId: 5001,
+      levelIconItemId: 18,
+    });
+    expect([
+      simple.charId,
+      simple.charType,
+      simple.charColor,
+      simple.level,
+      simple.rankFlag,
+      simple.wins,
+      simple.draws,
+      simple.losses,
+      simple.guildUnk,
+      simple.equip1,
+    ]).toEqual(["heroTW", 1, 5, 5, 19, 5001, 18, 42, 3, 1001]);
+
+    // Pass-12 S2C 211 live Lucci delta & S2C 93 mannerFlag/mode
+    const r211 = new PacketReader(buildS2C211LucciUpdate(9000, 14000).toUint8Array(), 3);
+    expect([r211.u16(), r211.u32(), r211.u8(), r211.u32(), r211.u8(), r211.remaining]).toEqual([
+      S2C_OP.LUCCI_DELTA_SYNC,
+      9000,
+      0,
+      14000,
+      0,
+      0,
+    ]);
+    const r93 = new PacketReader(buildS2C93RoomInfoChanged("Pass12", "pw", true, ROOM_MODE.CAPTAIN).toUint8Array(), 3);
+    expect([r93.u16(), r93.str(), r93.str(), r93.u8(), r93.u8(), r93.remaining]).toEqual([
+      S2C_OP.ROOM_INFO_CHANGED,
+      "Pass12",
+      "pw",
+      1,
+      ROOM_MODE.CAPTAIN,
+      0,
+    ]);
+
+    const manyChars = Array.from({ length: 15 }, (_, idx) => ({ ...sampleChar, sn: idx + 1, char_id: `u${idx}` }));
+    const r69Cap = new PacketReader(buildS2C69OnlineUsers(0, manyChars).toUint8Array(), 3);
+    expect([r69Cap.u16(), r69Cap.u16(), r69Cap.u8()]).toEqual([S2C_OP.ONLINE_USER_LIST, 0, 11]);
+    const r66Cap = new PacketReader(buildS2C66Friends(1, manyChars).toUint8Array(), 3);
+    expect([r66Cap.u16(), r66Cap.u16(), r66Cap.u8()]).toEqual([S2C_OP.FRIEND_OR_GUILD_USER_LIST, 1, 11]);
+    const r240Cap = new PacketReader(buildS2C240TopUsers(manyChars).toUint8Array(), 3);
+    expect([r240Cap.u16(), r240Cap.u8()]).toEqual([S2C_OP.LOBBY_TOP_USERS, 3]);
+    for (let i = 0; i < 3; i++) expect(readPlayerPacket(r240Cap).charId).toBe(`u${i}`);
+    expect(r240Cap.remaining).toBe(0);
+
+    const r256Multi = new PacketReader(
+      buildS2C256GuildSync([{ char: sampleChar, guildIconVer: 3 }, null]).toUint8Array(),
+      3,
+    );
+    expect([r256Multi.u16(), r256Multi.u8()]).toEqual([S2C_OP.LOCAL_USER_GUILD_SYNC, 1]);
+    const p256 = readPlayerPacket(r256Multi);
+    expect([p256.rankFlag, p256.losses, p256.guildUnk]).toEqual([19, 42, 3]);
+    expect([r256Multi.u32(), r256Multi.u8(), r256Multi.u8(), r256Multi.remaining]).toEqual([42, 0, 0, 0]);
+
+    // S2C 115 wire parity: CExchangeStage::sub_557A68 reads 6B (omit extra), CPrepareStage::sub_4D2190 reads 7B
+    const r115Ex = new PacketReader(buildS2C115SlotEquip(1, 2, 1, 3, 2001).toUint8Array(), 3);
+    expect([r115Ex.u16(), r115Ex.u8(), r115Ex.u8(), r115Ex.u8(), r115Ex.u8(), r115Ex.u16()]).toEqual([
+      S2C_OP.ROOM_SLOT_EQUIP_SYNC, 1, 2, 1, 3, 2001,
+    ]);
+    expect(r115Ex.remaining).toBe(0);
+    const r115Prep = new PacketReader(buildS2C115SlotEquip(3, 2, 1, 4, 2002, 0).toUint8Array(), 3);
+    expect([
+      r115Prep.u16(),
+      r115Prep.u8(),
+      r115Prep.u8(),
+      r115Prep.u8(),
+      r115Prep.u8(),
+      r115Prep.u16(),
+      r115Prep.u8(),
+    ]).toEqual([S2C_OP.ROOM_SLOT_EQUIP_SYNC, 3, 2, 1, 4, 2002, 0]);
+    expect(r115Prep.remaining).toBe(0);
+
+    // S2C 110 & S2C 111 vote-kick wire parity (`sub_4D54B1` + `sub_4DCA51`)
+    const r110 = new PacketReader(buildS2C110VoteKickAsk(888, "提案者").toUint8Array(), 3);
+    expect([r110.u16(), r110.u32(), r110.str(), r110.remaining]).toEqual([
+      S2C_OP.ROOM_VOTE_KICK_PROMPT,
+      888,
+      "提案者",
+      0,
+    ]);
+    const r111Send = new PacketReader(buildS2C111VoteKickResult(VOTE_KICK_STATUS.SEND_BAN_MSG).toUint8Array(), 3);
+    expect([r111Send.u16(), r111Send.u8(), r111Send.remaining]).toEqual([
+      S2C_OP.ROOM_VOTE_KICK_STATUS,
+      VOTE_KICK_STATUS.SEND_BAN_MSG,
+      0,
+    ]);
+    const r111Proc = new PacketReader(buildS2C111VoteKickResult(VOTE_KICK_STATUS.PROCESS_BAN_MSG).toUint8Array(), 3);
+    expect([r111Proc.u16(), r111Proc.u8(), r111Proc.remaining]).toEqual([
+      S2C_OP.ROOM_VOTE_KICK_STATUS,
+      VOTE_KICK_STATUS.PROCESS_BAN_MSG,
+      0,
+    ]);
+    for (const status of [VOTE_KICK_STATUS.BAN_USER, VOTE_KICK_STATUS.CANNOT_BAN, VOTE_KICK_STATUS.BAN_REFLECT]) {
+      const r111Nick = new PacketReader(buildS2C111VoteKickResult(status, "被投票者").toUint8Array(), 3);
+      expect([r111Nick.u16(), r111Nick.u8(), r111Nick.str(), r111Nick.remaining]).toEqual([
+        S2C_OP.ROOM_VOTE_KICK_STATUS,
+        status,
+        "被投票者",
+        0,
+      ]);
+    }
+    expect(C2S_OP.SET_PREMIUM_ITEM_STATUS).toBe(74);
+    expect(SLOT_LEAVE_REASON.VOTE_KICKED).toBe(2);
+
+    // S2C 61 Password Recovery (`CLoginStage::sub_567CCD`) wire parity
+    const r61Ok = new PacketReader(buildS2C61PasswordRecovery(PASSWORD_RECOVERY_RESULT.OK, "twUser", "a1b2c3d4e5").toUint8Array(), 3);
+    expect([r61Ok.u16(), r61Ok.u8(), r61Ok.str(), r61Ok.str(), r61Ok.remaining]).toEqual([
+      S2C_OP.PASSWORD_RECOVERY_RESULT,
+      PASSWORD_RECOVERY_RESULT.OK,
+      "twUser",
+      "a1b2c3d4e5",
+      0,
+    ]);
+    for (const errSt of [
+      PASSWORD_RECOVERY_RESULT.NOT_EXIST_USER,
+      PASSWORD_RECOVERY_RESULT.PW_NOT_MATCH,
+      PASSWORD_RECOVERY_RESULT.FAILED,
+    ]) {
+      const r61Err = new PacketReader(buildS2C61PasswordRecovery(errSt).toUint8Array(), 3);
+      expect([r61Err.u16(), r61Err.u8(), r61Err.remaining]).toEqual([
+        S2C_OP.PASSWORD_RECOVERY_RESULT,
+        errSt,
+        0,
+      ]);
+    }
+    expect(SHOP_BUY_RESULT.NOT_REGISTERED_USER).toBe(3);
+    expect(SHOP_BUY_RESULT.NEXON_PASS_MISMATCH).toBe(14);
+    expect(VOTE_KICK_STATUS.BAN_REFLECT).toBe(5);
+  });
+
+  test("Canonical Opcode Registry Bijection, 100% C2S Coverage & Web-Token Login (C2S 11)", () => {
+    const assertBijection = (
+      forward: Record<string, number>,
+      reverse: ReadonlyMap<number, string>,
+      expectedCount?: number,
+    ) => {
+      const entries = Object.entries(forward);
+      const uniqueVals = new Set(entries.map(([, v]) => v));
+      expect(uniqueVals.size).toBe(entries.length);
+      if (expectedCount !== undefined) {
+        expect(entries.length).toBe(expectedCount);
+      }
+      expect(reverse.size).toBe(entries.length);
+      for (const [name, num] of entries) {
+        expect(reverse.get(num)).toBe(name);
+      }
+    };
+
+    assertBijection(C2S_OP, C2S_OP_NAME, 181);
+    assertBijection(S2C_OP, S2C_OP_NAME, 229);
+    assertBijection(STAGE_ID, STAGE_ID_NAME, 12);
+    assertBijection(ROOM_MODE, ROOM_MODE_NAME, 11);
+    assertBijection(UDP_OP, UDP_OP_NAME, 6);
+
+    expect(Object.values(CHANNEL_TYPE)).toEqual([10, 18, 77, 128]);
+    expect(MTUDP_CONTROL.KEEPALIVE_ACK).toBe(0x04);
+    expect(formatC2SOp(C2S_OP.WEB_TOKEN_LOGIN)).toBe("WEB_TOKEN_LOGIN(11)");
+    expect(formatC2SOp(65534)).toBe("UNKNOWN(65534)");
+    expect(formatS2COp(S2C_OP.ROOM_QUICK_ITEM_OR_GAME_SYNC)).toBe("ROOM_QUICK_ITEM_OR_GAME_SYNC(165)");
+    expect(formatS2COp(65534)).toBe("UNKNOWN(65534)");
+
+    // Verify every single C2S_OP (181/181) is dispatched by PacketRouter without hitting unhandled fallback,
+    // and C2S_OP.WEB_TOKEN_LOGIN (11) authenticates + emits S2C 4 LoginResult.
+    const store = new GameStore(":memory:");
+    try {
+      const cfg = loadConfig({ dbPath: ":memory:" });
+      const emptyBuf = new Uint8Array(0);
+      const smartData: SmartDataCache = {
+        csysstr: emptyBuf,
+        filterstr: emptyBuf,
+        stringtable: emptyBuf,
+        fxstock: emptyBuf,
+        packagemap: emptyBuf,
+        multisvr: emptyBuf,
+        dynimg: emptyBuf,
+        channelList: buildChannelListSmartStream([
+          {
+            name: "ch0",
+            maxUsers: 100,
+            channelKind: 2,
+            chType: CHANNEL_TYPE.NORMAL,
+            communityTag: 0,
+            restrictionFlags: 0,
+            tabIndex: 0,
+            minGrade: 0,
+            maxGrade: 250,
+            minLevel: 0,
+            maxLevel: 250,
+          },
+        ]),
+        maps: [],
+      };
+      const tokens = new Map<number, AuthTokenEntry>();
+      const sessions = new Map<number, ClientSession>();
+      const rooms = new RoomManager(store, () => [], (id) => sessions.get(id));
+      const router = new PacketRouter({
+        config: cfg,
+        store,
+        smartData,
+        rooms,
+        tokens,
+        getAllSessions: () => sessions.values(),
+        getActiveChannelCount: () => 0,
+        getPortInfo: () => ({ loginPort: 27000, gamePort: 27020, shopPort: 27025, guildIconPort: 27026 }),
+      });
+
+      const clientDec = new TcpFrameDecoder({
+        isServerSide: false,
+        initialKey: SOCKET_CONSTANTS.INIT_KEY,
+        degree: 0,
+        isConnect: true,
+      });
+      const outFrames: Array<{ op: number; reader: PacketReader }> = [];
+      const fakeSock = {
+        remoteAddress: "127.0.0.1",
+        write: (chunk: Uint8Array) => {
+          for (const f of clientDec.push(new Uint8Array(chunk))) {
+            const reader = new PacketReader(f.payload, f.degree);
+            const op = reader.u16();
+            outFrames.push({ op, reader });
+          }
+          return chunk.length;
+        },
+        end: () => {},
+      } as unknown as NonNullable<ClientSession["socket"]>;
+
+      const sess = new ClientSession(1, "login", fakeSock, { onFrame: () => {}, onClose: () => {} });
+      sess.sendGreeting();
+      clientDec.setDegree(3);
+      outFrames.length = 0;
+
+      // Test C2S 11 WEB_TOKEN_LOGIN
+      const webLoginPayload = PacketWriter.base(C2S_OP.WEB_TOKEN_LOGIN, 2)
+        .encStr("webTokUser", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
+        .encStr("gi_secret_token", SOCKET_CONSTANTS.ENC_STR_KEY_GI)
+        .raw(new Uint8Array(16))
+        .u32(1)
+        .toUint8Array();
+      expect(
+        router.dispatch(sess, {
+          opcode: C2S_OP.WEB_TOKEN_LOGIN,
+          degree: 2,
+          seedByte: sess.seedByte,
+          rollingKey: SOCKET_CONSTANTS.INIT_KEY,
+          payload: webLoginPayload,
+        }),
+      ).toBe(true);
+      expect(outFrames.length).toBe(1);
+      expect(outFrames[0]!.op).toBe(S2C_OP.LOGIN_RESULT);
+      expect(outFrames[0]!.reader.u8()).toBe(LOGIN_RESULT.OK);
+      expect(sess.stage).toBe(STAGE_ID.SELECT_SERVER);
+
+      // Unknown opcode returns false
+      expect(
+        router.dispatch(sess, {
+          opcode: 65534,
+          degree: 2,
+          seedByte: sess.seedByte,
+          rollingKey: SOCKET_CONSTANTS.INIT_KEY,
+          payload: PacketWriter.base(65534, 2).toUint8Array(),
+        }),
+      ).toBe(false);
+
+      // Every single C2S_OP value (181/181) is dispatched by PacketRouter
+      const noopProbeSock = {
+        remoteAddress: "127.0.0.1",
+        write: (chunk: Uint8Array) => chunk.length,
+        end: () => {},
+      } as unknown as NonNullable<ClientSession["socket"]>;
+      const origWarn = console.warn;
+      console.warn = () => {};
+      const unhandledOps: string[] = [];
+      try {
+        for (const [name, op] of Object.entries(C2S_OP)) {
+          const probeSess = new ClientSession(1000 + op, "channel", noopProbeSock, {
+            onFrame: () => {},
+            onClose: () => {},
+          });
+          const handled = router.dispatch(probeSess, {
+            opcode: op,
+            degree: 2,
+            seedByte: probeSess.seedByte,
+            rollingKey: SOCKET_CONSTANTS.INIT_KEY,
+            payload: PacketWriter.base(op, 2).toUint8Array(),
+          });
+          if (!handled) unhandledOps.push(`${op}:${name}`);
+        }
+      } finally {
+        console.warn = origWarn;
+      }
+      expect(unhandledOps).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Pass-16 Wire Builders & GameStore Moderation (S2C 4/19/26/50/124/156/184/231, Mute/Reports)", () => {
+    const packets = require("../src/server/packets.ts") as typeof import("../src/server/packets.ts");
+    const store = new GameStore(":memory:");
+    try {
+      const { account, characters } = store.createAccountWithCharacter("gmUnit16", "pw", "GM十六");
+      const ch = characters[0]!;
+      expect(store.setAccountAuthFlag("gmUnit16", AUTH_FLAG_MASK.NORMAL | AUTH_FLAG_MASK.GM)).toBe(true);
+      const gmAcc = store.getAccountById(account.id)!;
+
+      // S2C 4 for GM carries perm0=1, perm1=0, perm2=1
+      const r4Gm = new PacketReader(packets.buildS2C4LoginSuccess(gmAcc, [ch]).toUint8Array(), 3);
+      expect([r4Gm.u16(), r4Gm.u8(), r4Gm.u16(), r4Gm.u8()]).toEqual([
+        S2C_OP.LOGIN_RESULT,
+        LOGIN_RESULT.OK,
+        AUTH_FLAG_MASK.NORMAL | AUTH_FLAG_MASK.GM,
+        1,
+      ]);
+      expect([r4Gm.u32(), r4Gm.u32(), r4Gm.u32()]).toEqual([GM_PERMISSION_PROFILE_ID, 0, GM_PERMISSION_PROFILE_ID]);
+
+      // S2C 19 preserves perm0=1 for GM and 0 for normal user
+      const r19Gm = new PacketReader(packets.buildS2C19EnterSuccess([ch], gmAcc).toUint8Array(), 3);
+      expect([r19Gm.u16(), r19Gm.u8()]).toEqual([S2C_OP.CHARACTER_INFO_SYNC, 1]);
+      r19Gm.u16();
+      r19Gm.u8();
+      r19Gm.u32();
+      r19Gm.u8();
+      r19Gm.u8();
+      r19Gm.u32();
+      r19Gm.u32();
+      r19Gm.u8();
+      expect(r19Gm.u32()).toBe(GM_PERMISSION_PROFILE_ID);
+
+      // S2C 50 permission table layout: [u32 permId, 15 * u8 flags]
+      const r50 = new PacketReader(packets.buildS2C50PermissionTable().toUint8Array(), 3);
+      expect([r50.u16(), r50.u32()]).toEqual([S2C_OP.PERMISSION_TABLE, GM_PERMISSION_PROFILE_ID]);
+      const permFlags: number[] = [];
+      for (let i = 0; i < 15; i++) permFlags.push(r50.u8());
+      expect(permFlags).toEqual(new Array(15).fill(1));
+      expect(r50.remaining).toBe(0);
+
+      // S2C 26 banner, S2C 124 start restrict, S2C 156 spawn sync, S2C 184 admin room, S2C 231 pwd changed
+      const r26 = new PacketReader(packets.buildS2C26Announcement("全服維護測試", false).toUint8Array(), 3);
+      expect([r26.u16(), r26.str(), r26.u8(), r26.remaining]).toEqual([
+        S2C_OP.ANNOUNCEMENT_BANNER,
+        "全服維護測試",
+        0,
+        0,
+      ]);
+
+      const r124 = new PacketReader(
+        packets.buildS2C124StartRestriction(ROOM_START_RESTRICTION.INVALID_GACHAPON).toUint8Array(),
+        3,
+      );
+      expect([r124.u16(), r124.u8(), r124.remaining]).toEqual([S2C_OP.ROOM_START_RESTRICTION, 2, 0]);
+
+      const r156Bind = new PacketReader(packets.buildS2C156SpawnSync(2, 5).toUint8Array(), 3);
+      expect([r156Bind.u16(), r156Bind.u8(), r156Bind.u8(), r156Bind.remaining]).toEqual([
+        S2C_OP.GAME_SLOT_SIGNED_STATUS,
+        2,
+        5,
+        0,
+      ]);
+
+      const r156Pos = new PacketReader(packets.buildS2C156SpawnSync(1, 3, { row: 7, col: 9 }).toUint8Array(), 3);
+      expect([r156Pos.u16(), r156Pos.u8(), r156Pos.u8(), r156Pos.u8(), r156Pos.u8(), r156Pos.remaining]).toEqual([
+        S2C_OP.GAME_SLOT_SIGNED_STATUS,
+        1,
+        0x83,
+        7,
+        9,
+        0,
+      ]);
+
+      const r184 = new PacketReader(
+        packets.buildS2C184AdminControlRoom(ADMIN_ROOM_MSG.RULE_VIOLATION_KICK).toUint8Array(),
+        3,
+      );
+      expect([r184.u16(), r184.u8(), r184.remaining]).toEqual([
+        S2C_OP.ADMIN_CONTROL_OR_GAME_STATE,
+        ADMIN_ROOM_MSG.RULE_VIOLATION_KICK,
+        0,
+      ]);
+
+      const r231 = new PacketReader(packets.buildS2C231RoomPasswordChanged(true).toUint8Array(), 3);
+      expect([r231.u16(), r231.u8(), r231.remaining]).toEqual([S2C_OP.ROOM_PASSWORD_CHANGED, 1, 0]);
+
+      // Store mute + player report persistence
+      const muteUntil = Date.now() + 60_000;
+      expect(store.setAccountMute("gmUnit16", muteUntil)).toBe(true);
+      expect(store.getAccountById(account.id)!.muted_until).toBe(muteUntil);
+      const rep = store.recordPlayerReport(ch.sn, "badGuy", REPORT_ACTION_CODE.CHAT_MUTE, 3, "洗頻");
+      expect(rep.target_id).toBe("badGuy");
+      expect(store.listPlayerReports(10)[0]?.action_code).toBe(REPORT_ACTION_CODE.CHAT_MUTE);
+      expect(ADMIN_ROOM_ACTION.BANG_POK).toBe(0);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Pass-17 Wire Builders: S2C 149..191, 235, 253, 265, 281, 284 & Sub-Ops", () => {
+    const packets = require("../src/server/packets.ts") as typeof import("../src/server/packets.ts");
+    expect(SURVIVAL_DEFAULT_LIVES).toBe(3);
+    expect(RABBIT_CATCH_SUB_OP.GOAL).toBe(4);
+    expect(STAGE_CLEAR_SUB_MODE.STAGE_5).toBe(5);
+    expect(GAME_DIAGNOSTIC_REASON.ITEM_TABLE_MISMATCH).toBe(3);
+    expect(NPC_AI_ACTION.BOMB_ATTACK).toBe(1);
+    expect(GAME_EVENT_SUB_OP.RESCUE_COIN).toBe(15);
+
+    const r149 = new PacketReader(packets.buildS2C149NpcAction(0x1234, 3, -12, -34).toUint8Array(), 3);
+    expect([r149.u16(), r149.u16(), r149.u8(), r149.i16(), r149.i16(), r149.remaining]).toEqual([
+      S2C_OP.GAME_PLAYER_DISCONNECTED,
+      0x1234,
+      3,
+      -12,
+      -34,
+      0,
+    ]);
+
+    const r150 = new PacketReader(packets.buildS2C150StageClearMapPrompt().toUint8Array(), 3);
+    expect([r150.u16(), r150.remaining]).toEqual([S2C_OP.STAGE_CLEAR_MAP_PROMPT, 0]);
+
+    const r152 = new PacketReader(packets.buildS2C152SurvivalAlert(1, 0, 2, 3, 4).toUint8Array(), 3);
+    expect([r152.u16(), r152.u8(), r152.u8(), r152.u8(), r152.u8(), r152.u8(), r152.remaining]).toEqual([
+      S2C_OP.SURVIVAL_ALERT,
+      1,
+      0,
+      2,
+      3,
+      4,
+      0,
+    ]);
+
+    const r155 = new PacketReader(packets.buildS2C155RabbitCatchScores(2, 15, 4, 1, 8).toUint8Array(), 3);
+    expect([r155.u16(), r155.u16(), r155.u16(), r155.u16(), r155.u16(), r155.u16(), r155.remaining]).toEqual([
+      S2C_OP.RABBIT_CATCH_SCORES,
+      2,
+      15,
+      4,
+      1,
+      8,
+      0,
+    ]);
+
+    const r158 = new PacketReader(packets.buildS2C158RebirthToGhost(3).toUint8Array(), 3);
+    expect([r158.u16(), r158.u8(), r158.remaining]).toEqual([S2C_OP.GAME_REBIRTH_TO_GHOST, 3, 0]);
+
+    const r159 = new PacketReader(packets.buildS2C159SurvivalScore(1, 2, 999).toUint8Array(), 3);
+    expect([r159.u16(), r159.u8(), r159.u8(), r159.u32(), r159.remaining]).toEqual([
+      S2C_OP.SURVIVAL_SCORE,
+      1,
+      2,
+      999,
+      0,
+    ]);
+
+    const r160 = new PacketReader(packets.buildS2C160StageClearResurrect(0, 1, 2500).toUint8Array(), 3);
+    expect([r160.u16(), r160.u8(), r160.u8(), r160.u32(), r160.remaining]).toEqual([
+      S2C_OP.STAGE_CLEAR_STATE_160,
+      0,
+      1,
+      2500,
+      0,
+    ]);
+
+    const r161 = new PacketReader(packets.buildS2C161StageClearRescue(0, 1, 7, 9, 1500).toUint8Array(), 3);
+    expect([r161.u16(), r161.u8(), r161.u8(), r161.u16(), r161.u16(), r161.u32(), r161.remaining]).toEqual([
+      S2C_OP.STAGE_CLEAR_STATE_161,
+      0,
+      1,
+      7,
+      9,
+      1500,
+      0,
+    ]);
+
+    const r164 = new PacketReader(packets.buildS2C164HurryUpSync(1, [{ val: 2, sub: 3 }]).toUint8Array(), 3);
+    expect([r164.u16(), r164.u8(), r164.u8(), r164.u8(), r164.remaining]).toEqual([
+      S2C_OP.GAME_SYNC_164,
+      1,
+      2,
+      3,
+      14,
+    ]);
+
+    const r165 = new PacketReader(packets.buildS2C165NpcScriptEvent(1, 42, 77).toUint8Array(), 3);
+    expect([r165.u16(), r165.u8(), r165.u16(), r165.u16(), r165.remaining]).toEqual([
+      S2C_OP.ROOM_QUICK_ITEM_OR_GAME_SYNC,
+      1,
+      42,
+      77,
+      0,
+    ]);
+
+    const r166s1 = new PacketReader(
+      packets.buildS2C166SubStageLoad(1, 5000, 302, [1, 1, 0, 0]).toUint8Array(),
+      3,
+    );
+    expect([r166s1.u16(), r166s1.u8(), r166s1.u32(), r166s1.u16(), r166s1.u8(), r166s1.u8(), r166s1.remaining]).toEqual([
+      S2C_OP.GAME_SUBSTAGE_LOAD,
+      1,
+      5000,
+      302,
+      1,
+      1,
+      6,
+    ]);
+
+    const r166s2 = new PacketReader(packets.buildS2C166SubStageLoad(2, 6000, 302, [], 9).toUint8Array(), 3);
+    expect([r166s2.u16(), r166s2.u8(), r166s2.u32(), r166s2.u16(), r166s2.u8(), r166s2.remaining]).toEqual([
+      S2C_OP.GAME_SUBSTAGE_LOAD,
+      2,
+      6000,
+      302,
+      9,
+      0,
+    ]);
+
+    const r167 = new PacketReader(packets.buildS2C167BonusStage(8000, [0, 1]).toUint8Array(), 3);
+    expect([r167.u16(), r167.u32(), r167.u8(), r167.u8(), r167.u8(), r167.remaining]).toEqual([
+      S2C_OP.GAME_TICK_SLOTS,
+      8000,
+      2,
+      0,
+      1,
+      0,
+    ]);
+
+    const entries = Array.from({ length: 18 }, (_, i) => ({ row: i, col: i + 1, kind: 2, itemIdx: 125 + i }));
+    const r169 = new PacketReader(packets.buildS2C169BatchMove(2, 1234, entries).toUint8Array(), 3);
+    expect([r169.u16(), r169.u8(), r169.u32(), r169.u8()]).toEqual([S2C_OP.GAME_BATCH_STATE_169, 2, 1234, 15]);
+    expect(r169.remaining).toBe(60);
+
+    const r173 = new PacketReader(
+      packets
+        .buildS2C173RleTileUpdate(10, 20, 1, [
+          { tileVal: 3, repeatLen: 5 },
+          { tileVal: 0, repeatLen: 10 },
+        ])
+        .toUint8Array(),
+      3,
+    );
+    expect([r173.u16(), r173.u32(), r173.u32(), r173.u8(), r173.u8(), r173.u8(), r173.u8(), r173.remaining]).toEqual([
+      S2C_OP.GAME_RLE_TILE_UPDATE,
+      10,
+      20,
+      1,
+      2,
+      3,
+      5,
+      2,
+    ]);
+
+    const r182 = new PacketReader(packets.buildS2C182ReadyPrompt().toUint8Array(), 3);
+    expect([r182.u16(), r182.remaining]).toEqual([S2C_OP.GAME_START_READY_PROMPT, 0]);
+    const r190 = new PacketReader(packets.buildS2C190BadNetworkWarn().toUint8Array(), 3);
+    expect([r190.u16(), r190.remaining]).toEqual([S2C_OP.GAME_BAD_NETWORK_WARN, 0]);
+    const r191 = new PacketReader(packets.buildS2C191BannedByHack(2).toUint8Array(), 3);
+    expect([r191.u16(), r191.u8(), r191.remaining]).toEqual([S2C_OP.MUTE_OR_REPORT_SLOT_ACK, 2, 0]);
+
+    const r235 = new PacketReader(packets.buildS2C235PremiumSlotSync(0, 1).toUint8Array(), 3);
+    expect([r235.u16(), r235.u32(), r235.u32(), r235.remaining]).toEqual([S2C_OP.SERVER_PARAM_SYNC_235, 0, 1, 0]);
+    const r253 = new PacketReader(packets.buildS2C253CoupleStatus(1, 2, "幸福紀念日").toUint8Array(), 3);
+    expect([r253.u16(), r253.u8(), r253.u8(), r253.str(), r253.remaining]).toEqual([
+      S2C_OP.COUPLE_STATUS_253,
+      1,
+      2,
+      "幸福紀念日",
+      0,
+    ]);
+    const r265 = new PacketReader(packets.buildS2C265PingEcho(777, "tok-1", 42).toUint8Array(), 3);
+    expect([r265.u16(), r265.u32(), r265.str(), r265.u32(), r265.remaining]).toEqual([
+      S2C_OP.SERVER_PING_ECHO,
+      777,
+      "tok-1",
+      42,
+      0,
+    ]);
+    const r281 = new PacketReader(packets.buildS2C281TelemetryChallenge().toUint8Array(), 3);
+    expect([r281.u16(), r281.remaining]).toEqual([S2C_OP.TELEMETRY_CHALLENGE_281, 0]);
+    const r284 = new PacketReader(packets.buildS2C284TelemetryChallenge().toUint8Array(), 3);
+    expect([r284.u16(), r284.remaining]).toEqual([S2C_OP.TELEMETRY_CHALLENGE_284, 0]);
+  });
+
+  test("Pass-18 Wire Builders & Admin HTML Console Surface Parity", () => {
+    const packets = require("../src/server/packets.ts") as typeof import("../src/server/packets.ts");
+    const r9 = new PacketReader(packets.buildS2C9CrashDumpAck(512).toUint8Array(), 3);
+    expect([r9.u16(), r9.u32(), r9.remaining]).toEqual([S2C_OP.CRASH_DUMP_CHUNK_ACK, 512, 0]);
+
+    const r29 = new PacketReader(
+      packets.buildS2C29EventNotice("冬日慶典", "登入送水球", [101, 202]).toUint8Array(),
+      3,
+    );
+    expect([r29.u16(), r29.str(), r29.str(), r29.u16()]).toEqual([
+      S2C_OP.EVENT_NOTICE_DIALOG,
+      "冬日慶典",
+      "登入送水球",
+      0,
+    ]);
+    const evItems: number[] = [];
+    for (let i = 0; i < 8; i++) evItems.push(r29.u16());
+    expect(evItems).toEqual([101, 202, 0, 0, 0, 0, 0, 0]);
+    expect(r29.remaining).toBe(0);
+
+    expect(new PacketReader(packets.buildS2C117BanCauseNoChief().toUint8Array(), 3).u16()).toBe(
+      S2C_OP.ROOM_BAN_CAUSE_NO_CHIEF,
+    );
+    expect(new PacketReader(packets.buildS2C118LadderWait().toUint8Array(), 3).u16()).toBe(S2C_OP.LADDER_WAIT);
+    expect(new PacketReader(packets.buildS2C119LadderCancel().toUint8Array(), 3).u16()).toBe(S2C_OP.LADDER_CANCEL);
+
+    const r174 = new PacketReader(packets.buildS2C174GameWordValue(0x1234).toUint8Array(), 3);
+    expect([r174.u16(), r174.u16(), r174.remaining]).toEqual([S2C_OP.GAME_WORD_VALUE_174, 0x1234, 0]);
+
+    const r176 = new PacketReader(packets.buildS2C176SyncObjOwner(42, 3).toUint8Array(), 3);
+    expect([r176.u16(), r176.u16(), r176.u8(), r176.remaining]).toEqual([
+      S2C_OP.NET_SYNC_OBJECT_OWNER,
+      42,
+      3,
+      0,
+    ]);
+
+    const r237 = new PacketReader(
+      packets.buildS2C237CharStatMod([{ charIdx: 1, maxBombs: 9, maxPower: 8, maxSpeed: 7 }]).toUint8Array(),
+      3,
+    );
+    expect([r237.u16(), r237.u16(), r237.u16(), r237.u16(), r237.u16(), r237.u16(), r237.remaining]).toEqual([
+      S2C_OP.STAGE_QUAD_TABLE_237,
+      1,
+      1,
+      9,
+      8,
+      7,
+      0,
+    ]);
+
+    const r289 = new PacketReader(packets.buildS2C289LadderRestrictStatus(0).toUint8Array(), 3);
+    expect([r289.u16(), r289.u8(), r289.remaining]).toEqual([S2C_OP.LADDER_RESTRICT_STATUS, 0, 0]);
+
+    expect(ADMIN_HTML).toContain("/api/mute");
+    expect(ADMIN_HTML).toContain("/api/ping");
+    expect(ADMIN_HTML).toContain("/api/event_notice");
+    expect(ADMIN_HTML).toContain("playerReports");
+    expect(ADMIN_HTML).toContain("integrityWarnings");
+    expect(ADMIN_HTML).toContain("p2pDirectPeers");
+    expect(ADMIN_HTML).toContain("lastGameTiming");
+  });
+
+  test("Pass-19 builders (S2C 14/17/244/245/264/266/267/282/283) & purgeExpiredInventory", () => {
+    const packets = require("../src/server/packets.ts") as typeof import("../src/server/packets.ts");
+    const r14 = new PacketReader(packets.buildS2C14PingReply(0x11223344).toUint8Array(), 3);
+    expect([r14.u16(), r14.u32(), r14.remaining]).toEqual([S2C_OP.PING_REPLY_14, 0x11223344, 0]);
+
+    const r17 = new PacketReader(packets.buildS2C17ForceDisconnect().toUint8Array(), 3);
+    expect([r17.u16(), r17.remaining]).toEqual([S2C_OP.FORCE_LOGOUT_OR_DISCONNECT, 0]);
+
+    const r244 = new PacketReader(packets.buildS2C244MemoDeleteAck(true).toUint8Array(), 3);
+    expect([r244.u16(), r244.u8(), r244.remaining]).toEqual([S2C_OP.MEMO_NOTIFY_244, 1, 0]);
+
+    const r245 = new PacketReader(packets.buildS2C245MemoDeleteAck(false).toUint8Array(), 3);
+    expect([r245.u16(), r245.u8(), r245.remaining]).toEqual([S2C_OP.MEMO_NOTIFY_245, 0, 0]);
+
+    const r264 = new PacketReader(packets.buildS2C264SlotPercent(1, 50, "雙倍加成", true).toUint8Array(), 3);
+    expect([r264.u16(), r264.u8(), r264.u8(), r264.str(), r264.u8(), r264.remaining]).toEqual([
+      S2C_OP.SLOT_PERCENT_264,
+      1,
+      50,
+      "雙倍加成",
+      1,
+      0,
+    ]);
+
+    const r266 = new PacketReader(packets.buildS2C266StageClearPrompt().toUint8Array(), 3);
+    expect([r266.u16(), r266.remaining]).toEqual([S2C_OP.STAGE_CLEAR_COMPLETE_PROMPT, 0]);
+
+    const r267Empty = new PacketReader(packets.buildS2C267NoticeIdList("名單", []).toUint8Array(), 3);
+    expect([r267Empty.u16(), r267Empty.u8(), r267Empty.remaining]).toEqual([
+      S2C_OP.NOTICE_STRING_LIST_267,
+      0,
+      0,
+    ]);
+
+    const r267List = new PacketReader(packets.buildS2C267NoticeIdList("優勝名單", ["pA", "pB"]).toUint8Array(), 3);
+    expect([
+      r267List.u16(),
+      r267List.u8(),
+      r267List.u32(),
+      r267List.str(),
+      r267List.str(),
+      r267List.str(),
+      r267List.remaining,
+    ]).toEqual([S2C_OP.NOTICE_STRING_LIST_267, 1, 2, "優勝名單", "pA", "pB", 0]);
+
+    const r282 = new PacketReader(packets.buildS2C282TelemetryRegions([0x401000, 0x402000], 99).toUint8Array(), 3);
+    expect([r282.u16(), r282.u16(), r282.u32(), r282.u32(), r282.u32(), r282.remaining]).toEqual([
+      S2C_OP.STAGE_U32_LIST_282,
+      2,
+      0x401000,
+      0x402000,
+      99,
+      0,
+    ]);
+
+    const r283 = new PacketReader(
+      packets.buildS2C283TelemetryPairs([{ size: 128, addr: 0x401000 }, { size: 64, addr: 0x402000 }], 77).toUint8Array(),
+      3,
+    );
+    expect([
+      r283.u16(),
+      r283.u16(),
+      r283.u32(),
+      r283.u32(),
+      r283.u32(),
+      r283.u32(),
+      r283.u32(),
+      r283.remaining,
+    ]).toEqual([S2C_OP.STAGE_U32_PAIR_LIST_283, 2, 128, 64, 0x401000, 0x402000, 77, 0]);
+
+    const store = new GameStore(":memory:");
+    try {
+      const auth = store.authenticateOrRegister("p19StoreUser", "pw19", true);
+      if (!auth.ok) throw new Error("auth failed");
+      const ch = auth.characters[0]!;
+      const expItem = store.grantItemToChar(ch.sn, 1001, 1, -1)!;
+      store.equipItem(ch.sn, 1, expItem.sn);
+      store.grantItemToChar(ch.sn, 3001, 2, 30);
+      expect(store.getCharacterBySn(ch.sn)!.equip_1).toBe(1001);
+      const purged = store.purgeExpiredInventory(ch.sn);
+      expect(purged).toBe(1);
+      expect(store.getCharacterBySn(ch.sn)!.equip_1).toBe(0);
+      expect(store.getInventory(ch.sn).some((i) => i.item_id === 3001)).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Pass-20 builders (S2C 67/89/122/133/134/185/186/187/213/226..230/232/239/241/278/279) & Grade progression", () => {
+    const packets = require("../src/server/packets.ts") as typeof import("../src/server/packets.ts");
+    expect(new PacketReader(packets.buildS2C67RoomEnterCancel().toUint8Array(), 3).u16()).toBe(
+      S2C_OP.ROOM_ENTER_CANCEL,
+    );
+    expect(new PacketReader(packets.buildS2C239LobbyClearList().toUint8Array(), 3).u16()).toBe(
+      S2C_OP.LOBBY_CLEAR_LIST,
+    );
+
+    const r89 = new PacketReader(packets.buildS2C89VipPassHours(1, 240).toUint8Array(), 3);
+    expect([r89.u16(), r89.u8(), r89.u32(), r89.remaining]).toEqual([S2C_OP.STATUS_VALUE_89, 1, 240, 0]);
+
+    const r122 = new PacketReader(packets.buildS2C122AdminBroadcast(2, 99, "官方維護").toUint8Array(), 3);
+    expect([r122.u16(), r122.u8(), r122.u32(), r122.str(), r122.remaining]).toEqual([
+      S2C_OP.ADMIN_BROADCAST,
+      2,
+      99,
+      "官方維護",
+      0,
+    ]);
+
+    const r133 = new PacketReader(
+      packets.buildS2C133SessionSlotPairs([{ a: 1, b: 2 }, { a: 3, b: 4 }]).toUint8Array(),
+      3,
+    );
+    expect([r133.u16(), r133.u8(), r133.u8(), r133.u8(), r133.u8(), r133.remaining]).toEqual([
+      S2C_OP.SESSION_SLOT_PAIRS,
+      1,
+      2,
+      3,
+      4,
+      12,
+    ]);
+
+    const r134 = new PacketReader(packets.buildS2C134SessionState(7).toUint8Array(), 3);
+    expect([r134.u16(), r134.u8(), r134.remaining]).toEqual([S2C_OP.SESSION_STATE_134, 7, 0]);
+
+    const r185 = new PacketReader(packets.buildS2C185UserRestrict(1, 3).toUint8Array(), 3);
+    expect([r185.u16(), r185.u16(), r185.u8(), r185.remaining]).toEqual([S2C_OP.EVENT_QUEST_POPUP, 1, 3, 0]);
+
+    const r186 = new PacketReader(packets.buildS2C186PermPair(1, 2).toUint8Array(), 3);
+    expect([r186.u16(), r186.u32(), r186.u32(), r186.remaining]).toEqual([S2C_OP.STAGE_PAIR_186, 1, 2, 0]);
+
+    const r187 = new PacketReader(packets.buildS2C187SessionSlotActive(2).toUint8Array(), 3);
+    expect([r187.u16(), r187.u8(), r187.remaining]).toEqual([S2C_OP.SESSION_SLOT_187, 2, 0]);
+
+    const r213 = new PacketReader(packets.buildS2C213NxClubChange(true, 0, "twClub01").toUint8Array(), 3);
+    expect([r213.u16(), r213.u8(), r213.u8(), r213.str(), r213.remaining]).toEqual([
+      S2C_OP.SLOT_TEXT_NOTICE,
+      1,
+      0,
+      "twClub01",
+      0,
+    ]);
+
+    const r226 = new PacketReader(packets.buildS2C226ZzangNotice(1, "人氣王", 55).toUint8Array(), 3);
+    expect([r226.u16(), r226.u8(), r226.str(), r226.u32(), r226.remaining]).toEqual([
+      S2C_OP.CHAT_NOTICE_226,
+      1,
+      "人氣王",
+      55,
+      0,
+    ]);
+    const r227 = new PacketReader(packets.buildS2C227ZzangError(1).toUint8Array(), 3);
+    expect([r227.u16(), r227.u8(), r227.remaining]).toEqual([S2C_OP.CHAT_NOTICE_227, 1, 0]);
+    const r229 = new PacketReader(
+      packets.buildS2C228ChatNotice(S2C_OP.CHAT_NOTICE_229, 1, "玩家A").toUint8Array(),
+      3,
+    );
+    expect([r229.u16(), r229.u8(), r229.str(), r229.remaining]).toEqual([S2C_OP.CHAT_NOTICE_229, 1, "玩家A", 0]);
+
+    const r232 = new PacketReader(packets.buildS2C232PermPair(3, 4).toUint8Array(), 3);
+    expect([r232.u16(), r232.u32(), r232.u32(), r232.remaining]).toEqual([S2C_OP.STAGE_PAIR_232, 3, 4, 0]);
+
+    const r241 = new PacketReader(
+      packets.buildS2C241LadderRankNotice("rankUser", 1, 2, -1, -1, 10, 20, 0).toUint8Array(),
+      3,
+    );
+    expect([
+      r241.u16(),
+      r241.str(),
+      r241.i32(),
+      r241.i32(),
+      r241.i32(),
+      r241.i32(),
+      r241.i32(),
+      r241.i32(),
+      r241.i32(),
+      r241.remaining,
+    ]).toEqual([S2C_OP.LADDER_RANK_NOTICE, "rankUser", 1, 2, -1, -1, 10, 20, 0, 0]);
+
+    const r278 = new PacketReader(packets.buildS2C278UmExpiredNotice("um1", [1001, 1002]).toUint8Array(), 3);
+    expect([r278.u16(), r278.str(), r278.u32(), r278.u32(), r278.u32(), r278.remaining]).toEqual([
+      S2C_OP.USER_MARKET_EXPIRED_NOTICE,
+      "um1",
+      2,
+      1001,
+      1002,
+      0,
+    ]);
+
+    const r279 = new PacketReader(
+      packets.buildS2C279UmSoldNotice("um1", [{ itemSn: 88, price: 1500 }]).toUint8Array(),
+      3,
+    );
+    expect([r279.u16(), r279.str(), r279.u32(), r279.u32(), r279.u32(), r279.remaining]).toEqual([
+      S2C_OP.USER_MARKET_SOLD_NOTICE,
+      "um1",
+      1,
+      88,
+      1500,
+      0,
+    ]);
+
+    expect(ADMIN_HTML).toContain("admin122");
+
+    const store = new GameStore(":memory:");
+    try {
+      const auth = store.authenticateOrRegister("p20RankUser", "pw20", true);
+      if (!auth.ok) throw new Error("auth failed");
+      const ch = auth.characters[0]!;
+      expect(ch.rank_flag).toBe(0);
+      store.recordMatchResult(ch.sn, "win", 300, 200);
+      store.recordMatchResult(ch.sn, "win", 300, 200);
+      const third = store.recordMatchResult(ch.sn, "win", 300, 200)!;
+      expect(third.wins).toBe(3);
+      expect(third.rank_flag).toBe(1);
+      const custom = store.setCharacterRank(ch.sn, 4, 30)!;
+      expect([custom.rank_flag, custom.level]).toEqual([4, 30]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Pass-21 verified S2C builders (15/22/27/28/31/48/57/60/75/76/78/123/188/196/201..203/206/233/234/246/249/262/268/286..288)", () => {
+    const packets = require("../src/server/packets.ts") as typeof import("../src/server/packets.ts");
+    expect(new PacketReader(packets.buildS2C15GuildUserOnly().toUint8Array(), 3).u16()).toBe(
+      S2C_OP.GUILD_USER_ONLY_NOTICE,
+    );
+    const r48 = new PacketReader(packets.buildS2C48ShopRedirect(true, 0x1234, 0x7f000001, 27025).toUint8Array(), 3);
+    expect([r48.u16(), r48.u8(), r48.u8(), r48.u32(), r48.u32(), r48.u16(), r48.remaining]).toEqual([
+      S2C_OP.SHOP_REDIRECT,
+      1,
+      1,
+      0x1234,
+      0x7f000001,
+      27025,
+      0,
+    ]);
+    expect(new PacketReader(packets.buildS2C249ChatNop().toUint8Array(), 3).u16()).toBe(S2C_OP.CHAT_NOP_249);
+    expect(new PacketReader(packets.buildS2C286NexonClubPrompt().toUint8Array(), 3).u16()).toBe(
+      S2C_OP.NEXON_CLUB_DIALOG_PROMPT,
+    );
+    expect(new PacketReader(packets.buildS2C287NexonClubDlg().toUint8Array(), 3).u16()).toBe(S2C_OP.CHAT_STRING_287);
+
+    const r22 = new PacketReader(packets.buildS2C22ChannelNotice(1, 30).toUint8Array(), 3);
+    expect([r22.u16(), r22.u8(), r22.u32(), r22.remaining]).toEqual([
+      S2C_OP.WHISPER_OR_BROADCAST_STATUS,
+      1,
+      30,
+      0,
+    ]);
+    const r27 = new PacketReader(packets.buildS2C27EventFlagNotice(21, "GOLD").toUint8Array(), 3);
+    expect([r27.u16(), r27.u8(), r27.str(), r27.remaining]).toEqual([S2C_OP.EVENT_FLAG_NOTICE, 21, "GOLD", 0]);
+    const r28 = new PacketReader(packets.buildS2C28ChatPopupNotice("提示").toUint8Array(), 3);
+    expect([r28.u16(), r28.str(), r28.remaining]).toEqual([S2C_OP.CHAT_POPUP_NOTICE, "提示", 0]);
+    const r31 = new PacketReader(packets.buildS2C31ChatEventList(["活動A", "活動B"]).toUint8Array(), 3);
+    expect([r31.u16(), r31.u16(), r31.str(), r31.str(), r31.remaining]).toEqual([
+      S2C_OP.CHAT_STRING_LIST,
+      2,
+      "活動A",
+      "活動B",
+      0,
+    ]);
+    const r57 = new PacketReader(
+      packets.buildS2C57EventSchedule([10, 0, 22, 30, 18, 0, 20, 0, 1, 2, 3, 4, 5, 6]).toUint8Array(),
+      3,
+    );
+    expect([r57.u16(), r57.i32(), r57.i32(), r57.i32(), r57.i32(), r57.remaining]).toEqual([
+      S2C_OP.EVENT_SCHEDULE_TABLE,
+      10,
+      0,
+      22,
+      30,
+      40,
+    ]);
+    const r60 = new PacketReader(packets.buildS2C60ConfigKvSync([{ id: 7, val: "on" }]).toUint8Array(), 3);
+    expect([r60.u16(), r60.u32(), r60.u32(), r60.str(), r60.remaining]).toEqual([S2C_OP.CONFIG_KV_SYNC, 1, 7, "on", 0]);
+    const r75 = new PacketReader(packets.buildS2C75UserRefreshTrigger([{ id: 3, val: "v" }]).toUint8Array(), 3);
+    expect([r75.u16(), r75.u32(), r75.u32(), r75.str(), r75.remaining]).toEqual([
+      S2C_OP.USER_REFRESH_TRIGGER,
+      1,
+      3,
+      "v",
+      0,
+    ]);
+    const r76 = new PacketReader(packets.buildS2C76ChannelVersionCheck(2026).toUint8Array(), 3);
+    expect([r76.u16(), r76.u32(), r76.remaining]).toEqual([S2C_OP.CHANNEL_VERSION_CHECK, 2026, 0]);
+    const r78 = new PacketReader(packets.buildS2C78PresetNameList([{ slot: 2, val: 9, name: "P2" }]).toUint8Array(), 3);
+    expect([r78.u16(), r78.u32(), r78.u8(), r78.u32(), r78.str(), r78.remaining]).toEqual([
+      S2C_OP.PRESET_NAME_LIST,
+      1,
+      2,
+      9,
+      "P2",
+      0,
+    ]);
+    const r123 = new PacketReader(packets.buildS2C123StageSlotFlags([{ localSlot: 1, val: 4 }]).toUint8Array(), 3);
+    expect([r123.u16(), r123.u8(), r123.u8(), r123.u8(), r123.remaining]).toEqual([
+      S2C_OP.STAGE_SLOT_FLAGS,
+      1,
+      1,
+      4,
+      0,
+    ]);
+
+    const r188 = new PacketReader(
+      packets
+        .buildS2C188ItemStatTable([
+          [
+            {
+              sn: 77,
+              char_sn: 1,
+              item_id: 2001,
+              slot_type: 2,
+              part_slot: 1,
+              equipped: 1,
+              qty: 5,
+              expires_at_ms: 0,
+              meta: "m",
+            },
+          ],
+        ])
+        .toUint8Array(),
+      3,
+    );
+    expect([r188.u16(), r188.u8(), r188.u32(), r188.u32()]).toEqual([S2C_OP.ITEM_STAT_TABLE, 1, 1, 2001]);
+
+    const r196 = new PacketReader(
+      packets.buildS2C196CharEquipLookup([[{ itemId: 1001, label: "帽子" }]]).toUint8Array(),
+      3,
+    );
+    expect([r196.u16(), r196.u8(), r196.u32(), r196.str()]).toEqual([S2C_OP.CHAR_EQUIP_LOOKUP_TABLE, 1, 1001, "帽子"]);
+
+    const r201 = new PacketReader(packets.buildS2C201ShopPopupNotice(1, 10, 20).toUint8Array(), 3);
+    expect([r201.u16(), r201.u8(), r201.u32(), r201.u32(), r201.remaining]).toEqual([
+      S2C_OP.SHOP_POPUP_NOTICE,
+      1,
+      10,
+      20,
+      0,
+    ]);
+    const r202 = new PacketReader(packets.buildS2C202ShopMyPageStatus(2, 50, 60).toUint8Array(), 3);
+    expect([r202.u16(), r202.u8(), r202.u32(), r202.u32(), r202.remaining]).toEqual([
+      S2C_OP.SHOP_MY_PAGE_STATUS,
+      2,
+      50,
+      60,
+      0,
+    ]);
+    const r203 = new PacketReader(
+      packets
+        .buildS2C203InventoryDelta([
+          [{ kind: 201, itemId: 2002, qtyOrVal: 3, isReceive: true, extra: 1, senderOrTarget: "GM", extraText: "活動" }],
+        ])
+        .toUint8Array(),
+      3,
+    );
+    expect([
+      r203.u16(),
+      r203.u8(),
+      r203.u8(),
+      r203.u8(),
+      r203.u32(),
+      r203.u32(),
+      r203.u8(),
+      r203.u16(),
+      r203.str(),
+      r203.str(),
+      r203.remaining,
+    ]).toEqual([S2C_OP.INVENTORY_INCREMENTAL_DELTA, 1, 1, 201, 2002, 3, 1, 1, "GM", "活動", 0]);
+
+    const r206 = new PacketReader(
+      packets.buildS2C206StageClearScriptSync([{ id: 5, a: 1, b: 2, script: "wave1" }]).toUint8Array(),
+      3,
+    );
+    expect(r206.u16()).toBe(S2C_OP.STAGE_CLEAR_SCRIPT_SYNC);
+    const ss206 = new SmartBodyReader(unpackSmartStream(r206.smartStream()));
+    expect([ss206.u16(), ss206.u32(), ss206.u32(), ss206.u32(), ss206.str(), ss206.remaining]).toEqual([
+      1,
+      5,
+      1,
+      2,
+      "wave1",
+      0,
+    ]);
+
+    const r233 = new PacketReader(packets.buildS2C233SchoolZzangNotice("stu1", true, 3).toUint8Array(), 3);
+    expect([r233.u16(), r233.str(), r233.u8(), r233.u8(), r233.remaining]).toEqual([
+      S2C_OP.CHAT_STATUS_233,
+      "stu1",
+      1,
+      3,
+      0,
+    ]);
+    const r234 = new PacketReader(packets.buildS2C234ChatStatus234("alpha99", 1).toUint8Array(), 3);
+    expect([r234.u16(), r234.str(), r234.u32(), r234.remaining]).toEqual([
+      S2C_OP.CHAT_USER_STATUS_234,
+      "alpha99",
+      1,
+      0,
+    ]);
+    const r246 = new PacketReader(packets.buildS2C246NewMailFlag(true).toUint8Array(), 3);
+    expect([r246.u16(), r246.u8(), r246.remaining]).toEqual([S2C_OP.MESSENGER_FLAG_246, 1, 0]);
+    const r262 = new PacketReader(packets.buildS2C262ShopExtraList([{ slot: 0, val: 88, name: "EX" }]).toUint8Array(), 3);
+    expect([r262.u16(), r262.u32(), r262.u8(), r262.u32(), r262.str(), r262.remaining]).toEqual([
+      S2C_OP.SHOP_EXTRA_LIST_262,
+      1,
+      0,
+      88,
+      "EX",
+      0,
+    ]);
+    const r268 = new PacketReader(
+      packets.buildS2C268StageTripleStatList([[{ a: 1, b: 2, c: 3 }]]).toUint8Array(),
+      3,
+    );
+    expect([r268.u16(), r268.u8(), r268.u32(), r268.u32(), r268.u32(), r268.u32(), r268.remaining]).toEqual([
+      S2C_OP.STAGE_TRIPLE_STAT_LIST,
+      1,
+      1,
+      1,
+      2,
+      3,
+      0,
+    ]);
+    const r288 = new PacketReader(packets.buildS2C288ToggleItemUnlimited().toUint8Array(), 3);
+    expect([r288.u16(), r288.remaining]).toEqual([S2C_OP.CHAT_DETAIL_288, 0]);
+  });
+
+  test("Pass 22: remaining 9 S2C builders (52, 59, 63, 72, 87, 120, 129, 131, 197) achieve 229/229 S2C_OP coverage & Admin HTML parity", async () => {
+    const packets = await import("../src/server/packets.ts");
+
+    const r52 = new PacketReader(packets.buildS2C52ServerParamSync(7, 99).toUint8Array(), 3);
+    expect([r52.u16(), r52.u32(), r52.u32(), r52.remaining]).toEqual([S2C_OP.SERVER_PARAM_SYNC_52, 7, 99, 0]);
+
+    const r59 = new PacketReader(packets.buildS2C59LoginAlert("維護中", 2).toUint8Array(), 3);
+    expect([r59.u16(), r59.u8(), r59.str(), r59.remaining]).toEqual([S2C_OP.LOGIN_ALERT_MESSAGE, 2, "維護中", 0]);
+
+    for (const [fn, expectedOp] of [
+      [packets.buildS2C63DefaultItemTable, S2C_OP.DEFAULT_ITEM_TABLE],
+      [packets.buildS2C197ItemTemplateTable, S2C_OP.ITEM_TEMPLATE_TABLE_197],
+    ] as const) {
+      const rTbl = new PacketReader(
+        fn(
+          [
+            {
+              itemId: 5001,
+              itemType: 2,
+              name: "藍色水球",
+              paramA: 30,
+              paramB: 1000,
+              paramC: 1,
+              desc: "測試",
+              priceFlag: 5,
+              subVal: 1,
+            },
+          ],
+          false,
+        ).toUint8Array(),
+        3,
+      );
+      expect([
+        rTbl.u16(),
+        rTbl.u16(),
+        rTbl.u32(),
+        rTbl.u8(),
+        rTbl.str(),
+        rTbl.u32(),
+        rTbl.u32(),
+        rTbl.u32(),
+        rTbl.str(),
+        rTbl.u16(),
+        rTbl.u8(),
+        rTbl.remaining,
+      ]).toEqual([expectedOp, 1, 5001, 2, "藍色水球", 30, 1000, 1, "測試", 5, 1, 0]);
+
+      const rFeat28 = new PacketReader(
+        fn([{ itemId: 5002, itemType: 3, name: "Hat", feat28Flag: 7 }], true).toUint8Array(),
+        3,
+      );
+      rFeat28.u16();
+      expect([rFeat28.u16(), rFeat28.u32(), rFeat28.u8(), rFeat28.str()]).toEqual([1, 5002, 3, "Hat"]);
+      rFeat28.u32();
+      rFeat28.u32();
+      rFeat28.u32();
+      rFeat28.str();
+      expect([rFeat28.u16(), rFeat28.u8(), rFeat28.u8(), rFeat28.remaining]).toEqual([0, 0, 7, 0]);
+    }
+
+    const r72 = new PacketReader(packets.buildS2C72InteractionInvite(3, "friend1", 1).toUint8Array(), 3);
+    expect([r72.u16(), r72.u8(), r72.str(), r72.u8(), r72.remaining]).toEqual([
+      S2C_OP.INTERACTION_INVITE_DISPATCH,
+      3,
+      "friend1",
+      1,
+      0,
+    ]);
+
+    const r87 = new PacketReader(
+      packets
+        .buildS2C87GuildTeamScores([
+          { teamId: 0, wins: 12, losses: 3 },
+          { teamId: 1, wins: 9, losses: 6 },
+        ])
+        .toUint8Array(),
+      3,
+    );
+    expect([
+      r87.u16(),
+      r87.u32(),
+      r87.u32(),
+      r87.u32(),
+      r87.u32(),
+      r87.u32(),
+      r87.u32(),
+      r87.u32(),
+      r87.remaining,
+    ]).toEqual([S2C_OP.GUILD_TEAM_SCORES, 2, 0, 12, 3, 1, 9, 6, 0]);
+
+    const cases120: Array<{ payload: Parameters<typeof packets.buildS2C120ChatSlotNotice>[0]; readTail: (r: PacketReader) => unknown[] }> = [
+      { payload: { kind: 0, message: "直達通知" }, readTail: (r) => [r.str()] },
+      { payload: { kind: 1, pct: 200 }, readTail: (r) => [r.u16()] },
+      { payload: { kind: 2, bonus: 150, localSlot: 0 }, readTail: (r) => [r.u16(), r.u8()] },
+      { payload: { kind: 3, pct: 50 }, readTail: (r) => [r.u16()] },
+      { payload: { kind: 4 }, readTail: () => [] },
+      { payload: { kind: 5, bonus: 75, localSlot: 1 }, readTail: (r) => [r.u16(), r.u8()] },
+      { payload: { kind: 6 }, readTail: () => [] },
+      { payload: { kind: 7, bonus: 300, localSlot: 0 }, readTail: (r) => [r.u16(), r.u8()] },
+      { payload: { kind: 8, bonus: 500, localSlot: 0, bossName: "章魚王" }, readTail: (r) => [r.u16(), r.u8(), r.str()] },
+      { payload: { kind: 9, bonus: 250, localSlot: 1 }, readTail: (r) => [r.u16(), r.u16()] },
+    ];
+    for (const c of cases120) {
+      const r120 = new PacketReader(packets.buildS2C120ChatSlotNotice(c.payload).toUint8Array(), 3);
+      expect(r120.u16()).toBe(S2C_OP.CHAT_SLOT_NOTICE);
+      expect(r120.u8()).toBe(c.payload.kind);
+      c.readTail(r120);
+      expect(r120.remaining).toBe(0);
+    }
+
+    const r129 = new PacketReader(
+      packets
+        .buildS2C129ExchangeEquipList([
+          { equips: [{ partSlot: 1, itemId: 101 }], stocks: [], f1: 1, f2: 2, f3: 3, val33: 0, extras: [] },
+          { equips: [], stocks: [], f1: 0, f2: 0, f3: 0, val33: 5, extras: [] },
+        ])
+        .toUint8Array(),
+      3,
+    );
+    expect(r129.u16()).toBe(S2C_OP.EXCHANGE_EQUIP_LIST);
+    const accA = readSlotAccessoryPacket(r129);
+    const accB = readSlotAccessoryPacket(r129);
+    expect(accA.equips).toEqual([{ partSlot: 1, itemId: 101 }]);
+    expect(accB.val33).toBe(5);
+    expect(r129.remaining).toBe(0);
+
+    const r131 = new PacketReader(packets.buildS2C131Event2004Notice("evUser1").toUint8Array(), 3);
+    expect([r131.u16(), r131.str(), r131.remaining]).toEqual([S2C_OP.EVENT_2004_NOTICE, "evUser1", 0]);
+
+    // 229 / 229 S2C_OP & 181 / 181 C2S_OP coverage invariant
+    const srvCode = readdirSync("src/server", { recursive: true })
+      .filter((f): f is string => typeof f === "string" && f.endsWith(".ts"))
+      .map((f) => readFileSync(`src/server/${f}`, "utf8"))
+      .join("\n");
+    const unusedS2C = Object.keys(S2C_OP).filter((k) => !srvCode.includes(`S2C_OP.${k}`));
+    expect(unusedS2C).toEqual([]);
+    const unusedC2S = Object.keys(C2S_OP).filter((k) => !srvCode.includes(`C2S_OP.${k}`));
+    expect(unusedC2S).toEqual([]);
+
+    // Admin HTML covers every REST route in admin.ts (including /api/slot_percent, /api/notice_ids, JSON inspection)
+    const adminTs = readFileSync("src/server/admin.ts", "utf8");
+    const apiRoutes = [...new Set([...adminTs.matchAll(/case\s+"(\/api\/[^"]+)":/g)].map((m) => m[1]!))];
+    expect(apiRoutes.length).toBeGreaterThanOrEqual(18);
+    for (const route of apiRoutes) {
+      expect(ADMIN_HTML).toContain(route);
+    }
+    expect(ADMIN_HTML).toContain('value="slot120"');
+  });
+
+  test("Pass 24: START_STATUS matches CA.exe sub_4D9F26/sub_4D47D5 codes & buildS2C112StartStatus", async () => {
+    const packets = await import("../src/server/packets.ts");
+    expect([
+      START_STATUS.STARTING,
+      START_STATUS.CANT_DECIDE_MAP,
+      START_STATUS.ALL_MUST_READY,
+      START_STATUS.SMALL_PLAYER_NO,
+      START_STATUS.DONT_HAVE_ENTER_CHANNEL_ITEM_START,
+    ]).toEqual([0, 1, 2, 3, 18]);
+
+    for (const code of [
+      START_STATUS.STARTING,
+      START_STATUS.CANT_DECIDE_MAP,
+      START_STATUS.ALL_MUST_READY,
+      START_STATUS.IS_NOT_GRADE_OK,
+      START_STATUS.DONT_HAVE_ENTER_CHANNEL_ITEM_START,
+    ]) {
+      const r = new PacketReader(packets.buildS2C112StartStatus(code).toUint8Array(), 3);
+      expect([r.u16(), r.u8(), r.remaining]).toEqual([S2C_OP.ROOM_START_STATUS, code, 0]);
+    }
+  });
+
+  test("Pass 25: mannerFlag, S2C 153/191/251/254 slot precision & RoomManager joiner sync", async () => {
+    const packets = await import("../src/server/packets.ts");
+    const { RoomManager } = await import("../src/server/rooms.ts");
+    const { ClientSession } = await import("../src/server/session.ts");
+    const { GameStore } = await import("../src/db/store.ts");
+
+    const r153 = new PacketReader(packets.buildS2C153MatchReturn(1, 1).toUint8Array(), 3);
+    expect([r153.u16(), r153.u8(), r153.u8(), r153.remaining]).toEqual([S2C_OP.GAME_RETURN_TO_ROOM, 1, 1, 0]);
+
+    const r191 = new PacketReader(packets.buildS2C191BannedByHack(1).toUint8Array(), 3);
+    expect([r191.u16(), r191.u8(), r191.remaining]).toEqual([S2C_OP.MUTE_OR_REPORT_SLOT_ACK, 1, 0]);
+
+    const r251 = new PacketReader(packets.buildS2C251CoupleProposal(1, "p1", "hi", 1).toUint8Array(), 3);
+    expect([r251.u16(), r251.u8(), r251.str(), r251.str(), r251.u8(), r251.remaining]).toEqual([
+      S2C_OP.COUPLE_PROPOSAL_RECEIVED,
+      1,
+      "p1",
+      "hi",
+      1,
+      0,
+    ]);
+
+    const r254 = new PacketReader(packets.buildS2C254CoupleDivorce(1).toUint8Array(), 3);
+    expect([r254.u16(), r254.u8(), r254.remaining]).toEqual([S2C_OP.COUPLE_DIVORCE_NOTICE, 1, 0]);
+
+    const st = new GameStore(":memory:");
+    try {
+      const hostCh = st.createAccountWithCharacter("p25u1", "pw", "P25U1").characters[0]!;
+      const joinCh = st.createAccountWithCharacter("p25u2", "pw", "P25U2").characters[0]!;
+      const sentJoiner: PacketWriter[] = [];
+      const dummySock = { remoteAddress: "127.0.0.1", write: () => 0, end: () => {} } as never;
+      const noopCb = { onFrame: () => {}, onClose: () => {} };
+      const hostSess = new ClientSession(1, "channel", dummySock, noopCb);
+      hostSess.sendPacket = () => {};
+      hostSess.activeChar = hostCh;
+      hostSess.localChars = [hostCh];
+      const joinSess = new ClientSession(2, "channel", dummySock, noopCb);
+      joinSess.sendPacket = (pkt: PacketWriter) => {
+        sentJoiner.push(pkt);
+      };
+      joinSess.activeChar = joinCh;
+      joinSess.localChars = [joinCh];
+
+      const sessById = new Map([
+        [hostSess.id, hostSess],
+        [joinSess.id, joinSess],
+      ]);
+      const rmMgr = new RoomManager(
+        st,
+        () => [hostSess, joinSess],
+        (id) => sessById.get(id),
+        () => ["m0", "m1", "m2"],
+      );
+      const rm = rmMgr.createRoom(hostSess, {
+        title: "M",
+        password: "",
+        mannerFlag: true,
+        mode: 0,
+        ruleFlags: 9,
+      })!;
+      expect(rm.mannerFlag).toBe(true);
+      rm.slots[6]!.open = false;
+      rm.mapId = 1;
+      rmMgr.joinRoom(joinSess, rm, "");
+      rmMgr.sendRoomMembersToJoiner(joinSess, rm);
+      const ops = sentJoiner.map((w) => {
+        const r = new PacketReader(w.toUint8Array(), 3);
+        return r.u16();
+      });
+      expect(ops).toContain(S2C_OP.ROOM_SLOT_OPEN_MASK);
+      expect(ops).toContain(S2C_OP.ROOM_MAP_CHANGE);
+    } finally {
+      st.close();
+    }
+  });
+
+  test("Pass 26: RoomManager.leaveRoom 2P host promotion marks both 2P slots ready and broadcasts S2C 104", async () => {
+    const { RoomManager } = await import("../src/server/rooms.ts");
+    const { ClientSession } = await import("../src/server/session.ts");
+    const { GameStore } = await import("../src/db/store.ts");
+
+    const st = new GameStore(":memory:");
+    try {
+      const hCh = st.createAccountWithCharacter("p26h", "pw", "P26H").characters[0]!;
+      const gMain = st.createAccountWithCharacter("p26g", "pw", "P26G1").characters[0]!;
+      const gPart = st.ensureSecondaryChar(gMain.account_id)!;
+      const obsCh = st.createAccountWithCharacter("p26o", "pw", "P26O").characters[0]!;
+
+      const obsSent: PacketWriter[] = [];
+      const dummySock = { remoteAddress: "127.0.0.1", write: () => 0, end: () => {} } as never;
+      const noopCb = { onFrame: () => {}, onClose: () => {} };
+
+      const hostSess = new ClientSession(1, "channel", dummySock, noopCb);
+      hostSess.sendPacket = () => {};
+      hostSess.activeChar = hCh;
+      hostSess.localChars = [hCh];
+
+      const gSess = new ClientSession(2, "channel", dummySock, noopCb);
+      gSess.sendPacket = () => {};
+      gSess.activeChar = gMain;
+      gSess.localChars = [gMain, gPart];
+
+      const obsSess = new ClientSession(3, "channel", dummySock, noopCb);
+      obsSess.sendPacket = (pkt: PacketWriter) => {
+        obsSent.push(pkt);
+      };
+      obsSess.activeChar = obsCh;
+      obsSess.localChars = [obsCh];
+
+      const sessById = new Map([
+        [hostSess.id, hostSess],
+        [gSess.id, gSess],
+        [obsSess.id, obsSess],
+      ]);
+      const rmMgr = new RoomManager(
+        st,
+        () => [hostSess, gSess, obsSess],
+        (id) => sessById.get(id),
+        () => ["m0"],
+      );
+      const rm = rmMgr.createRoom(hostSess, {
+        title: "P26_2P_PROMO",
+        password: "",
+        mannerFlag: false,
+        mode: 0,
+      })!;
+      expect(rmMgr.joinRoom(gSess, rm, "")).toEqual({ ok: true, slotIndex: 1 });
+      expect(rmMgr.joinRoom(obsSess, rm, "")).toEqual({ ok: true, slotIndex: 3 });
+
+      obsSent.length = 0;
+      rmMgr.leaveRoom(hostSess, 0);
+
+      expect(rm.hostSlot).toBe(1);
+      expect(rm.slots[1]!.ready).toBe(true);
+      expect(rm.slots[2]!.ready).toBe(true);
+      expect(rm.slots[1]!.avatar.isHost).toBe(true);
+      expect(rm.slots[1]!.avatar.readyOrStateBit).toBe(0);
+      expect(rm.slots[2]!.avatar.isHost).toBe(false);
+      expect(rm.slots[2]!.avatar.readyOrStateBit).toBe(1);
+
+      const s104s = obsSent
+        .map((w) => new PacketReader(w.toUint8Array(), 3))
+        .filter((r) => r.u16() === S2C_OP.ROOM_SLOT_AVATAR)
+        .map((r) => {
+          const slot = r.u8();
+          const flags = r.raw(3)[0]!;
+          return { slot, flags };
+        });
+      expect(s104s.length).toBe(2);
+      expect(s104s[0]!.slot).toBe(1);
+      expect(s104s[0]!.flags & 0x07).toBe(0x02);
+      expect(s104s[1]!.slot).toBe(2);
+      expect(s104s[1]!.flags & 0x07).toBe(0x04);
+    } finally {
+      st.close();
+    }
+  });
+
+  test("Pass 27: finalizeMatch preserves 2P host partner readyOrStateBit=1 & SuperChief/BanReflex resolves 2P partner slot", async () => {
+    const { ClientSession } = await import("../src/server/session.ts");
+    const { RoomManager } = await import("../src/server/rooms.ts");
+    const { GameStore } = await import("../src/db/store.ts");
+    const { VOTE_KICK_STATUS } = await import("../src/protocol/opcodes.ts");
+
+    const st = new GameStore(":memory:");
+    try {
+      const hRes = st.createAccountWithCharacter("p27h", "pw", "P27H1");
+      const hMain = hRes.characters[0]!;
+      const hPart = st.ensureSecondaryChar(hRes.account.id)!;
+      const gRes = st.createAccountWithCharacter("p27g", "pw", "P27G1");
+      const gMain = gRes.characters[0]!;
+      const gPart = st.ensureSecondaryChar(gRes.account.id)!;
+
+      const scItem = st.grantItemToChar(gMain.sn, 9001, 1, 30)!;
+      st.updateInventoryMeta(gMain.sn, scItem.sn, "SuperChief");
+      const brItem = st.grantItemToChar(hPart.sn, 9002, 1, 30)!;
+      st.updateInventoryMeta(hPart.sn, brItem.sn, "BanReflex");
+
+      const hSent: PacketWriter[] = [];
+      const dummySock = { remoteAddress: "127.0.0.1", write: () => 0, end: () => {} } as unknown as ConstructorParameters<
+        typeof ClientSession
+      >[2];
+      const noopCb = { onFrame: () => {}, onClose: () => {} };
+
+      const hSess = new ClientSession(1, "channel", dummySock, noopCb);
+      hSess.sendPacket = (pkt: PacketWriter) => {
+        hSent.push(pkt);
+      };
+      hSess.activeChar = hMain;
+      hSess.localChars = [hMain, hPart];
+
+      const gSess = new ClientSession(2, "channel", dummySock, noopCb);
+      gSess.sendPacket = () => {};
+      gSess.activeChar = gMain;
+      gSess.localChars = [gMain, gPart];
+
+      const sessById = new Map([
+        [hSess.id, hSess],
+        [gSess.id, gSess],
+      ]);
+      const rmMgr = new RoomManager(
+        st,
+        () => [hSess, gSess],
+        (id) => sessById.get(id),
+        () => ["m0"],
+      );
+      rmMgr.matchReturnDelayMs = 0;
+
+      const rm = rmMgr.createRoom(hSess, { title: "P27_FIN", password: "", mannerFlag: false, mode: 0 })!;
+      expect(rmMgr.joinRoom(gSess, rm, "")).toEqual({ ok: true, slotIndex: 2 });
+
+      // SuperChief targeting host's 2P partner (hPart) resolves victim nick = P27H2 and honors hPart's BanReflex
+      hSent.length = 0;
+      expect(rmMgr.requestKickOrVote(gSess, hPart.sn, true)).toBeNull();
+      const r111 = hSent
+        .map((w) => new PacketReader(w.toUint8Array(), 3))
+        .find((r) => r.u16() === S2C_OP.ROOM_VOTE_KICK_STATUS)!;
+      expect([r111.u8(), r111.str()]).toEqual([VOTE_KICK_STATUS.BAN_REFLECT, hPart.nick]);
+
+      // Start match, eliminate guest slots 2 and 3 -> finalizeMatch preserves slot 1 readyOrStateBit=1 (0x04)
+      rmMgr.startMatch(hSess);
+      rmMgr.markPlayerLoaded(hSess);
+      rmMgr.markPlayerLoaded(gSess);
+      rmMgr.reportPlayerDeath(hSess, 2);
+      rmMgr.reportPlayerDeath(hSess, 3);
+
+      expect(rm.slots[0]!.ready).toBe(true);
+      expect(rm.slots[0]!.avatar.isHost).toBe(true);
+      expect(rm.slots[0]!.avatar.readyOrStateBit).toBe(0);
+      expect(rm.slots[1]!.ready).toBe(true);
+      expect(rm.slots[1]!.avatar.isHost).toBe(false);
+      expect(rm.slots[1]!.avatar.readyOrStateBit).toBe(1);
+      expect(rm.slots[2]!.ready).toBe(false);
+      expect(rm.slots[2]!.avatar.readyOrStateBit).toBe(0);
+    } finally {
+      st.close();
+    }
+  });
+
+  test("Pass 28: submitVoteKick 2P BanReflex, multi-char queueRankNotice, and Rabbit Catch slot/0xffff parity", async () => {
+    const { ClientSession } = await import("../src/server/session.ts");
+    const { RoomManager } = await import("../src/server/rooms.ts");
+    const { GameStore } = await import("../src/db/store.ts");
+    const { RABBIT_CATCH_SUB_OP, ROOM_MODE, VOTE_KICK_STATUS } = await import("../src/protocol/opcodes.ts");
+
+    const st = new GameStore(":memory:");
+    try {
+      const aRes = st.createAccountWithCharacter("p28a", "pw", "P28A1");
+      const aMain = aRes.characters[0]!;
+      const aPart = st.ensureSecondaryChar(aRes.account.id)!;
+      const bRes = st.createAccountWithCharacter("p28b", "pw", "P28B1");
+      const bMain = bRes.characters[0]!;
+      const cRes = st.createAccountWithCharacter("p28c", "pw", "P28C1");
+      const cMain = cRes.characters[0]!;
+
+      // Give aMain 2 wins so 3rd win advances rank_flag (0 -> 1); give aPart 2 wins too!
+      st.recordMatchResult(aMain.sn, "win", 0, 0);
+      st.recordMatchResult(aMain.sn, "win", 0, 0);
+      st.recordMatchResult(aPart.sn, "win", 0, 0);
+      st.recordMatchResult(aPart.sn, "win", 0, 0);
+
+      // Give aPart (2P partner!) BanReflex item while aMain does NOT have BanReflex
+      const brItem = st.grantItemToChar(aPart.sn, 9002, 1, 30)!;
+      st.updateInventoryMeta(aPart.sn, brItem.sn, "BanReflex");
+
+      const sentA: PacketWriter[] = [];
+      const dummySock = { remoteAddress: "127.0.0.1", write: () => 0, end: () => {} } as unknown as ConstructorParameters<
+        typeof ClientSession
+      >[2];
+      const noopCb = { onFrame: () => {}, onClose: () => {} };
+
+      const aSess = new ClientSession(10, "channel", dummySock, noopCb);
+      aSess.sendPacket = (pkt) => sentA.push(pkt);
+      aSess.activeChar = aMain;
+      aSess.localChars = [aMain, aPart];
+
+      const bSess = new ClientSession(11, "channel", dummySock, noopCb);
+      bSess.sendPacket = () => {};
+      bSess.activeChar = bMain;
+      bSess.localChars = [bMain];
+
+      const cSess = new ClientSession(12, "channel", dummySock, noopCb);
+      cSess.sendPacket = () => {};
+      cSess.activeChar = cMain;
+      cSess.localChars = [cMain];
+
+      // 1. ClientSession.queueRankNotice preserves distinct charIds & coalesces same charId cleanly
+      aSess.queueRankNotice({ charId: aMain.char_id, newGrade: 2, prevGrade: 0, delta: 2, direction: 1 });
+      aSess.queueRankNotice({ charId: aPart.char_id, newGrade: 1, prevGrade: 0, delta: 1, direction: 1 });
+      aSess.queueRankNotice({ charId: aMain.char_id, newGrade: 3, prevGrade: 2, delta: 1, direction: 1 });
+      expect(aSess.pendingRankNotices).toEqual([
+        { charId: aMain.char_id, newGrade: 3, prevGrade: 0, delta: 3, direction: 1 },
+        { charId: aPart.char_id, newGrade: 1, prevGrade: 0, delta: 1, direction: 1 },
+      ]);
+      aSess.queueRankNotice({ charId: aPart.char_id, newGrade: 0, prevGrade: 1, delta: -1, direction: -1 });
+      expect(aSess.pendingRankNotices).toEqual([
+        { charId: aMain.char_id, newGrade: 3, prevGrade: 0, delta: 3, direction: 1 },
+      ]);
+      aSess.pendingRankNotices = [];
+
+      const sessById = new Map([
+        [aSess.id, aSess],
+        [bSess.id, bSess],
+        [cSess.id, cSess],
+      ]);
+      const rmMgr = new RoomManager(
+        st,
+        () => [aSess, bSess, cSess],
+        (id) => sessById.get(id),
+        () => ["m0"],
+      );
+      rmMgr.matchReturnDelayMs = 0;
+
+      // 2. Vote-kick (without SuperChief, non-host cSess initiator!) against 2P partner aPart honors aPart's BanReflex on majority vote
+      const rm = rmMgr.createRoom(bSess, { title: "P28_VK", password: "", mannerFlag: false, mode: ROOM_MODE.RABBIT_CATCH })!;
+      expect(rmMgr.joinRoom(aSess, rm, "")).toEqual({ ok: true, slotIndex: 1 });
+      expect(rmMgr.joinRoom(cSess, rm, "")).toEqual({ ok: true, slotIndex: 3 });
+
+      sentA.length = 0;
+      expect(rmMgr.requestKickOrVote(cSess, aPart.sn, false)).toBeNull();
+      const kickedOnMajority = rmMgr.submitVoteKick(bSess, aPart.sn, true);
+      expect(kickedOnMajority).toBeNull();
+      expect(aSess.roomSn).toBe(rm.roomSn);
+      const reflect111 = sentA
+        .map((w) => new PacketReader(w.toUint8Array(), 3))
+        .find((r) => r.u16() === S2C_OP.ROOM_VOTE_KICK_STATUS);
+      expect(reflect111).toBeDefined();
+      expect([reflect111!.u8(), reflect111!.str()]).toEqual([VOTE_KICK_STATUS.BAN_REFLECT, aPart.nick]);
+
+      // 3. Rabbit Catch: CATCH with val1 = 2 (aPart's 2P slot!) credits slot 2 & its team; val1 = 0xffff releases cleanly
+      rmMgr.setReady(aSess, true);
+      rmMgr.setReady(cSess, true);
+      rmMgr.startMatch(bSess);
+      rmMgr.markPlayerLoaded(bSess);
+      rmMgr.markPlayerLoaded(aSess);
+      rmMgr.markPlayerLoaded(cSess);
+
+      sentA.length = 0;
+      rmMgr.handleRabbitAction(aSess, RABBIT_CATCH_SUB_OP.CATCH, 99, 2, 4, 5);
+      const r155 = sentA
+        .map((w) => new PacketReader(w.toUint8Array(), 3))
+        .find((r) => r.u16() === S2C_OP.RABBIT_CATCH_SCORES)!;
+      const aPartTeam = rm.slots[2]!.team & 1;
+      expect([r155.u16(), r155.u16(), r155.u16(), r155.u16(), r155.u16()]).toEqual([
+        2,
+        1,
+        RABBIT_CATCH_SUB_OP.CATCH,
+        aPartTeam,
+        1,
+      ]);
+
+      sentA.length = 0;
+      rmMgr.handleRabbitAction(aSess, RABBIT_CATCH_SUB_OP.CATCH, 99, 0xffff, 6, 7);
+      expect(sentA.some((w) => new PacketReader(w.toUint8Array(), 3).u16() === S2C_OP.RABBIT_CATCH_SCORES)).toBe(false);
+      expect(rm.rabbitState!.holderByRabbitId.has(99)).toBe(false);
+
+      // 4. Dual win in forceEndMatch queues BOTH aMain and aPart rank promotion notices (not overwritten!)
+      rmMgr.setColorAndTeam(bSess, 0);
+      rmMgr.setColorAndTeam(cSess, 0);
+      rm.slots[1]!.team = 1;
+      rm.slots[2]!.team = 1;
+      rmMgr.forceEndMatch(rm, 1);
+      expect(aSess.pendingRankNotices.map((n) => [n.charId, n.prevGrade, n.newGrade])).toEqual([
+        [aMain.char_id, 0, 1],
+        [aPart.char_id, 0, 1],
+      ]);
+    } finally {
+      st.close();
+    }
+  });
+
+  test("Pass 32: CA.exe TW parity (S2C 25 channelKind!=128 vs 128, S2C 234 str+u32, S2C 288 empty, S2C 135 IP byte orders)", async () => {
+    const packets = await import("../src/server/packets.ts");
+    const { ipv4ToUint32, ipv4ToUint32Net } = await import("../src/config.ts");
+
+    // 1. S2C 25 (`sub_4C7D37`): normal/ladder channel (`sub_59DBD9()!=128`) vs Exchange (`==128`)
+    const r25Norm = new PacketReader(packets.buildS2C25RoomInvite(5, 1002, "邀請者", "pw123").toUint8Array(), 3);
+    expect([r25Norm.u16(), r25Norm.u16(), r25Norm.u32(), r25Norm.str(), r25Norm.str(), r25Norm.remaining]).toEqual([
+      S2C_OP.ROOM_INVITE_RECEIVED,
+      5,
+      1002,
+      "邀請者",
+      "pw123",
+      0,
+    ]);
+
+    const r25Ex = new PacketReader(
+      packets.buildS2C25RoomInvite(5, 1002, "邀請者", "pw123", 4, 0, true).toUint8Array(),
+      3,
+    );
+    expect([
+      r25Ex.u16(),
+      r25Ex.u16(),
+      r25Ex.u32(),
+      r25Ex.str(),
+      r25Ex.u8(),
+      r25Ex.str(),
+      r25Ex.u8(),
+      r25Ex.remaining,
+    ]).toEqual([S2C_OP.ROOM_INVITE_RECEIVED, 5, 1002, "邀請者", 0, "pw123", 4, 0]);
+
+    // 2. S2C 234 (`CChatStage::sub_4A84B5`): str charId + u32 val
+    const r234 = new PacketReader(packets.buildS2C234ChatStatus234("twHero", 0x1234).toUint8Array(), 3);
+    expect([r234.u16(), r234.str(), r234.u32(), r234.remaining]).toEqual([
+      S2C_OP.CHAT_USER_STATUS_234,
+      "twHero",
+      0x1234,
+      0,
+    ]);
+
+    // 3. S2C 288 (`CChatStage` ToggleItemUnlimited): 0 payload bytes
+    const r288 = new PacketReader(packets.buildS2C288ToggleItemUnlimited().toUint8Array(), 3);
+    expect([r288.u16(), r288.remaining]).toEqual([S2C_OP.CHAT_DETAIL_288, 0]);
+
+    // 4. S2C 135 (`sub_4F2065`): relayIp is net-order (`htonl` in CA.exe), peer slot IPs are host-order
+    const r135 = new PacketReader(
+      packets
+        .buildS2C135GameInit(0xdeadbeef, 180, 150, ipv4ToUint32Net("10.20.30.40"), 27021, 0, [
+          { ipHostOrder: ipv4ToUint32("192.168.1.5"), port: 31000 },
+        ])
+        .toUint8Array(),
+      3,
+    );
+    expect(r135.u16()).toBe(S2C_OP.GAME_INIT_SYNC);
+    expect(r135.u32()).toBe(0xdeadbeef);
+    r135.u32();
+    r135.u32();
+    r135.u32();
+    r135.u32();
+    expect(r135.u8()).toBe(0);
+    expect(r135.u32()).toBe(0x281e140a); // 10.20.30.40 network order
+    expect(r135.u16()).toBe(27021);
+    expect(r135.u8()).toBe(0);
+    expect(r135.u8()).toBe(1); // slot 0 present
+    for (let k = 0; k < 3; k++) {
+      expect(r135.u32()).toBe(0xc0a80105); // 192.168.1.5 host order
+      expect(r135.u16()).toBe(31000);
+    }
+    for (let s = 1; s < 10; s++) expect(r135.u8()).toBe(0);
+    expect(r135.remaining).toBe(0);
+  });
+
+  test("Pass 34: CA.exe spawnCount (.bmd), S2C 113 spawn entries & Random(12) resolution, S2C 199/238 case 4, and S2C 144 killer=255", async () => {
+    const packets = await import("../src/server/packets.ts");
+    const fxidx = await import("../src/protocol/fxidx.ts");
+
+    // 1. `.bmd` map spawnCount from Fx.idx + Fx.idd
+    const fxData = fxidx.loadFxGameData("Fx.idx", "Fx.idd")!;
+    expect(fxData).not.toBeNull();
+    expect(fxidx.getMapSpawnCount(fxData, "Village10")).toBe(6);
+    expect(fxidx.getMapSpawnCount(fxData, "Mine99")).toBe(2);
+    expect(fxidx.getMapSpawnCount(fxData, "Camp06")).toBe(4);
+    expect(fxidx.getMapSpawnCount(fxData, "Bonus01")).toBe(8);
+
+    // 2. S2C 113 spawn entries: Practice AI included, charId=12 resolved to 0..7, spawnSpot clamped to mapSpawnCount=2
+    const practiceRoom = {
+      roomSn: 3401,
+      roomIdx: 0,
+      title: "prac34",
+      password: "",
+      mannerFlag: false,
+      mode: ROOM_MODE.PRACTICE,
+      mapSub: 0,
+      mapId: 100,
+      stateFlag: 1,
+      maxPlayers: 8,
+      ruleFlags: 0,
+      itemMode: 1,
+      hostSlot: 0,
+      roomKey: 0x12345678,
+      nextBombId: 1,
+      slots: [],
+      matchStartMs: null,
+      matchInitialized: false,
+    };
+    const fakeChar = {
+      sn: 501,
+      account_id: 1,
+      slot: 0,
+      char_id: "p34unit",
+      nick: "p34unit",
+      gender: 0,
+      char_type: 1,
+      char_color: 0,
+      lucci: 0,
+      exp: 0,
+      level: 1,
+      rank_flag: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      guild_id: null,
+      equip_1: 0,
+      equip_2: 0,
+      equip_3: 0,
+      title: "",
+      intro: "",
+    };
+    const w113 = packets.buildS2C113MatchStart(
+      practiceRoom,
+      "Mine99",
+      [
+        { slotIndex: 0, open: true, isHost: true, char: fakeChar, team: 0, avatarCharId: 12, avatarColorId: 1, readyBit: 0 },
+        { slotIndex: 1, open: true, char: null, team: 1, avatarCharId: 1, avatarColorId: 2, readyBit: 0, aiLevel: 3 },
+        { slotIndex: 2, open: true, char: null, team: 1, avatarCharId: 1, avatarColorId: 3, readyBit: 0, aiLevel: 2 },
+        { slotIndex: 3, open: false, char: null, team: 1, avatarCharId: 1, avatarColorId: 4, readyBit: 0, aiLevel: 5 },
+      ],
+      false,
+      2,
+    );
+    const r113 = new PacketReader(w113.toUint8Array(), 3);
+    expect(r113.u16()).toBe(S2C_OP.GAME_START_MATCH);
+    expect([r113.u32(), r113.u16(), r113.str(), r113.u32(), r113.u8(), r113.u8()]).toEqual([
+      0x12345678,
+      100,
+      "Mine99",
+      0,
+      ROOM_MODE.PRACTICE,
+      1,
+    ]);
+    expect(r113.u8()).toBe(3); // slot 0 human + slots 1 & 2 open AI (closed slot 3 excluded)
+    const e0 = [r113.u8(), r113.u8(), r113.u8(), r113.u8(), r113.u8(), r113.i32()];
+    expect(e0[0]).toBe(0);
+    expect(e0[1]).toBe(0);
+    expect(e0[2]).toBeGreaterThanOrEqual(0);
+    expect(e0[2]).toBeLessThanOrEqual(7); // Random(12) resolved to playable 0..7!
+    expect(e0.slice(3)).toEqual([1, 0, -1]);
+    expect([r113.u8(), r113.u8(), r113.u8(), r113.u8(), r113.u8(), r113.i32()]).toEqual([1, 1, 1, 2, 0, -1]);
+    expect([r113.u8(), r113.u8(), r113.u8(), r113.u8(), r113.u8(), r113.i32()]).toEqual([2, 0, 1, 3, 0, -1]); // wrapped < 2!
+    expect(r113.u8()).toBe(0);
+    expect(r113.remaining).toBe(0);
+
+    // 3. S2C 199 & S2C 238 case 4: 0 trailing bytes for DuplicatedItem, prompt payload only when requested
+    const r199Dup = new PacketReader(
+      packets.buildS2C199EquipResult(SHOP_BUY_RESULT.DUPLICATED_OR_PRESENT).toUint8Array(),
+      3,
+    );
+    expect([r199Dup.u16(), r199Dup.u8(), r199Dup.remaining]).toEqual([
+      S2C_OP.SHOP_BUY_RESULT,
+      SHOP_BUY_RESULT.DUPLICATED_OR_PRESENT,
+      0,
+    ]);
+
+    const r238Dup = new PacketReader(
+      packets.buildS2C238PresentResult("已擁有", 2001, 0, SHOP_BUY_RESULT.DUPLICATED_OR_PRESENT).toUint8Array(),
+      3,
+    );
+    expect(r238Dup.u16()).toBe(S2C_OP.SHOP_PRESENT_RESULT);
+    expect(r238Dup.str()).toBe("已擁有");
+    expect(r238Dup.u32()).toBe(2001);
+    r238Dup.oleDate();
+    expect(r238Dup.u8()).toBe(SHOP_BUY_RESULT.DUPLICATED_OR_PRESENT);
+    expect(r238Dup.remaining).toBe(0);
+
+    const r199Prompt = new PacketReader(
+      packets
+        .buildS2C199EquipResult(SHOP_BUY_RESULT.DUPLICATED_OR_PRESENT, {
+          stockSn: 2001,
+          targetId: "friend34",
+          msg: "送你!",
+        })
+        .toUint8Array(),
+      3,
+    );
+    expect([r199Prompt.u16(), r199Prompt.u8(), r199Prompt.u32(), r199Prompt.str(), r199Prompt.str(), r199Prompt.remaining]).toEqual([
+      S2C_OP.SHOP_BUY_RESULT,
+      SHOP_BUY_RESULT.DUPLICATED_OR_PRESENT,
+      2001,
+      "friend34",
+      "送你!",
+      0,
+    ]);
+
+    // 4. S2C 144 killerSlot=255 preserved intact alongside drop entries
+    const r144 = new PacketReader(
+      packets.buildS2C144Eliminate(1, 255, 160, 200, [{ gx: 3, gy: 4, itemKind: 1 }]).toUint8Array(),
+      3,
+    );
+    expect([
+      r144.u16(),
+      r144.u8(),
+      r144.u16(),
+      r144.u16(),
+      r144.u8(),
+      r144.u8(),
+      r144.u8(),
+      r144.u8(),
+      r144.u8(),
+      r144.remaining,
+    ]).toEqual([S2C_OP.GAME_PLAYER_EVENT, (GAME_EVENT_SUB_OP.ELIMINATE << 4) | 1, 160, 200, 255, 1, 3, 4, 1, 0]);
+  });
+
+  test("Pass 35: Shop Base-0 greeting tag=11 (sub_52A23C), C2S 37 -> S2C 48 redirect (sub_529E8D), & C2S 273+98 exit -> S2C 99 (sub_5363A0/sub_536E2E)", () => {
+    const packets = require("../src/server/packets.ts") as typeof import("../src/server/packets.ts");
+    const store = new GameStore(":memory:");
+    const acc = store.createAccountWithCharacter("p35user", "pw", "P35User");
+    const cfg = loadConfig({ dbPath: ":memory:", publicIp: "127.0.0.1", singleServerShopMode: false });
+    const emptyBuf = new Uint8Array(0);
+    const smartData: SmartDataCache = {
+      csysstr: emptyBuf,
+      filterstr: emptyBuf,
+      stringtable: emptyBuf,
+      fxstock: emptyBuf,
+      packagemap: emptyBuf,
+      multisvr: emptyBuf,
+      dynimg: emptyBuf,
+      channelList: buildChannelListSmartStream([
+        {
+          name: "ch0",
+          maxUsers: 100,
+          channelKind: 2,
+          chType: 10,
+          communityTag: 0,
+          restrictionFlags: 0,
+          tabIndex: 0,
+          minGrade: 0,
+          maxGrade: 250,
+          minLevel: 0,
+          maxLevel: 250,
+        },
+      ]),
+      maps: [],
+    };
+    const sessions = new Map<number, ClientSession>();
+    const tokens = new Map<number, AuthTokenEntry>();
+    const rooms = new RoomManager(store, () => [...sessions.values()], (id) => sessions.get(id));
+    const router = new PacketRouter({
+      config: cfg,
+      store,
+      rooms,
+      smartData,
+      tokens,
+      getAllSessions: () => sessions.values(),
+      getActiveChannelCount: () => sessions.size,
+      getPortInfo: () => ({ loginPort: 27015, gamePort: 27020, shopPort: 27025, guildIconPort: 27026 }),
+    });
+
+    // 1. Shop socket greeting uses Base S2C 0 (isConnect=false, u16 opcode 0) with trailing u8 11
+    const shopFrames: Array<{ opcode: number; reader: PacketReader }> = [];
+    const shopDec = new TcpFrameDecoder({
+      isServerSide: false,
+      initialKey: SOCKET_CONSTANTS.INIT_KEY,
+      degree: 0,
+      isConnect: false,
+    });
+    const shopSock = {
+      remoteAddress: "127.0.0.1",
+      write: (chunk: Uint8Array) => {
+        for (const f of shopDec.push(new Uint8Array(chunk))) {
+          shopFrames.push({ opcode: f.opcode, reader: new PacketReader(f.payload, f.degree) });
+        }
+        return chunk.length;
+      },
+      end: () => {},
+    } as unknown as NonNullable<ClientSession["socket"]>;
+    const shopSess = new ClientSession(10, "shop", shopSock, { onFrame: () => {}, onClose: () => {} });
+    shopSess.sendGreeting();
+    expect(shopFrames.length).toBe(1);
+    expect(shopFrames[0]!.opcode).toBe(0);
+    const rg = shopFrames[0]!.reader;
+    expect([rg.u16(), rg.u16(), rg.u16(), rg.u32(), rg.str(), rg.u8(), rg.remaining]).toEqual([
+      0,
+      SOCKET_CONSTANTS.CLIENT_VERSION,
+      SOCKET_CONSTANTS.CLIENT_VERSION,
+      shopSess.sockKey,
+      "127.0.0.1",
+      11,
+      0,
+    ]);
+
+    // 2. Channel C2S 37 emits S2C 48 (`SHOP_REDIRECT`) and C2S 273 op=1 exitFlag=1 + C2S 98 [0] emits S2C 99 (`LOBBY` / `PREPARE` / `PREPARE_PRACTICE`)
+    const chanFrames: Array<{ op: number; reader: PacketReader }> = [];
+    const chanDec = new TcpFrameDecoder({
+      isServerSide: false,
+      initialKey: SOCKET_CONSTANTS.INIT_KEY,
+      degree: 0,
+      isConnect: true,
+    });
+    const chanSock = {
+      remoteAddress: "127.0.0.1",
+      write: (chunk: Uint8Array) => {
+        for (const f of chanDec.push(new Uint8Array(chunk))) {
+          const r = new PacketReader(f.payload, f.degree);
+          chanFrames.push({ op: f.degree === 0 ? r.u8() : r.u16(), reader: r });
+        }
+        return chunk.length;
+      },
+      end: () => {},
+    } as unknown as NonNullable<ClientSession["socket"]>;
+    const chanSess = new ClientSession(11, "channel", chanSock, { onFrame: () => {}, onClose: () => {} });
+    chanSess.sendGreeting();
+    chanDec.setDegree(3);
+    chanFrames.length = 0;
+    sessions.set(11, chanSess);
+    chanSess.account = acc.account;
+    chanSess.characters = acc.characters;
+    chanSess.localChars = [acc.characters[0]!];
+    chanSess.activeChar = acc.characters[0]!;
+    chanSess.stage = STAGE_ID.LOBBY;
+
+    const sendChan = (w: PacketWriter) => {
+      router.dispatch(chanSess, {
+        opcode: 0,
+        degree: 2,
+        seedByte: chanSess.seedByte,
+        rollingKey: SOCKET_CONSTANTS.INIT_KEY,
+        payload: w.toUint8Array(),
+      });
+    };
+
+    // C2S 98 [0] WITHOUT prior C2S 273 exitFlag=1 must NOT emit S2C 99
+    sendChan(PacketWriter.base(C2S_OP.STAGE_SLOT_HOLD_FLAG, 2).u8(0));
+    expect(chanFrames.some((f) => f.op === S2C_OP.STAGE_REDIRECT)).toBe(false);
+
+    // C2S 37 -> S2C 48 (`SHOP_REDIRECT`)
+    sendChan(PacketWriter.base(C2S_OP.STAGE_TRANSITION_REQUEST, 2).u8(11).u32(0));
+    const f48 = chanFrames.find((f) => f.op === S2C_OP.SHOP_REDIRECT);
+    expect(f48).toBeDefined();
+    expect([f48!.reader.u8(), f48!.reader.u8()]).toEqual([1, 1]);
+    f48!.reader.u32();
+    expect([f48!.reader.u32(), f48!.reader.u16(), f48!.reader.remaining]).toEqual([0x7f000001, 27025, 0]);
+
+    // Lobby shop exit: C2S 98 [1] -> C2S 273 op=1 (localCnt=1, exitFlag=1) -> C2S 73 -> C2S 98 [0] => S2C 99(11)
+    chanFrames.length = 0;
+    sendChan(PacketWriter.base(C2S_OP.STAGE_SLOT_HOLD_FLAG, 2).u8(1));
+    sendChan(PacketWriter.base(C2S_OP.EQUIP_BATCH_SYNC, 2).u8(1).u8(0).u16(0).u8(1).u8(1));
+    expect(chanSess.pendingShopExit).toBe(true);
+    sendChan(PacketWriter.base(C2S_OP.SET_LOCAL_CHAR_TYPE, 2).u8(1).u8(4));
+    sendChan(PacketWriter.base(C2S_OP.STAGE_SLOT_HOLD_FLAG, 2).u8(0));
+    expect(chanSess.pendingShopExit).toBe(false);
+    const f99Lobby = chanFrames.find((f) => f.op === S2C_OP.STAGE_REDIRECT);
+    expect(f99Lobby).toBeDefined();
+    expect([f99Lobby!.reader.u16(), f99Lobby!.reader.remaining]).toEqual([STAGE_ID.LOBBY, 0]);
+    expect(store.getCharacterBySn(acc.characters[0]!.sn)!.char_type).toBe(4);
+
+    // Normal Prepare room shop exit => S2C 99(12)
+    rooms.createRoom(chanSess, { title: "R1", password: "", mannerFlag: false, mode: ROOM_MODE.NORMAL, maxPlayers: 8 });
+    chanFrames.length = 0;
+    sendChan(PacketWriter.base(C2S_OP.EQUIP_BATCH_SYNC, 2).u8(1).u8(0).u16(0).u8(1).u8(1));
+    sendChan(PacketWriter.base(C2S_OP.STAGE_SLOT_HOLD_FLAG, 2).u8(0));
+    const f99Prep = chanFrames.find((f) => f.op === S2C_OP.STAGE_REDIRECT);
+    expect(f99Prep).toBeDefined();
+    expect([f99Prep!.reader.u16(), f99Prep!.reader.remaining]).toEqual([STAGE_ID.PREPARE, 0]);
+    rooms.leaveRoom(chanSess, 0);
+
+    // Practice Prepare room shop exit => S2C 99(19)
+    rooms.createRoom(chanSess, { title: "P1", password: "", mannerFlag: false, mode: ROOM_MODE.PRACTICE, maxPlayers: 8 });
+    chanFrames.length = 0;
+    sendChan(PacketWriter.base(C2S_OP.EQUIP_BATCH_SYNC, 2).u8(1).u8(0).u16(0).u8(1).u8(1));
+    sendChan(PacketWriter.base(C2S_OP.STAGE_SLOT_HOLD_FLAG, 2).u8(0));
+    const f99Prac = chanFrames.find((f) => f.op === S2C_OP.STAGE_REDIRECT);
+    expect(f99Prac).toBeDefined();
+    expect([f99Prac!.reader.u16(), f99Prac!.reader.remaining]).toEqual([STAGE_ID.PREPARE_PRACTICE, 0]);
+
+    // Ensure buildS2C48ShopRedirect ok=false serializes 1-byte failure & S2C 205 encodes fxdynmapinfo SmartStream
+    const f48Fail = new PacketReader(packets.buildS2C48ShopRedirect(false, 0, 0, 0).toUint8Array(), 3);
+    expect([f48Fail.u16(), f48Fail.u8(), f48Fail.remaining]).toEqual([S2C_OP.SHOP_REDIRECT, 0, 0]);
+    const dynRaw = buildSmartStream(new Uint8Array([0, 0]));
+    const f205 = new PacketReader(packets.buildS2C205DynMapInfo(dynRaw).toUint8Array(), 3);
+    expect(f205.u16()).toBe(S2C_OP.DYNMAP_INFO_SYNC);
+    expect(Array.from(f205.smartStream())).toEqual(Array.from(dynRaw));
+    expect(f205.remaining).toBe(0);
+  });
+
+  test("Audit Parity: permanent InventoryItem 100000.0, LOGIN_RESULT=2, S2C 4 BANNED_UNTIL UTC+8, S2C 70 sub_4368BF & S2C 157", async () => {
+    const packets = await import("../src/server/packets.ts");
+    const store = new GameStore(":memory:");
+    try {
+      const acc = store.createAccountWithCharacter("auditUnitA", "pw1", "審計測試A", 1, 1);
+      const ch = acc.characters[0]!;
+
+      // 1. writeInventoryItem emits OLE 100000.0 for permanent items (expires_at_ms <= 0), while unixMsToOleDate stays linear
+      expect(unixMsToOleDate(0)).toBe(25569);
+      const permInv = store.grantItemToChar(ch.sn, 1001, 1, 0)!;
+      expect(store.makeInventoryPermanent(ch.sn, permInv.sn)).toBe(true);
+      const refreshedPerm = store.getInventoryItem(ch.sn, permInv.sn)!;
+      expect(refreshedPerm.expires_at_ms).toBe(0);
+
+      const pwInv = PacketWriter.base(S2C_OP.INVENTORY_SYNC);
+      writeInventoryItem(pwInv, {
+        itemId: refreshedPerm.item_id,
+        partSlot: 255,
+        itemSn: refreshedPerm.sn,
+        meta: refreshedPerm.meta,
+        expiresAtMs: refreshedPerm.expires_at_ms,
+        qtyOrUses: refreshedPerm.qty,
+        equipFlag: refreshedPerm.equipped,
+      });
+      const rInvRaw = new PacketReader(pwInv.toUint8Array(), 3);
+      rInvRaw.u16();
+      rInvRaw.u32();
+      rInvRaw.u8();
+      rInvRaw.u32();
+      rInvRaw.str();
+      expect(rInvRaw.f64LE()).toBe(100000.0);
+
+      // Finite expiration still uses unixMsToOleDate linear formula
+      const finiteMs = Date.UTC(2026, 6, 1, 0, 0, 0);
+      const pwFinite = PacketWriter.base(S2C_OP.INVENTORY_SYNC);
+      writeInventoryItem(pwFinite, {
+        itemId: refreshedPerm.item_id,
+        partSlot: 255,
+        itemSn: refreshedPerm.sn,
+        meta: refreshedPerm.meta,
+        expiresAtMs: finiteMs,
+        qtyOrUses: refreshedPerm.qty,
+        equipFlag: refreshedPerm.equipped,
+      });
+      const rFin = new PacketReader(pwFinite.toUint8Array(), 3);
+      rFin.u16();
+      expect(unixMsToOleDate(readInventoryItem(rFin).expiresAtMs)).toBeCloseTo(unixMsToOleDate(finiteMs), 6);
+
+      // 2. LOGIN_RESULT.ALREADY_LOGGED_IN === 2 & BANNED_UNTIL (4) emits UTC+8 month/day
+      expect(LOGIN_RESULT.ALREADY_LOGGED_IN).toBe(2);
+      expect(LOGIN_RESULT.REQUIRE_DISCONNECT_EXISTING).toBe(2);
+      // 2027-05-31 20:00:00 UTC === 2027-06-01 04:00:00 UTC+8 (month 6, day 1!)
+      const utcBoundaryMs = Date.UTC(2027, 4, 31, 20, 0, 0);
+      const rBan = new PacketReader(packets.buildS2C4LoginFailure(LOGIN_RESULT.BANNED_UNTIL, utcBoundaryMs).toUint8Array(), 3);
+      expect([rBan.u16(), rBan.u8(), rBan.u8(), rBan.u16(), rBan.u16(), rBan.remaining]).toEqual([
+        S2C_OP.LOGIN_RESULT,
+        4,
+        1,
+        6,
+        1,
+        0,
+      ]);
+
+      // 3. updateCharacterProfile + buildS2C70UserInfo (self=1 vs peer=0, fallback real_name truncated to 12 chars)
+      store.updateCharacterProfile(ch.sn, {
+        realName: "新北市測試員",
+        gender: 1,
+        intro: "自我介紹內容",
+        comment: "板橋區",
+        publicFlag: 1,
+      });
+      store.updateCoupleBio(ch.sn, "情侶簽名");
+      const updated = store.getCharacterBySn(ch.sn)!;
+      expect(updated.real_name).toBe("新北市測試員");
+      expect(updated.profile_comment).toBe("板橋區");
+      expect(updated.profile_public).toBe(1);
+
+      const s70Self = new PacketReader(
+        packets
+          .buildS2C70UserInfo(true, updated, "", null, {
+            isSelf: true,
+            channelName: "自由-01",
+            roomIdx: 7,
+            roomName: "測試房",
+          })
+          .toUint8Array(),
+        3,
+      );
+      expect([s70Self.u16(), s70Self.u32LE(), s70Self.u32LE()]).toEqual([S2C_OP.USER_INFO_RESULT, 1, 1]);
+      expect(s70Self.raw(1)[0]).toBe(1); // +32 unk byte present only when isSelf === 1
+      expect([s70Self.str(), s70Self.raw(1)[0], s70Self.str(), s70Self.str(), s70Self.raw(1)[0]]).toEqual([
+        "新北市測試員",
+        1,
+        "自我介紹內容",
+        "板橋區",
+        1,
+      ]);
+      for (let i = 0; i < 5; i++) s70Self.u32LE();
+      s70Self.raw(1); // level
+      s70Self.u32LE(); // channelIdx
+      expect([s70Self.str(), s70Self.u16LE(), s70Self.str()]).toEqual(["自由-01", 7, "測試房"]);
+
+      const s70Peer = new PacketReader(
+        packets.buildS2C70UserInfo(true, { ...updated, real_name: "" }, "", null, { isSelf: false }).toUint8Array(),
+        3,
+      );
+      expect([s70Peer.u16(), s70Peer.u32LE(), s70Peer.u32LE()]).toEqual([S2C_OP.USER_INFO_RESULT, 1, 0]);
+      // No +32 byte; falls back to nick truncated to 12 chars
+      expect(s70Peer.str()).toBe("審計測試A");
+
+      // 4. buildS2C157SuddenDeath
+      const s157 = new PacketReader(packets.buildS2C157SuddenDeath(3).toUint8Array(), 3);
+      expect([s157.u16(), s157.u8(), s157.remaining]).toEqual([S2C_OP.GAME_SUDDEN_DEATH_STAGE, 3, 0]);
+
+      // 5. Pass 38: SHOP_BUY_RESULT 16..24 + buildS2C199/238 CANNOT_PRESENT_FOR + resolvePeriodChangerTarget collision & expiry guards
+      expect(SHOP_BUY_RESULT.CANNOT_PRESENT_FOR).toBe(16);
+      expect(SHOP_BUY_RESULT.CANNOT_PRESENT_FOR_LEVEL).toBe(17);
+      expect(SHOP_BUY_RESULT.ADSL_LIMIT).toBe(18);
+      expect(SHOP_BUY_RESULT.PRESENT_DEPENDENCE_FAIL).toBe(19);
+      expect(SHOP_BUY_RESULT.QUEST_ITEM_FAIL).toBe(20);
+      expect(SHOP_BUY_RESULT.COUPLE_BUY_FAIL).toBe(21);
+      expect(SHOP_BUY_RESULT.CHANGE_USER_TITLE_FAIL).toBe(24);
+
+      const s199NoPres = new PacketReader(
+        packets.buildS2C199EquipResult(SHOP_BUY_RESULT.CANNOT_PRESENT_FOR, undefined, 0, 2003).toUint8Array(),
+        3,
+      );
+      expect([s199NoPres.u16(), s199NoPres.u8(), s199NoPres.u32(), s199NoPres.remaining]).toEqual([
+        S2C_OP.SHOP_BUY_RESULT,
+        16,
+        2003,
+        0,
+      ]);
+
+      const s238NoPres = new PacketReader(
+        packets.buildS2C238PresentResult("禮物", 2003, 0, SHOP_BUY_RESULT.CANNOT_PRESENT_FOR).toUint8Array(),
+        3,
+      );
+      expect([s238NoPres.u16(), s238NoPres.str(), s238NoPres.u32()]).toEqual([S2C_OP.SHOP_PRESENT_RESULT, "禮物", 2003]);
+      s238NoPres.f64LE();
+      expect([s238NoPres.u8(), s238NoPres.u32(), s238NoPres.remaining]).toEqual([16, 2003, 0]);
+
+      // Create colliding permanent item whose `sn` equals a timed item's `item_id`
+      const timedByItemId = store.grantItemToChar(ch.sn, 7777, 1, 7)!;
+      const permCollision = store.grantItemToChar(ch.sn, 8888, 1, 0)!;
+      store.db.prepare("UPDATE inventory SET sn = ? WHERE sn = ?").run(7777, permCollision.sn);
+      expect(store.resolvePeriodChangerTarget(ch.sn, 7777)?.sn).toBe(timedByItemId.sn);
+      expect(store.resolvePeriodChangerTarget(ch.sn, timedByItemId.sn)?.sn).toBe(timedByItemId.sn);
+      expect(store.resolvePeriodChangerTarget(ch.sn, permInv.sn)).toBeNull(); // permanent target rejected
+      expect(store.resolvePeriodChangerTarget(ch.sn, 999999)).toBeNull(); // unowned target rejected
+      expect(store.hasActiveOwnedItem(ch.sn, 7777)).toBe(true);
+      expect(store.hasActiveOwnedItem(ch.sn, 999999)).toBe(false);
+
+      // 6. Pass 39: fxstock.ini +272/+296 u32 SmartStream fields, S2C 197 TW templates, S2C 58 box/prize, S2C 212 itemId, S2C 243 UTC+8
+      const rawStock39 = buildShopCatalogSmartStream(
+        [
+          {
+            stockSn: 3001,
+            kind: 19,
+            name: "轉蛋代幣",
+            tab: 3,
+            subtab: 0,
+            itemId: 3001,
+            qtyOrDays: 1,
+            desc: "轉蛋代幣 (30天)",
+            priceLucci: 0,
+            priceCash: 30,
+            payType: 2,
+            saleFlags: 0x12345678, // verifies +296 is 32-bit `sub_699610`, not truncated u8
+          },
+        ],
+        false,
+      );
+      const parsed39 = readShopCatalogSmartStream(rawStock39);
+      expect(parsed39[0]?.saleFlags).toBe(0x12345678);
+
+      const tpls = buildCatalogItemTemplates(store, [{ itemId: 9998, fallbackName: "自訂禮" }]);
+      const mapTpls = new Map(tpls.map((t) => [t.itemId, t]));
+      expect(mapTpls.get(1001)?.itemType).toBe(2);
+      expect(mapTpls.get(1001)?.name).toBe("Item/ItemNeedle_Bazzi");
+      expect(mapTpls.get(2001)?.itemType).toBe(15);
+      expect(mapTpls.get(2001)?.name).toBe("Icon/Set_defaulticon");
+      expect(mapTpls.get(3001)?.itemType).toBe(19);
+      expect([mapTpls.get(3001)?.paramA, mapTpls.get(3001)?.paramB]).toEqual([0, 1]);
+      expect(mapTpls.get(3002)?.itemType).toBe(19);
+      expect([mapTpls.get(3002)?.paramA, mapTpls.get(3002)?.paramB]).toEqual([1, 1]);
+      expect(mapTpls.get(9998)?.desc).toBe("自訂禮");
+      expect(toShopCatalogEntry(store.getShopItem(3001), 3001).kind).toBe(19);
+
+      const s197 = new PacketReader(packets.buildS2C197ItemTemplateTable(tpls, false).toUint8Array(), 3);
+      expect(s197.u16()).toBe(S2C_OP.ITEM_TEMPLATE_TABLE_197);
+      const tplCnt = s197.u16();
+      expect(tplCnt).toBe(tpls.length);
+      for (let i = 0; i < tplCnt; i++) {
+        s197.u32();
+        s197.u8();
+        s197.str();
+        s197.u32();
+        s197.u32();
+        s197.u32();
+        s197.str();
+        s197.u16();
+        s197.u8();
+      }
+      expect(s197.remaining).toBe(0);
+
+      const s58 = new PacketReader(packets.buildS2C58GachaBroadcast(3002, 2003, "測試玩家", "黃金水球特效").toUint8Array(), 3);
+      expect([s58.u16(), s58.u32(), s58.u32(), s58.str(), s58.str(), s58.remaining]).toEqual([
+        S2C_OP.RARE_PRIZE_BROADCAST,
+        3002,
+        2003,
+        "測試玩家",
+        "黃金水球特效",
+        0,
+      ]);
+
+      // 2026-12-04T20:15:00Z -> TW UTC+8 2026-12-05 04:15
+      const utcMemoMs = Date.UTC(2026, 11, 4, 20, 15, 0);
+      const s243 = new PacketReader(
+        packets
+          .buildS2C243MemoList([
+            { id: 1, to_id: "p38user", from_id: "gm01", body: "午夜測試", sent_at: utcMemoMs, is_read: 0 },
+          ])
+          .toUint8Array(),
+        3,
+      );
+      expect([
+        s243.u16(),
+        s243.u8(),
+        s243.u8(),
+        s243.u32(),
+        s243.str(),
+        s243.str(),
+        s243.u16(),
+        s243.u16(),
+        s243.u16(),
+        s243.u16(),
+        s243.u8(),
+        s243.remaining,
+      ]).toEqual([S2C_OP.MEMO_INBOX_LIST, 15, 1, 1, "gm01", "午夜測試", 12, 5, 4, 15, 0, 0]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Pass 40: Shop pack-price scaling, zero-Lucci/expired resell block, Practice cleanup & vote-kick timeout", async () => {
+    const store = new GameStore(":memory:");
+    const sessMap = new Map<number, ClientSession>();
+    try {
+      const cfg = loadConfig({ dbPath: ":memory:" });
+      const accA = store.createAccountWithCharacter("p40u1", "pw40", "P40U1");
+      const accB = store.createAccountWithCharacter("p40u2", "pw40", "P40U2");
+      const accC = store.createAccountWithCharacter("p40u3", "pw40", "P40U3");
+      const chA = accA.characters[0]!;
+
+      // 1. buyShopItem & buyShopCart pack scaling + 1..99 clamp
+      const lucci0 = chA.lucci;
+      const buy5 = store.buyShopItem(accA.account.id, chA.sn, 1001, 5);
+      expect(buy5.ok).toBe(true);
+      if (buy5.ok) {
+        expect(buy5.newLucci).toBe(lucci0 - 2500);
+        expect(buy5.item.qty).toBe(50);
+      }
+      expect(store.buyShopItem(accA.account.id, chA.sn, 1001, 100)).toEqual({ ok: false, reason: "not_found" });
+      expect(store.buyShopItem(accA.account.id, chA.sn, 1001, -1)).toEqual({ ok: false, reason: "not_found" });
+
+      const cart2 = store.buyShopCart(accA.account.id, chA.sn, [{ itemId: 1001, qty: 2 }]);
+      expect(cart2.ok).toBe(true);
+      if (cart2.ok) {
+        expect(cart2.newLucci).toBe(lucci0 - 3500);
+        expect(cart2.items[0]!.qty).toBe(20);
+      }
+      expect(store.buyShopCart(accA.account.id, chA.sn, [{ itemId: 1001, qty: 100 }])).toEqual({
+        ok: false,
+        reason: "not_found",
+      });
+
+      // 2. resellInventoryItem rejects price_lucci=0 (2003) & expired items without stripping equipped slot
+      const cashHat = store.grantItemToChar(chA.sn, 2003, 1, 30)!;
+      expect(store.equipItem(chA.sn, 3, cashHat.sn).ok).toBe(true);
+      const lucciPreResell = store.getCharacterBySn(chA.sn)!.lucci;
+      expect(store.resellInventoryItem(chA.sn, cashHat.sn)).toEqual({ ok: false });
+      expect(store.getCharacterBySn(chA.sn)!.lucci).toBe(lucciPreResell);
+      expect(store.getCharacterBySn(chA.sn)!.equip_3).toBe(2003);
+
+      const expiredResell = store.grantItemToChar(chA.sn, 2002, 1, -2)!;
+      expect(store.resellInventoryItem(chA.sn, expiredResell.sn)).toEqual({ ok: false });
+
+      // 3. consumeItemByItemId & consumeSpeakerItem ignore expired items
+      const expCoin = store.grantItemToChar(chA.sn, 3001, 2, -2)!;
+      expect(store.consumeItemByItemId(chA.sn, 3001, 1)).toBe(false);
+      expect(store.consumeSpeakerItem(chA.sn, 0)).toBe(false);
+      expect(store.getInventoryItem(chA.sn, expCoin.sn)).not.toBeNull();
+      store.grantItemToChar(chA.sn, 3001, 1, 30);
+      expect(store.consumeItemByItemId(chA.sn, 3001, 1)).toBe(true);
+
+      // 4. RoomManager Practice cleanup on mode switch + vote-kick timeout clears activeVoteKick
+      const rooms = new RoomManager(
+        store,
+        () => [],
+        (id) => sessMap.get(id),
+      );
+      rooms.voteKickTimeoutMs = 80;
+      const mkSess = (id: number, accBundle: typeof accA) => {
+        const s = new ClientSession(
+          id,
+          "channel",
+          { remoteAddress: "127.0.0.1", write: () => 0, end: () => {} } as never,
+          { onFrame() {}, onClose() {} },
+        );
+        s.account = accBundle.account;
+        s.characters = accBundle.characters;
+        s.localChars = accBundle.characters;
+        s.activeChar = accBundle.characters[0]!;
+        s.stage = STAGE_ID.LOBBY;
+        sessMap.set(id, s);
+        return s;
+      };
+      const sA = mkSess(1, accA);
+      const sB = mkSess(2, accB);
+      const sC = mkSess(3, accC);
+
+      const pRm = rooms.createRoom(sA, { title: "Pr", password: "", mode: ROOM_MODE.PRACTICE })!;
+      expect(pRm.slots.some((sl) => sl.charSn === null && (sl.aiLevel ?? 0) > 0)).toBe(true);
+      rooms.updateSettings(sA, { title: "PvP", password: "", mode: ROOM_MODE.NORMAL });
+      expect(pRm.mode).toBe(ROOM_MODE.NORMAL);
+      expect(pRm.slots.some((sl) => (sl.aiLevel ?? 0) > 0)).toBe(false);
+
+      rooms.joinRoom(sB, pRm);
+      rooms.joinRoom(sC, pRm);
+      rooms.requestKickOrVote(sB, accC.characters[0]!.sn, false);
+      expect(pRm.activeVoteKick).not.toBeNull();
+      await new Promise((res) => setTimeout(res, 140));
+      expect(pRm.activeVoteKick).toBeNull();
+      // Subsequent vote-kick succeeds instead of staying stuck in PROCESS_BAN_MSG
+      rooms.requestKickOrVote(sB, accC.characters[0]!.sn, false);
+      expect(pRm.activeVoteKick).not.toBeNull();
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Pass 41: RoomManager host-idle warning/kick, round timer, Timebomb fuse reset/detonate, Prepare guards & idle sweep", async () => {
+    const store = new GameStore(":memory:");
+    const sessMap = new Map<number, ClientSession>();
+    const evicted: number[] = [];
+    try {
+      const accA = store.createAccountWithCharacter("p41u1", "pw1", "P41甲");
+      const accB = store.createAccountWithCharacter("p41u2", "pw2", "P41乙");
+      const accC = store.createAccountWithCharacter("p41u3", "pw3", "P41丙");
+
+      const rooms = new RoomManager(
+        store,
+        () => [],
+        (id) => sessMap.get(id),
+        () => ["Map/village01.map"],
+        () => ({ publicIp: "127.0.0.1", udpRelayPort: 27031 }),
+        () => null,
+        (s) => {
+          evicted.push(s.id);
+        },
+      );
+      rooms.matchInitDelayMs = 10;
+      rooms.matchReturnDelayMs = 0;
+
+      const sentBySess = new Map<number, Array<{ op: number; reader: PacketReader }>>();
+      const mkSess = (id: number, bundle: typeof accA) => {
+        const s = new ClientSession(
+          id,
+          "channel",
+          { remoteAddress: "127.0.0.1", write: () => 0, end: () => {} } as never,
+          { onFrame() {}, onClose() {} },
+        );
+        const origSend = s.sendPacket.bind(s);
+        s.sendPacket = (pw) => {
+          const u8 = pw.toUint8Array();
+          const pr = new PacketReader(u8, pw.degree);
+          const op = pr.u16();
+          const arr = sentBySess.get(id) ?? [];
+          arr.push({ op, reader: new PacketReader(u8, pw.degree) });
+          sentBySess.set(id, arr);
+          origSend(pw);
+        };
+        s.account = bundle.account;
+        s.characters = bundle.characters;
+        s.localChars = bundle.characters;
+        s.activeChar = bundle.characters[0]!;
+        s.stage = STAGE_ID.LOBBY;
+        sessMap.set(id, s);
+        return s;
+      };
+      const sA = mkSess(1, accA);
+      const sB = mkSess(2, accB);
+      const sC = mkSess(3, accC);
+
+      // 1. Host idle warn (S2C 116 code 0) -> host activity reset -> auto-kick (S2C 116 code 2) + promote guest
+      rooms.hostIdleWarnDelayMs = 55;
+      rooms.hostIdleGraceMs = 45;
+      const rm = rooms.createRoom(sA, { title: "IdleHost", password: "", mode: ROOM_MODE.NORMAL })!;
+      rooms.joinRoom(sB, rm);
+      rooms.setReady(sB, true);
+      await new Promise((res) => setTimeout(res, 30));
+      rooms.setTitle(sA, "StillHere"); // resets 55ms timer
+      await new Promise((res) => setTimeout(res, 35));
+      expect(sA.roomSn).toBe(rm.roomSn);
+      expect((sentBySess.get(1) ?? []).some((p) => p.op === S2C_OP.ROOM_BAN_CHIEF_OR_START_WARN)).toBe(false);
+
+      await new Promise((res) => setTimeout(res, 95));
+      const hostWarns = (sentBySess.get(1) ?? []).filter((p) => p.op === S2C_OP.ROOM_BAN_CHIEF_OR_START_WARN);
+      expect(hostWarns.length).toBe(2);
+      const w0 = hostWarns[0]!.reader;
+      expect([w0.u16(), w0.u8(), w0.u16()]).toEqual([S2C_OP.ROOM_BAN_CHIEF_OR_START_WARN, 0, 1]);
+      const w2 = hostWarns[1]!.reader;
+      expect([w2.u16(), w2.u8(), w2.remaining]).toEqual([S2C_OP.ROOM_BAN_CHIEF_OR_START_WARN, 2, 0]);
+      expect(evicted).toContain(1);
+      expect(sA.roomSn).toBeNull();
+      expect(rm.slots[rm.hostSlot]?.sessionId).toBe(2);
+
+      // Clean up before round timer & timebomb tests
+      rooms.hostIdleWarnDelayMs = 45_000;
+      rooms.leaveRoom(sB);
+
+      // 2. Timebomb fuse resets on pass and eliminates stalled holder when expired; Prepare mutations ignored mid-match
+      rooms.timebombFuseMs = 55;
+      rooms.roundTimeSec = 10;
+      const tbRm = rooms.createRoom(sA, { title: "TB", password: "", mode: ROOM_MODE.TIMEBOMB })!;
+      rooms.joinRoom(sB, tbRm);
+      rooms.joinRoom(sC, tbRm);
+      rooms.setColorAndTeam(sA, 0);
+      rooms.setColorAndTeam(sB, 1);
+      rooms.setColorAndTeam(sC, 2);
+      rooms.setReady(sB, true);
+      rooms.setReady(sC, true);
+      expect(rooms.startMatch(sA)).toBe(true);
+
+      // Prepare mutations while PLAYING must be rejected
+      rooms.setTitle(sA, "HackedTitle");
+      rooms.setMap(sA, 99, 0);
+      rooms.setSlotOpenState(sA, (5 << 4) | 1);
+      expect(tbRm.title).toBe("TB");
+      expect(tbRm.mapId).not.toBe(99);
+      expect(tbRm.slots[5]!.open).toBe(true);
+
+      await new Promise((res) => setTimeout(res, 25));
+      expect(tbRm.matchInitialized).toBe(true);
+      rooms.handleTimebombEvent(sA, 1);
+      rooms.handleTimebombEvent(sA, 2);
+      const firstHolder = tbRm.timebombHolderSlot!;
+      const nextHolder = firstHolder === 0 ? 2 : 0;
+      await new Promise((res) => setTimeout(res, 30));
+      rooms.handleTimebombEvent(sA, 3, nextHolder); // resets 55ms fuse
+      await new Promise((res) => setTimeout(res, 30)); // 60ms from SET_HOLDER_2, 30ms since pass -> still alive!
+      expect(tbRm.timebombPhase).toBe("determined");
+      expect(tbRm.slots[nextHolder]!.alive).toBe(true);
+      await new Promise((res) => setTimeout(res, 45)); // >55ms since pass -> server fuse detonates holder
+      expect(tbRm.slots[nextHolder]!.alive).toBe(false);
+      expect(tbRm.timebombPhase).toBe("determining");
+
+      rooms.forceEndMatch(tbRm, 0);
+      rooms.leaveRoom(sA);
+      rooms.leaveRoom(sB);
+      rooms.leaveRoom(sC);
+
+      // 3. Rabbit Catch round timer expires and crowns higher-scoring team
+      rooms.timebombFuseMs = 5_000;
+      rooms.roundTimeSec = 0.05;
+      const rcRm = rooms.createRoom(sA, { title: "Rabbit", password: "", mode: ROOM_MODE.RABBIT_CATCH })!;
+      rooms.joinRoom(sB, rcRm);
+      rooms.setColorAndTeam(sA, 0); // team 0
+      rooms.setColorAndTeam(sB, 1); // team 1
+      rooms.setReady(sB, true);
+      expect(rooms.startMatch(sA)).toBe(true);
+      await new Promise((res) => setTimeout(res, 25));
+      rooms.handleRabbitAction(sB, 0, 1, 1, 4, 4); // team 1 scores 1
+      sentBySess.set(2, []);
+      await new Promise((res) => setTimeout(res, 95));
+      expect(rcRm.stateFlag).toBe(ROOM_STATE_FLAG.WAITING);
+      const matchEnds = (sentBySess.get(2) ?? []).filter((p) => p.op === S2C_OP.GAME_MATCH_END_RESULT);
+      expect(matchEnds.length).toBe(1);
+      const rEnd = matchEnds[0]!.reader;
+      expect([rEnd.u16(), rEnd.u8(), rEnd.u8(), rEnd.u8(), rEnd.u8()]).toEqual([
+        S2C_OP.GAME_MATCH_END_RESULT,
+        0,
+        0,
+        0,
+        1, // team 1 won via teamScores
+      ]);
+
+      // 4. GameServer.sweepIdleSessions closes only stale sessions
+      const srv = new GameServer({
+        dbPath: ":memory:",
+        loginPort: 0,
+        gamePort: 0,
+        shopPort: 0,
+        guildIconPort: 0,
+        adminPort: -1,
+        idleSessionTimeoutMs: 50,
+      });
+      await srv.start();
+      try {
+        const sockStale = await Bun.connect({
+          hostname: "127.0.0.1",
+          port: srv.ports.loginPort,
+          socket: { data() {}, open() {}, close() {}, error() {} },
+        });
+        const sockFresh = await Bun.connect({
+          hostname: "127.0.0.1",
+          port: srv.ports.loginPort,
+          socket: { data() {}, open() {}, close() {}, error() {} },
+        });
+        await new Promise((res) => setTimeout(res, 20));
+        expect(srv.sweepIdleSessions(Date.now() + 100)).toBe(2);
+        sockStale.end();
+        sockFresh.end();
+      } finally {
+        srv.stop();
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Pass 42: Equip bag-group scoping, MAX_LUCCI resell cap, room character sync & UDP slot/room isolation", async () => {
+    expect(equipBagGroup(1)).toBe(8);
+    expect(equipBagGroup(2)).toBe(7);
+    expect(equipBagGroup(4)).toBe(9);
+    expect(equipBagGroup(12)).toBe(10);
+    expect(equipBagGroup(16)).toBe(6);
+    expect(equipBagGroup(19)).toBe(5);
+
+    const store = new GameStore(":memory:");
+    try {
+      const a = store.createAccountWithCharacter("p42uA", "pw42", "P42A");
+      const b = store.createAccountWithCharacter("p42uB", "pw42", "P42B");
+      const c = store.createAccountWithCharacter("p42uC", "pw42", "P42C");
+      const chA = a.characters[0]!;
+      const chB = b.characters[0]!;
+      const chC = c.characters[0]!;
+
+      // 1. Equipping slot_type=2 item in part_slot=1 preserves starter slot_type=1 (1001) in part_slot=1
+      const inv1001 = store.getInventory(chA.sn).find((it) => it.item_id === 1001)!;
+      expect(inv1001.equipped).toBe(1);
+      expect(inv1001.part_slot).toBe(1);
+
+      const inv2001 = store.grantItemToChar(chA.sn, 2001, 1, 30)!;
+      expect(store.equipItem(chA.sn, 1, inv2001.sn).ok).toBe(true);
+      expect(store.getInventoryItem(chA.sn, inv1001.sn)!.equipped).toBe(1);
+      expect(store.getInventoryItem(chA.sn, inv2001.sn)!.equipped).toBe(1);
+
+      const inv2002 = store.grantItemToChar(chA.sn, 2002, 1, 30)!;
+      expect(store.equipItem(chA.sn, 1, inv2002.sn).ok).toBe(true);
+      expect(store.getInventoryItem(chA.sn, inv2001.sn)!.equipped).toBe(0);
+      expect(store.getInventoryItem(chA.sn, inv2002.sn)!.equipped).toBe(1);
+      expect(store.getInventoryItem(chA.sn, inv1001.sn)!.equipped).toBe(1);
+
+      // 2. Resell rejects when ch.lucci + lucciGained > MAX_LUCCI (3,000,000)
+      store.grantCurrency(chA.sn, MAX_LUCCI - chA.lucci - 100, 0);
+      const sellItem = store.grantItemToChar(chA.sn, 2001, 1, 30)!; // price 700 -> resell 350 > 100 remaining
+      expect(store.resellInventoryItem(chA.sn, sellItem.sn).ok).toBe(false);
+      expect(store.getInventoryItem(chA.sn, sellItem.sn)).not.toBeNull();
+      expect(store.getCharacterBySn(chA.sn)!.lucci).toBe(MAX_LUCCI - 100);
+
+      // 3. RoomManager.syncCharacterTypeInRoom updates WAITING rooms and skips PLAYING rooms, finalizeMatch clears dynamic maps
+      const sentBySess = new Map<number, Array<{ op: number; reader: PacketReader }>>();
+      const sessions = new Map<number, ClientSession>();
+      const mkSess = (id: number, bundle: typeof a) => {
+        sentBySess.set(id, []);
+        const sess = new ClientSession(
+          id,
+          "channel",
+          { remoteAddress: "127.0.0.1", write: () => 0, end: () => {} } as never,
+          { onFrame() {}, onClose() {} },
+        );
+        const origSend = sess.sendPacket.bind(sess);
+        sess.sendPacket = (pw) => {
+          const u8 = pw.toUint8Array();
+          const pr = new PacketReader(u8, pw.degree);
+          const op = pr.u16();
+          sentBySess.get(id)!.push({ op, reader: new PacketReader(u8, pw.degree) });
+          origSend(pw);
+        };
+        sess.account = bundle.account;
+        sess.characters = bundle.characters;
+        sess.localChars = bundle.characters;
+        sess.activeChar = bundle.characters[0]!;
+        sess.stage = STAGE_ID.LOBBY;
+        sessions.set(id, sess);
+        return sess;
+      };
+      const sA = mkSess(1, a);
+      const sB = mkSess(2, b);
+      const sC = mkSess(3, c);
+
+      const rooms = new RoomManager(store, () => [], (id) => sessions.get(id));
+      rooms.matchInitDelayMs = 10;
+      rooms.matchReturnDelayMs = 10;
+      const rm1 = rooms.createRoom(sA, { title: "P42W", password: "", mode: ROOM_MODE.NORMAL })!;
+      rooms.joinRoom(sB, rm1);
+      sentBySess.set(2, []);
+      rooms.syncCharacterTypeInRoom(chA.sn, 5);
+      expect(rm1.slots[0]!.avatar.charId).toBe(5);
+      const p106 = (sentBySess.get(2) ?? []).filter((p) => p.op === S2C_OP.ROOM_SLOT_CHARACTER);
+      expect(p106.length).toBe(1);
+      expect([p106[0]!.reader.u16(), p106[0]!.reader.u8(), p106[0]!.reader.u8()]).toEqual([
+        S2C_OP.ROOM_SLOT_CHARACTER,
+        0,
+        5,
+      ]);
+
+      rooms.setReady(sB, true);
+      expect(rooms.startMatch(sA)).toBe(true);
+      await new Promise((res) => setTimeout(res, 25));
+      const dynIdx = rooms.allocateDynamicItemIdx(rm1, 4);
+      expect(rm1.itemKindByIdx?.get(dynIdx)).toBe(4);
+      rm1.syncObjOwners?.set(1, 0);
+      rooms.forceEndMatch(rm1, 0);
+      expect(rm1.itemKindByIdx).toBeUndefined();
+      expect(rm1.nextDynamicItemIdx).toBeUndefined();
+      expect(rm1.syncObjOwners).toBeUndefined();
+
+      // 4. UDP endpoint rebind eviction, slot spoofing rejection, and cross-room wrapMtudpRelay isolation
+      rooms.startMatch(sA);
+      await new Promise((res) => setTimeout(res, 25));
+      const rm2 = rooms.createRoom(sC, { title: "P42Other", password: "", mode: ROOM_MODE.NORMAL })!;
+      rooms.startMatch(sC);
+      await new Promise((res) => setTimeout(res, 25));
+
+      const udp = await startUdpServers({
+        bindHost: "127.0.0.1",
+        probePort: 0,
+        relayPort: 0,
+        getSessions: () => sessions.values(),
+        rooms,
+      });
+      const gotB: Uint8Array[] = [];
+      const gotC: Uint8Array[] = [];
+      const gotA2Ack = Promise.withResolvers<void>();
+      const gotBRelay = Promise.withResolvers<void>();
+      const uA1 = await Bun.udpSocket({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+      const uA2 = await Bun.udpSocket({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: { data: () => gotA2Ack.resolve() },
+      });
+      const uB = await Bun.udpSocket({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          data(_s, buf) {
+            for (const f of decodeMtudpFrames(buf)) {
+              if (f[0] === 0x01) {
+                gotB.push(f);
+                gotBRelay.resolve();
+              }
+            }
+          },
+        },
+      });
+      const uC = await Bun.udpSocket({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          data(_s, buf) {
+            for (const f of decodeMtudpFrames(buf)) gotC.push(f);
+          },
+        },
+      });
+      try {
+        uA1.send(encodeMtudpFrames([new Uint8Array([0x00, 0x00])]), udp.relayPort, "127.0.0.1");
+        uB.send(encodeMtudpFrames([new Uint8Array([0x00, 0x01, 1])]), udp.relayPort, "127.0.0.1");
+        uC.send(encodeMtudpFrames([new Uint8Array([0x00, 0x00])]), udp.relayPort, "127.0.0.1");
+        await new Promise((res) => setTimeout(res, 30));
+
+        // Rebind sA to uA2 -> evicts uA1's endpoint mapping cleanly
+        uA2.send(encodeMtudpFrames([new Uint8Array([0x00, 0x00])]), udp.relayPort, "127.0.0.1");
+        await gotA2Ack.promise;
+
+        // Slot spoof [0x01, senderSlot=1] from sA (owns slot 0) must be dropped!
+        uA2.send(encodeMtudpFrames([new Uint8Array([0x01, 0x01, 0xde, 0xad])]), udp.relayPort, "127.0.0.1");
+        // Cross-room wrapMtudpRelay(chA.sn -> chC.sn) must be dropped!
+        uA2.send(
+          encodeMtudpFrames([wrapMtudpRelay(chA.sn, chC.sn, new Uint8Array([0x01, 0x00, 0xfa, 0xce]))]),
+          udp.relayPort,
+          "127.0.0.1",
+        );
+        // Valid slot 0 relay from uA2 delivers to uB
+        uA2.send(encodeMtudpFrames([new Uint8Array([0x01, 0x00, 0xbe, 0xef])]), udp.relayPort, "127.0.0.1");
+        await gotBRelay.promise;
+        await new Promise((res) => setTimeout(res, 35));
+
+        expect(gotB.map((x) => Array.from(x))).toEqual([[0x01, 0x00, 0xbe, 0xef]]);
+        expect(gotC.filter((x) => x[0] !== MTUDP_CONTROL.KEEPALIVE_ACK_FRAME[0]).length).toBe(0);
+      } finally {
+        uA1.close();
+        uA2.close();
+        uB.close();
+        uC.close();
+        udp.stop();
+        rooms.forceEndMatch(rm1, 0);
+        rooms.forceEndMatch(rm2, 0);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Pass 43: MAX_LUCCI exchange/transfer/grant guards, expired equip cleanup & multi-room UDP bind isolation", async () => {
+    const store = new GameStore(":memory:");
+    try {
+      const a = store.createAccountWithCharacter("p43a", "pw", "P43A", 1, 1);
+      const b = store.createAccountWithCharacter("p43b", "pw", "P43B", 2, 2);
+      const c = store.createAccountWithCharacter("p43c", "pw", "P43C", 3, 3);
+      const chA = a.characters[0]!;
+      const chB = b.characters[0]!;
+      const chC = c.characters[0]!;
+
+      // 1. exchangeCashForLucci enforces MAX_LUCCI (3,000,000) and positive safe-int validation
+      store.grantCurrency(chA.sn, MAX_LUCCI - chA.lucci - 500, 0);
+      const exBadZero = store.exchangeCashForLucci(a.account.id, chA.sn, 0, 100);
+      expect(exBadZero.ok).toBe(false);
+      const exBadOver = store.exchangeCashForLucci(a.account.id, chA.sn, 6, 100); // +600 > 500 remaining
+      expect(exBadOver.ok).toBe(false);
+      expect(store.getAccountById(a.account.id)!.cash).toBe(a.account.cash);
+      expect(store.getCharacterBySn(chA.sn)!.lucci).toBe(MAX_LUCCI - 500);
+
+      const exExact = store.exchangeCashForLucci(a.account.id, chA.sn, 5, 100);
+      expect(exExact).toEqual({ ok: true, newLucci: MAX_LUCCI, newCash: a.account.cash - 5 });
+
+      // grantCurrency also clamps Lucci at MAX_LUCCI
+      const clamped = store.grantCurrency(chA.sn, 5000, 0)!;
+      expect(clamped.ch.lucci).toBe(MAX_LUCCI);
+
+      // 2. transferExchangeAssets rejects post-transfer MAX_LUCCI overflow, negative/non-int offers, & expired items
+      const overTransfer = store.transferExchangeAssets(chB.sn, 100, [], chA.sn, 0, []);
+      expect(overTransfer.ok).toBe(false);
+      expect(store.transferExchangeAssets(chB.sn, -1, [], chA.sn, 0, []).ok).toBe(false);
+      expect(store.transferExchangeAssets(chB.sn, 1.5, [], chA.sn, 0, []).ok).toBe(false);
+
+      const expiredInv = store.grantItemToChar(chB.sn, 2002, 1, -1)!;
+      expect(store.transferExchangeAssets(chB.sn, 0, [expiredInv.sn], chC.sn, 0, []).ok).toBe(false);
+      expect(store.getInventoryItem(chB.sn, expiredInv.sn)).not.toBeNull();
+
+      // 3. purgeExpiredInventory clears equip_1..3 even when part_slot doesn't match equip column
+      const eqInv = store.grantItemToChar(chC.sn, 2002, 1, -1)!;
+      store.db.prepare("UPDATE inventory SET equipped = 1, part_slot = 0 WHERE sn = ?").run(eqInv.sn);
+      store.db.prepare("UPDATE characters SET equip_2 = ? WHERE sn = ?").run(2002, chC.sn);
+      const purged = store.purgeExpiredInventory(chC.sn);
+      expect(purged).toBeGreaterThanOrEqual(1);
+      expect(store.getInventoryItem(chC.sn, eqInv.sn)).toBeNull();
+      expect(store.getCharacterBySn(chC.sn)!.equip_2).toBe(0);
+
+      // 4. Multi-room same-host UDP hole-punch keeps an already-bound room slot 0 isolated from a second room's slot 0
+      const sessions = new Map<number, ClientSession>();
+      const mkSess = (id: number, bundle: typeof a) => {
+        const sess = new ClientSession(
+          id,
+          "channel",
+          { remoteAddress: "127.0.0.1", write: () => 0, end: () => {} } as never,
+          { onFrame() {}, onClose() {} },
+        );
+        sess.account = bundle.account;
+        sess.characters = bundle.characters;
+        sess.localChars = bundle.characters;
+        sess.activeChar = bundle.characters[0]!;
+        sess.stage = STAGE_ID.LOBBY;
+        sessions.set(id, sess);
+        return sess;
+      };
+      const sA = mkSess(1, a);
+      const sB = mkSess(2, b);
+      const sC = mkSess(3, c);
+      const rooms = new RoomManager(store, () => [], (id) => sessions.get(id));
+      rooms.matchInitDelayMs = 10;
+      const rm1 = rooms.createRoom(sA, { title: "P43R1", password: "", mode: ROOM_MODE.NORMAL })!;
+      rooms.joinRoom(sB, rm1);
+      rooms.setReady(sB, true);
+      rooms.startMatch(sA);
+      const rm2 = rooms.createRoom(sC, { title: "P43R2", password: "", mode: ROOM_MODE.NORMAL })!;
+      rooms.startMatch(sC);
+      await new Promise((res) => setTimeout(res, 25));
+
+      const udp = await startUdpServers({
+        bindHost: "127.0.0.1",
+        probePort: 0,
+        relayPort: 0,
+        getSessions: () => sessions.values(),
+        rooms,
+      });
+      const gotB: Uint8Array[] = [];
+      const gotBRelay = Promise.withResolvers<void>();
+      const gotAckA = Promise.withResolvers<void>();
+      const gotAckC = Promise.withResolvers<void>();
+      const uA = await Bun.udpSocket({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: { data: () => gotAckA.resolve() },
+      });
+      const uB = await Bun.udpSocket({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          data(_s, buf) {
+            for (const f of decodeMtudpFrames(buf)) {
+              if (f[0] === 0x01) {
+                gotB.push(f);
+                gotBRelay.resolve();
+              }
+            }
+          },
+        },
+      });
+      const uC = await Bun.udpSocket({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: { data: () => gotAckC.resolve() },
+      });
+      try {
+        uB.send(encodeMtudpFrames([new Uint8Array([0x00, 0x01, 1])]), udp.relayPort, "127.0.0.1");
+        // Bind sA via 12-byte MtUdp match-load frame (`u16 BE=1, u32 BE charSn, u16 BE roomIdx, u32 BE roomKey`) -> locks endpointToSession for uA
+        const mtBindA = new Uint8Array(12);
+        const dvA = new DataView(mtBindA.buffer);
+        dvA.setUint16(0, MTUDP_CONTROL.MATCH_ENTRY_SYNC_U16_BE, false);
+        dvA.setUint32(2, chA.sn, false);
+        dvA.setUint16(6, rm1.roomIdx, false);
+        dvA.setUint32(8, rm1.roomKey, false);
+        uA.send(encodeMtudpFrames([mtBindA]), udp.relayPort, "127.0.0.1");
+        await gotAckA.promise;
+
+        // Second room's unbound slot 0 (`sC`) sends [0x00, 0x00] from uC -> binds ONLY sC; uA remains bound to sA!
+        uC.send(encodeMtudpFrames([new Uint8Array([0x00, 0x00])]), udp.relayPort, "127.0.0.1");
+        await gotAckC.promise;
+
+        expect(sA.udpPort).toBe(uA.port);
+        expect(sC.udpPort).toBe(uC.port);
+
+        uA.send(encodeMtudpFrames([new Uint8Array([0x01, 0x00, 0x43, 0x01])]), udp.relayPort, "127.0.0.1");
+        await gotBRelay.promise;
+        expect(gotB.map((x) => Array.from(x))).toEqual([[0x01, 0x00, 0x43, 0x01]]);
+      } finally {
+        uA.close();
+        uB.close();
+        uC.close();
+        udp.stop();
+        rooms.forceEndMatch(rm1, 0);
+        rooms.forceEndMatch(rm2, 0);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Pass 44: Fx.idx BomberAttr/MapGroup, periodDays=0 permanent items, MAX_LUCCI match/coupon clamp, catalog-name kick privilege, & strict UDP relay isolation", async () => {
+    // 1. Attr/BomberAttr & Attr/MapGroup parsed from Fx.idx/Fx.idd
+    const fx = loadFxGameData();
+    expect(fx).not.toBeNull();
+    expect(fx!.bombers?.size).toBe(11);
+    const dao = getBomberAttr(fx, 0);
+    expect(dao?.key).toBe("Character/C00");
+    expect(dao?.stats.length).toBe(10);
+    expect(getMapGroup(fx, "LadderMapGroup")).toContain("Village10");
+    expect(getMapGroup(fx, "PraticeMapGroup").length).toBeGreaterThanOrEqual(40);
+    expect(getMapGroup(fx, "ReBirthMapGroup").length).toBe(2);
+
+    const store = new GameStore(":memory:");
+    try {
+      const a = store.createAccountWithCharacter("p44_a", "pw", "P44A", 1, 0);
+      const b = store.createAccountWithCharacter("p44_b", "pw", "P44B", 2, 1);
+      const c = store.createAccountWithCharacter("p44_c", "pw", "P44C", 3, 2);
+      const chA = a.characters[0]!;
+      const chB = b.characters[0]!;
+      const chC = c.characters[0]!;
+
+      // 2. period_days=0 produces expires_at_ms=0 (permanent) across grant/buy/cart/coupon
+      store.upsertShopItem({
+        item_id: 2990,
+        name: "Permanent Item",
+        slot_type: 2,
+        part_slot: 0,
+        price_lucci: 100,
+        price_cash: 0,
+        period_days: 0,
+        qty: 1,
+      });
+      const grantedPerm = store.grantItemToChar(chA.sn, 2990, 1, 0)!;
+      expect(grantedPerm.expires_at_ms).toBe(0);
+      const buyPerm = store.buyShopItem(a.account.id, chA.sn, 2990, 1);
+      expect(buyPerm.ok).toBe(true);
+      if (buyPerm.ok) expect(buyPerm.item.expires_at_ms).toBe(0);
+      const cartPerm = store.buyShopCart(a.account.id, chA.sn, [{ itemId: 2990 }]);
+      expect(cartPerm.ok).toBe(true);
+      if (cartPerm.ok) expect(cartPerm.items[0]!.expires_at_ms).toBe(0);
+
+      // 3. MAX_LUCCI clamping on match rewards & coupon redemptions
+      store.grantCurrency(chA.sn, MAX_LUCCI - chA.lucci - 50, 0);
+      store.recordMatchResult(chA.sn, "win", 500, 10);
+      expect(store.getCharacterBySn(chA.sn)!.lucci).toBe(MAX_LUCCI);
+
+      store.createCoupon({
+        code: "P44MAXLUCCI",
+        reward_item_id: 2990,
+        reward_lucci: 5000,
+        reward_cash: 0,
+        max_uses: 5,
+        expires_at_ms: Date.now() + 86_400_000,
+      });
+      const cpn = store.redeemCoupon(a.account.id, chA.sn, "P44MAXLUCCI");
+      expect(cpn.ok).toBe(true);
+      if (cpn.ok) {
+        expect(cpn.newLucci).toBe(MAX_LUCCI);
+        expect(cpn.item?.expires_at_ms).toBe(0);
+      }
+
+      // 4. RoomManager hasSpecialKickItem matches shop_catalog item name even if inventory.meta is renamed
+      store.upsertShopItem({
+        item_id: 2902,
+        name: "BanReflex",
+        slot_type: 2,
+        part_slot: 0,
+        price_lucci: 100,
+        price_cash: 0,
+        period_days: 0,
+        qty: 1,
+      });
+      const brItem = store.grantItemToChar(chB.sn, 2902, 1, 0)!;
+      store.updateInventoryMeta(chB.sn, brItem.sn, "PlainLabel");
+
+      const sessions = new Map<number, ClientSession>();
+      const outMap = new Map<number, number[]>();
+      const mkSess = (id: number, accObj: typeof a, ip = "127.0.0.1") => {
+        const outOps: number[] = [];
+        outMap.set(id, outOps);
+        const sess = new ClientSession(
+          id,
+          "channel",
+          { remoteAddress: ip, write: () => 0, end: () => {} } as never,
+          { onFrame() {}, onClose() {} },
+        );
+        sess.sendPacket = (pkt) => {
+          outOps.push(new PacketReader(pkt.toUint8Array(), 1).u16());
+        };
+        sess.account = accObj.account;
+        sess.characters = accObj.characters;
+        sess.localChars = accObj.characters;
+        sess.activeChar = accObj.characters[0]!;
+        sess.stage = STAGE_ID.LOBBY;
+        sessions.set(id, sess);
+        return sess;
+      };
+      const sA = mkSess(1, a);
+      const sB = mkSess(2, b);
+      const sC = mkSess(3, c);
+      const rooms = new RoomManager(store, () => [], (id) => sessions.get(id));
+      rooms.matchInitDelayMs = 10;
+      const rm1 = rooms.createRoom(sA, { title: "P44R1", password: "", mode: ROOM_MODE.NORMAL })!;
+      rooms.joinRoom(sB, rm1);
+      expect(rooms.requestKickOrVote(sA, chB.sn, false)).toBeNull();
+      expect(outMap.get(1)).toContain(S2C_OP.ROOM_VOTE_KICK_STATUS);
+
+      // 5. UDP [dstIp, dstPort, innerPayload] blocks cross-room & unbound loopback reflection, allows same-room relay
+      rooms.setReady(sB, true);
+      rooms.startMatch(sA);
+      const rm2 = rooms.createRoom(sC, { title: "P44R2", password: "", mode: ROOM_MODE.NORMAL })!;
+      rooms.startMatch(sC);
+      await new Promise((res) => setTimeout(res, 25));
+
+      const udp = await startUdpServers({
+        bindHost: "127.0.0.1",
+        probePort: 0,
+        relayPort: 0,
+        getSessions: () => sessions.values(),
+        rooms,
+      });
+      const gotB: Uint8Array[] = [];
+      const gotBRelay = Promise.withResolvers<void>();
+      const gotReflect: Uint8Array[] = [];
+      const gotAckA = Promise.withResolvers<void>();
+      const gotAckB = Promise.withResolvers<void>();
+      const gotAckC = Promise.withResolvers<void>();
+      const uA = await Bun.udpSocket({ hostname: "127.0.0.1", port: 0, socket: { data: () => gotAckA.resolve() } });
+      const uB = await Bun.udpSocket({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          data(_s, buf) {
+            for (const f of decodeMtudpFrames(buf)) {
+              if (f[0] === 0x44 || f[0] === 0x45) {
+                gotB.push(f);
+                gotBRelay.resolve();
+              } else {
+                gotAckB.resolve();
+              }
+            }
+          },
+        },
+      });
+      const uC = await Bun.udpSocket({ hostname: "127.0.0.1", port: 0, socket: { data: () => gotAckC.resolve() } });
+      const uVictim = await Bun.udpSocket({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: { data(_s, buf) { gotReflect.push(buf); } },
+      });
+      try {
+        uA.send(encodeMtudpFrames([new Uint8Array([0x00, 0x00])]), udp.relayPort, "127.0.0.1");
+        uB.send(encodeMtudpFrames([new Uint8Array([0x00, 0x01, 1])]), udp.relayPort, "127.0.0.1");
+        uC.send(encodeMtudpFrames([new Uint8Array([0x00, 0x00])]), udp.relayPort, "127.0.0.1");
+        await Promise.all([gotAckA.promise, gotAckB.promise, gotAckC.promise]);
+
+        const makeRawForward = (dstIp: number, dstPort: number, inner: Uint8Array) =>
+          encodeMtudpFrames([wrapMtudpRelay(dstIp, dstPort, inner)]);
+
+        // Unbound 127.0.0.1 victim port reflection must be dropped
+        uA.send(makeRawForward(ipv4ToUint32("127.0.0.1"), uVictim.port, new Uint8Array([0x77])), udp.relayPort, "127.0.0.1");
+        // Cross-room relay from Room 2 (sC) to Room 1 (sB) must be dropped
+        uC.send(makeRawForward(ipv4ToUint32("127.0.0.1"), uB.port, new Uint8Array([0x45])), udp.relayPort, "127.0.0.1");
+        await new Promise((res) => setTimeout(res, 25));
+        expect(gotReflect.length).toBe(0);
+        expect(gotB.length).toBe(0);
+
+        // Same-room raw forward from sA to sB succeeds!
+        uA.send(makeRawForward(ipv4ToUint32("127.0.0.1"), uB.port, new Uint8Array([0x44, 0x99])), udp.relayPort, "127.0.0.1");
+        await gotBRelay.promise;
+        expect(gotB.map((x) => Array.from(x))).toEqual([[0x44, 0x99]]);
+      } finally {
+        uA.close();
+        uB.close();
+        uC.close();
+        uVictim.close();
+        udp.stop();
+        rooms.forceEndMatch(rm1, 0);
+        rooms.forceEndMatch(rm2, 0);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Pass 45: Fx.idx Stat Caps/MapGroup Pool, Random Map Selection & Room String Capping", () => {
+    const fx = loadFxGameData();
+    const maps = loadFxIdxMaps();
+    expect(fx).not.toBeNull();
+    expect(maps.length).toBe(319);
+
+    const bazzi = getBomberStatCaps(fx, 0);
+    expect(bazzi).toEqual({
+      charIdx: 0,
+      initSpeed: 5,
+      maxSpeed: 7,
+      initBombs: 1,
+      maxBombs: 10,
+      initPower: 1,
+      maxPower: 7,
+    });
+    const c01 = getBomberStatCaps(fx, 1);
+    expect(c01).toEqual({
+      charIdx: 1,
+      initSpeed: 4,
+      maxSpeed: 8,
+      initBombs: 2,
+      maxBombs: 7,
+      initPower: 1,
+      maxPower: 9,
+    });
+
+    const ladderIds = resolveGroupMapIds(fx, "LadderMapGroup", maps);
+    expect(ladderIds.length).toBe(6);
+    expect(ladderIds.map((id) => maps[id])).toEqual([
+      "Camp08",
+      "Factory07",
+      "Forest07",
+      "Village10",
+      "Tomb12",
+      "Patrit14",
+    ]);
+    const practiceIds = resolveGroupMapIds(fx, "PraticeMapGroup", maps);
+    expect(practiceIds.length).toBe(45);
+    const rebirthIds = resolveGroupMapIds(fx, "ReBirthMapGroup", maps);
+    expect(rebirthIds.length).toBeGreaterThan(0);
+    expect(rebirthIds.every((id) => /^tomb|^cemetery/i.test(maps[id]!))).toBe(true);
+
+    const store = new GameStore(":memory:");
+    try {
+      const a1 = store.authenticateOrRegister("p45_h", "pw", true);
+      if (!a1.ok) throw new Error("seed failed");
+      const sHost = new ClientSession(1, "channel", { write: () => {}, end: () => {} } as unknown as NonNullable<ClientSession["socket"]>, {
+        onFrame: () => {},
+        onClose: () => {},
+      });
+      sHost.account = a1.account;
+      sHost.localChars = a1.characters;
+      sHost.activeChar = a1.characters[0]!;
+      sHost.channelType = CHANNEL_TYPE.LADDER_SOLO;
+      sHost.stage = STAGE_ID.LOBBY;
+
+      const rooms = new RoomManager(
+        store,
+        () => [sHost],
+        (id) => (id === 1 ? sHost : undefined),
+        () => maps,
+        undefined,
+        () => fx,
+      );
+      rooms.matchInitDelayMs = 60_000;
+      rooms.matchReturnDelayMs = 0;
+
+      expect(rooms.getModeMapPool(ROOM_MODE.PRACTICE)).toEqual(practiceIds);
+      expect(rooms.getModeMapPool(ROOM_MODE.NORMAL, CHANNEL_TYPE.LADDER_SOLO)).toEqual(ladderIds);
+      expect(rooms.getModeMapPool(ROOM_MODE.SURVIVAL)).toEqual(rebirthIds);
+      expect(rooms.getSlotBomberCaps(0)).toEqual(bazzi);
+
+      const rm = rooms.createRoom(sHost, {
+        title: "X".repeat(200),
+        password: "P".repeat(64),
+        mode: ROOM_MODE.NORMAL,
+      })!;
+      expect(rm.title.length).toBe(120);
+      expect(rm.password.length).toBe(32);
+
+      rooms.setTitle(sHost, "Y".repeat(180));
+      expect(rm.title.length).toBe(120);
+      rooms.updateSettings(sHost, { title: "Z".repeat(160), password: "Q".repeat(50), mode: ROOM_MODE.NORMAL });
+      expect(rm.title.length).toBe(120);
+      expect(rm.password.length).toBe(32);
+
+      expect(rooms.startMatch(sHost, 0xffff)).toBe(true);
+      expect(ladderIds).toContain(rm.mapId);
+      rooms.forceEndMatch(rm, 0);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Pass 46: Atomic consumeItemByItemId rollback & setMap/startMatch 0xffff resolution", () => {
+    const maps = loadFxIdxMaps();
+    const fx = loadFxGameData();
+    const ladderIds = fx ? resolveGroupMapIds(fx, "LadderMapGroup", maps) : [];
+    const store = new GameStore(":memory:");
+    try {
+      const a1 = store.authenticateOrRegister("p46_u1", "pw", true);
+      if (!a1.ok) throw new Error("seed failed");
+      const ch = a1.characters[0]!;
+      const item = store.grantItemToChar(ch.sn, 9999, 1, 30)!;
+
+      // Insufficient qty must NOT partially delete inventory rows inside transaction
+      expect(store.consumeItemByItemId(ch.sn, 9999, 2)).toBe(false);
+      const afterFail = store.getInventory(ch.sn).filter((i) => i.item_id === 9999);
+      expect(afterFail.length).toBe(1);
+      expect(afterFail[0]!.sn).toBe(item.sn);
+      expect(afterFail[0]!.qty).toBe(1);
+
+      expect(store.consumeItemByItemId(ch.sn, 9999, 1)).toBe(true);
+      expect(store.getInventory(ch.sn).filter((i) => i.item_id === 9999).length).toBe(0);
+
+      const sHost = new ClientSession(1, "channel", { write: () => {}, end: () => {} } as unknown as NonNullable<ClientSession["socket"]>, {
+        onFrame: () => {},
+        onClose: () => {},
+      });
+      sHost.account = a1.account;
+      sHost.localChars = a1.characters;
+      sHost.activeChar = ch;
+      sHost.channelType = CHANNEL_TYPE.LADDER_SOLO;
+      sHost.stage = STAGE_ID.LOBBY;
+
+      const rooms = new RoomManager(
+        store,
+        () => [sHost],
+        (id) => (id === 1 ? sHost : undefined),
+        () => maps,
+        undefined,
+        () => fx,
+      );
+      rooms.matchInitDelayMs = 60_000;
+      rooms.matchReturnDelayMs = 0;
+
+      const rm = rooms.createRoom(sHost, { title: "P46Map", password: "", mode: ROOM_MODE.NORMAL })!;
+      const initialMap = rm.mapId;
+      rooms.setMap(sHost, 99999, 0);
+      expect(rm.mapId).toBe(initialMap);
+
+      rooms.setMap(sHost, 0xffff, 0);
+      expect(rm.mapId).toBe(0xffff);
+      expect(rooms.startMatch(sHost)).toBe(true);
+      expect(rm.mapId).not.toBe(0xffff);
+      if (ladderIds.length > 0) expect(ladderIds).toContain(rm.mapId);
+      rooms.forceEndMatch(rm, 0);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Pass 47: Expired gachapon token guard, password length bound, & RoomManager PRACTICE/NPC caps", () => {
+    const store = new GameStore(":memory:");
+    try {
+      const a1 = store.authenticateOrRegister("p47_u1", "pw47", true);
+      if (!a1.ok) throw new Error("seed failed");
+      const ch = a1.characters[0]!;
+
+      // Drain Lucci below 1000 and grant an expired 3001 token (-1 day)
+      store.grantCurrency(ch.sn, -99_500, 0);
+      const expiredToken = store.grantItemToChar(ch.sn, 3001, 1, -1)!;
+      const failDraw = store.drawGachapon(ch.sn, [2002], expiredToken.sn);
+      expect(failDraw).toEqual({ ok: false, reason: "insufficient_funds" });
+      expect(store.getInventoryItem(ch.sn, expiredToken.sn)?.qty).toBe(1);
+
+      // Active token succeeds cleanly
+      const activeToken = store.grantItemToChar(ch.sn, 3001, 1, 30)!;
+      const okDraw = store.drawGachapon(ch.sn, [2002], activeToken.sn);
+      expect(okDraw.ok).toBe(true);
+      expect(store.getInventoryItem(ch.sn, activeToken.sn)).toBeNull();
+
+      // Password bounds: > 64 chars rejected, <= 64 accepted
+      expect(store.changePassword(a1.account.id, "pw47", "x".repeat(65))).toBe(false);
+      expect(store.changePassword(a1.account.id, "pw47", "y".repeat(64))).toBe(true);
+
+      // RoomManager: public room cannot switch into PRACTICE (15), & npcStates caps at 256
+      const sHost = new ClientSession(1, "channel", { write: () => {}, end: () => {} } as unknown as NonNullable<ClientSession["socket"]>, {
+        onFrame: () => {},
+        onClose: () => {},
+      });
+      sHost.account = a1.account;
+      sHost.localChars = a1.characters;
+      sHost.activeChar = ch;
+      sHost.stage = STAGE_ID.LOBBY;
+
+      const rooms = new RoomManager(store, () => [sHost], (id) => (id === 1 ? sHost : undefined));
+      rooms.matchInitDelayMs = 60_000;
+      rooms.matchReturnDelayMs = 0;
+      const rm = rooms.createRoom(sHost, { title: "P47Room", password: "", mode: ROOM_MODE.NORMAL })!;
+      rooms.updateSettings(sHost, { title: "P47Room", password: "", mode: ROOM_MODE.PRACTICE });
+      expect(rm.mode).toBe(ROOM_MODE.NORMAL);
+
+      expect(rooms.startMatch(sHost)).toBe(true);
+      for (let objId = 1; objId <= 300; objId++) {
+        rooms.handleNpcAction(sHost, objId, 1, 0, 0);
+      }
+      expect(rm.npcStates!.size).toBe(256);
+      rooms.forceEndMatch(rm, 0);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Pass 48: SmartStream decompression limit, .i16 bounds, authenticateOrRegister credential guards, & RoomManager invalid-map 0xffff fallback", () => {
+    // 1. Oversized / zip-bomb SmartStream payloads must reject cleanly
+    const oversizedHeader = Buffer.alloc(16);
+    oversizedHeader[0] = 0x18;
+    oversizedHeader.writeUInt32LE(11, 1);
+    oversizedHeader[5] = 1;
+    oversizedHeader.writeUInt32LE(20 * 1024 * 1024, 6);
+    expect(() => unpackSmartStream(oversizedHeader)).toThrow(/exceeds limit/);
+
+    const bombCompressed = deflateSync(new Uint8Array(4096));
+    const bombPacket = Buffer.alloc(10 + bombCompressed.length);
+    bombPacket[0] = 0x18;
+    bombPacket.writeUInt32LE(5 + bombCompressed.length, 1);
+    bombPacket[5] = 1;
+    bombPacket.writeUInt32LE(32, 6); // Lies about small output size while stream expands to 4096B
+    bombCompressed.copy(bombPacket, 10);
+    expect(() => unpackSmartStream(bombPacket)).toThrow();
+
+    // 2. Malformed .i16 headers & truncated RLE payloads throw safely without OOM
+    const validI16 = Buffer.from(buildGuildIconI16(1));
+    expect(decodeGuildIconI16(validI16).width).toBe(16);
+
+    const badFrames = Buffer.from(validI16);
+    badFrames.writeUInt32LE(999, 0);
+    expect(() => decodeGuildIconI16(badFrames)).toThrow();
+
+    const badDims = Buffer.from(validI16);
+    badDims.writeUInt32LE(1024, 8);
+    badDims.writeUInt32LE(1024, 12);
+    expect(() => decodeGuildIconI16(badDims)).toThrow();
+
+    expect(() => decodeGuildIconI16(validI16.subarray(0, validI16.length - 2))).toThrow();
+
+    // 3. GameStore.authenticateOrRegister credential guards with autoRegister=true
+    const store = new GameStore(":memory:");
+    try {
+      expect(store.authenticateOrRegister("   ", "pw", true)).toEqual({
+        ok: false,
+        code: LOGIN_RESULT.NOT_REGISTERED,
+      });
+      expect(store.authenticateOrRegister("a".repeat(33), "pw", true)).toEqual({
+        ok: false,
+        code: LOGIN_RESULT.NOT_REGISTERED,
+      });
+      expect(store.authenticateOrRegister("p48User", "", true)).toEqual({
+        ok: false,
+        code: LOGIN_RESULT.NOT_REGISTERED,
+      });
+      expect(store.authenticateOrRegister("p48User", "p".repeat(65), true)).toEqual({
+        ok: false,
+        code: LOGIN_RESULT.NOT_REGISTERED,
+      });
+
+      const a1 = store.authenticateOrRegister("p48_h", "pw48", true);
+      if (!a1.ok) throw new Error("seed failed");
+      const sHost = new ClientSession(1, "channel", { write: () => {}, end: () => {} } as unknown as NonNullable<ClientSession["socket"]>, {
+        onFrame: () => {},
+        onClose: () => {},
+      });
+      sHost.account = a1.account;
+      sHost.localChars = a1.characters;
+      sHost.activeChar = a1.characters[0]!;
+      sHost.stage = STAGE_ID.LOBBY;
+
+      const maps = loadFxIdxMaps();
+      const fx = loadFxGameData();
+      const rooms = new RoomManager(
+        store,
+        () => [sHost],
+        (id) => (id === 1 ? sHost : undefined),
+        () => maps,
+        undefined,
+        () => fx,
+      );
+      rooms.matchInitDelayMs = 60_000;
+      rooms.matchReturnDelayMs = 0;
+
+      // Invalid createRoom mapId falls back to default map; 0xffff random resolves even if startMatch gets invalid chosenMapId
+      const badMapRoom = rooms.createRoom(sHost, { title: "P48BadMap", password: "", mode: ROOM_MODE.NORMAL, mapId: 99999 })!;
+      expect(badMapRoom.mapId).toBe(DEFAULT_TW_MAP_ID);
+      rooms.setMap(sHost, 0xffff, 0);
+      expect(badMapRoom.mapId).toBe(0xffff);
+      expect(rooms.startMatch(sHost, 99999)).toBe(true);
+      expect(badMapRoom.mapId).not.toBe(0xffff);
+      rooms.forceEndMatch(badMapRoom, 0);
+    } finally {
+      store.close();
+    }
+  });
+});

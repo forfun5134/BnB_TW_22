@@ -1,0 +1,11 @@
+node_modules/
+dist/
+multisvr.ssd
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+Unselected files/
+.DS_Store
