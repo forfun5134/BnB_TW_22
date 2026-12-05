@@ -994,6 +994,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       loginPort: 0,
       gamePort: 0,
       shopPort: 0,
+      guildIconPort: 0,
       udpProbePort: 0,
       udpRelayPort: 0,
       adminPort: -1,

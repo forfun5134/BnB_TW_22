@@ -78,11 +78,13 @@
 
 ```text
 CA.exe (CMainSystem)
- ├── [0x400] Primary TCP      ──> Login(:27015) / Game(:27020)    [Connect deg0 問候 -> Base deg2/3]
- ├── [0x401] GuildIcon TCP    ──> GuildIcon(:27026)               [Base deg0 問候 -> Base deg2/3]
- ├── [0x403] Dedicated Shop   ──> Shop(:27025) (或走 Primary TCP) [Base deg0 問候(u8 11) -> Base deg2/3]
- └── [0x406] Game / NAT UDP   ──> Login+1(:27016) / Game+1(:27021) [MTUDP sub-frames + CRC8]
+ ├── [0x400] Primary TCP      ──> Login(:3838 default) / Game(:27020 default) [Connect deg0 問候 -> Base deg2/3]
+ ├── [0x401] GuildIcon TCP    ──> GuildIcon(:27026 default)                    [Base deg0 問候 -> Base deg2/3]
+ ├── [0x403] Dedicated Shop   ──> Shop(:27025 default; 或走 Primary TCP)       [Base deg0 問候(u8 11) -> Base deg2/3]
+ └── [0x406] Game / NAT UDP   ──> Login+1(:3839 default) / Game+1(:27021 default) [MTUDP sub-frames + CRC8]
 ```
+
+> 括號內是部署預設，不是 wire protocol 固定埠：`CA.exe` 的內建登入預設為 `3838`（`sub_5D4F2E`、`sub_5D782C`；台灣區域清單亦沿用 `3838`），本伺服器可透過 `BNB_LOGIN_PORT` 與 `multisvr.ssd` 改寫。`27020`（Game）、`27025`（Shop）及 `27026`（GuildIcon）是本專案設定預設，未在 `CA.exe` 反編譯中確認為固定值；客戶端透過設定檔或封包端點取得它們。`sub_5D6839` 的其他區域內建清單另有 `3848`、`4848`、`5858`、`6868`，屬區域伺服器端點，不應誤作本專案預設。UDP 探測 / 中繼遵循相應 TCP 埠 `+1`，所以本表預設為登入 `3839`、遊戲 `27021`。
 
 | 通道 | 視窗訊息 | 管理器 / 全域指標 | 用途 | 訊框格式 |
 | :--- | :---: | :--- | :--- | :--- |
@@ -890,7 +892,7 @@ export function ccrc8(init: number, data: Uint8Array): number {
 4. **問候後 `deg` 不對稱**：問候後 `CA.exe` 強制設 `recv_degree = 3`（`Base`、`P + 7`、`CRC8(seed_byte)`），而傳送 C2S 時固定為 `deg = 2`（`P + 5`）。
 5. **練習室 `S2C 104` 的 `isAi` 欄位**：`CPrepareStagePractice::sub_4D0980` 會將 `S2C 104` 尾端位元組解讀為 `isAi`（非 0 會多讀 `u16 aiLevel`），而一般待機室則當成 `slotState`。因此練習室中的人類格位尾端必須傳 `0`！
 6. **OLE Automation 日期（`f64 LE`）**：`S2C 194, 204, 238` 的期限時間戳採用 8 位元組 Little-Endian IEEE 754 `VariantTime`：`oleDate = unixMs / 86400000 + 25569`。
-7. **2P 共用開局與 UDP `gamePort + 1`**：`CA.exe` 的 `CGameStage::sub_4F61B4` 與 `sub_55F830` 固定將對戰/進場 UDP 封包送往 `gamePort + 1`（`27021`），且 2P 同機副角共用房主操作，不需也無法單獨按準備。
+7. **2P 共用開局與 UDP `gamePort + 1`**：`CA.exe` 的 `CGameStage::sub_4F61B4` 與 `sub_55F830` 將對戰 / 進場 UDP 封包送往 `gamePort + 1`；本專案預設 Game TCP `27020`，因此預設 UDP relay 為 `27021`（不是協定固定 port）。2P 同機副角共用房主操作，不需也無法單獨按準備。
 8. **`Fx.idx` / `Fx.idd` 道具表同步**：`Fx.idd` 中 `maskId === 0` (`flags === 0`) 為明文儲存，非 0 則依 `sub_6731A0`（`0x9C6C95CE` + `i*i*(i+966)*(i+2020)`）解密；`.bmd` 格位以 0-based `ObjectTable` 索引對應 `TileInfo` 類別（`2` = 可破壞箱子），伺服器以 `S2C 113` `room_key` 模擬完全一致的 LCG 道具表（動態道具索引範圍為 `125..249`，`250` 為未設定哨兵），使 `C2S 142 -> S2C 141` (`item_kind`) 不再觸發 `C2S 148(3)` 異常移除。
 9. **統一 Opcode / 常數註冊表（`src/protocol/opcodes.ts`）**：所有 `C2S_OP`（181 組且已全數 181/181 由 `PacketRouter` 實作分派）、`S2C_OP`（229 組）、`UDP_OP`、`MTUDP_CONTROL`、`CONNECT_OP`、`STAGE_ID`、`ROOM_MODE`、`CHANNEL_TYPE`、子協定動作碼與錯誤碼均集中於 [`src/protocol/opcodes.ts`](src/protocol/opcodes.ts) 並提供 `1:1` 反向查表，伺服器與測試套件嚴格共用同一份常數，杜絕散落魔數（Magic Numbers）。
 

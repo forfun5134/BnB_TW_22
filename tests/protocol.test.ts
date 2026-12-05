@@ -1,8 +1,17 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { describe, expect, test } from "bun:test";
-import { assertAdminAccessConfig, isLoopbackBindHost, loadConfig, ipv4ToUint32, ipv4ToUint32Net, uint32ToIpv4 } from "../src/config.ts";
+import {
+  DEFAULT_UDP_RELAY_PORT,
+  assertAdminAccessConfig,
+  isLoopbackBindHost,
+  loadConfig,
+  ipv4ToUint32,
+  ipv4ToUint32Net,
+  uint32ToIpv4,
+} from "../src/config.ts";
 import { GameStore, MAX_LUCCI, equipBagGroup } from "../src/db/store.ts";
 import { ADMIN_HTML } from "../src/server/adminHtml.ts";
 import {
@@ -360,11 +369,11 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
     expect(parsedMulti.groups[0]!.name).toBe("Taiwan");
     expect(parsedMulti.servers[0]!.port).toBe(27010);
 
-    const multiSsi1 = buildMultiSvrSsi1File({ serverGroupName: "TW-BnB-v22", publicIp: "127.0.0.1", loginPort: 27015 });
+    const multiSsi1 = buildMultiSvrSsi1File({ serverGroupName: "TW-BnB-v22", publicIp: "127.0.0.1", loginPort: 3838 });
     const parsedSsi1Multi = readMultiSvrSmartStream(parseSsi1File(multiSsi1).smartStream);
     expect(parsedSsi1Multi.groups[0]!.name).toBe("TW-BnB-v22");
     expect(parsedSsi1Multi.servers[0]!.ipNet).toBe(ipv4ToUint32Net("127.0.0.1"));
-    expect(parsedSsi1Multi.servers[0]!.port).toBe(27015);
+    expect(parsedSsi1Multi.servers[0]!.port).toBe(3838);
 
     const chSmart = buildChannelListSmartStream([
       {
@@ -552,7 +561,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
     expect(uint32ToIpv4(0x7f000001)).toBe("127.0.0.1");
     expect(() => ipv4ToUint32("::1")).toThrow();
     expect(() => ipv4ToUint32("127abc.0.0.1")).toThrow();
-    expect(() => ipv4ToUint32("127.0.0.1:27015")).toThrow();
+    expect(() => ipv4ToUint32("127.0.0.1:27015")).toThrow(); // Malformed IPv4-with-port fixture; not a deployment default.
     expect(() => ipv4ToUint32("256.0.0.1")).toThrow();
 
     const i16 = buildGuildIconI16(7);
@@ -578,6 +587,169 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
     expect(() => assertAdminAccessConfig({ ...publicConfig, adminToken: "gm-secret" })).not.toThrow();
     expect(() => assertAdminAccessConfig({ ...publicConfig, adminPort: -1 })).not.toThrow();
     expect(() => assertAdminAccessConfig(publicConfig)).toThrow("BNB_ADMIN_TOKEN");
+  });
+
+  test("Default TCP/UDP ports and multisvr match the CA.exe login default", () => {
+    const portEnvNames = [
+      "BNB_LOGIN_PORT",
+      "BNB_GAME_PORT",
+      "BNB_SHOP_PORT",
+      "BNB_GUILD_ICON_PORT",
+      "BNB_UDP_PROBE_PORT",
+      "BNB_UDP_RELAY_PORT",
+      "BNB_ADMIN_PORT",
+    ];
+    const previous = new Map<string, string | undefined>(portEnvNames.map((name) => [name, process.env[name]]));
+    try {
+      for (const name of portEnvNames) delete process.env[name];
+      const config = loadConfig();
+      expect(config.loginPort).toBe(3838);
+      expect(config.udpProbePort).toBe(3839);
+      expect(config.gamePort).toBe(27020);
+      expect(config.udpRelayPort).toBe(27021);
+      expect(config.shopPort).toBe(27025);
+      expect(config.guildIconPort).toBe(27026);
+      expect(config.adminPort).toBe(8080);
+
+      const multiSsi1 = buildMultiSvrSsi1File({
+        serverGroupName: config.serverGroupName,
+        publicIp: config.publicIp,
+        loginPort: config.loginPort,
+      });
+      const parsed = readMultiSvrSmartStream(parseSsi1File(multiSsi1).smartStream);
+      expect(parsed.servers[0]!.port).toBe(config.loginPort);
+    } finally {
+      for (const [name, value] of previous) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
+  test("Derived UDP ports reject a TCP port whose plus-one value is out of range", () => {
+    const probePort = process.env.BNB_UDP_PROBE_PORT;
+    const relayPort = process.env.BNB_UDP_RELAY_PORT;
+    try {
+      delete process.env.BNB_UDP_PROBE_PORT;
+      delete process.env.BNB_UDP_RELAY_PORT;
+      expect(() => loadConfig({ loginPort: 65535 })).toThrow('Invalid port in BNB_UDP_PROBE_PORT: "65536"');
+      expect(() => loadConfig({ gamePort: 65535 })).toThrow('Invalid port in BNB_UDP_RELAY_PORT: "65536"');
+      expect(() => loadConfig({ loginPort: 65536 })).toThrow("Invalid port in BNB_LOGIN_PORT");
+      expect(() => loadConfig({ loginPort: 65535, udpProbePort: 3839 })).toThrow(
+        "CA.exe requires a valid BNB_LOGIN_PORT + 1 UDP port",
+      );
+      expect(() => loadConfig({ gamePort: 65535, udpRelayPort: 27021 })).toThrow(
+        "CA.exe requires a valid BNB_GAME_PORT + 1 UDP port",
+      );
+
+      const ephemeral = loadConfig({ loginPort: 0, gamePort: 0 });
+      expect([ephemeral.udpProbePort, ephemeral.udpRelayPort]).toEqual([0, 0]);
+      const explicitUdp = loadConfig({ loginPort: 0, gamePort: 0, udpProbePort: 12345, udpRelayPort: 23456 });
+      expect([explicitUdp.udpProbePort, explicitUdp.udpRelayPort]).toEqual([12345, 23456]);
+    } finally {
+      if (probePort === undefined) delete process.env.BNB_UDP_PROBE_PORT;
+      else process.env.BNB_UDP_PROBE_PORT = probePort;
+      if (relayPort === undefined) delete process.env.BNB_UDP_RELAY_PORT;
+      else process.env.BNB_UDP_RELAY_PORT = relayPort;
+    }
+  });
+
+  test("GameServer rejects duplicate TCP/UDP listener ports before binding", async () => {
+    const captureStartError = async (server: GameServer): Promise<string> => {
+      try {
+        await server.start();
+        return "";
+      } catch (error) {
+        return String(error);
+      } finally {
+        server.stop();
+      }
+    };
+
+    const duplicateTcp = new GameServer({
+      bindHost: "127.0.0.1",
+      loginPort: 3838,
+      gamePort: 3838,
+      shopPort: 0,
+      guildIconPort: 0,
+      udpProbePort: 0,
+      udpRelayPort: 0,
+      adminPort: -1,
+      dbPath: ":memory:",
+    });
+    expect(await captureStartError(duplicateTcp)).toContain(
+      "Port conflict: TCP port 3838 is assigned to both loginPort and gamePort.",
+    );
+
+    const duplicateAdmin = new GameServer({
+      bindHost: "127.0.0.1",
+      loginPort: 3838,
+      gamePort: 27020,
+      shopPort: 27025,
+      guildIconPort: 27026,
+      adminPort: 27020,
+      dbPath: ":memory:",
+    });
+    expect(await captureStartError(duplicateAdmin)).toContain(
+      "Port conflict: TCP port 27020 is assigned to both gamePort and adminPort.",
+    );
+
+    const duplicateUdp = new GameServer({
+      bindHost: "127.0.0.1",
+      loginPort: 3838,
+      gamePort: 27020,
+      shopPort: 27025,
+      guildIconPort: 27026,
+      udpProbePort: 3839,
+      udpRelayPort: 3839,
+      adminPort: -1,
+      dbPath: ":memory:",
+    });
+    expect(await captureStartError(duplicateUdp)).toContain(
+      "Port conflict: UDP port 3839 is assigned to both udpProbePort and udpRelayPort.",
+    );
+  });
+
+  test("UDP probe socket is released when the relay port cannot bind", () => {
+    const storeUrl = new URL("../src/db/store.ts", import.meta.url).href;
+    const roomsUrl = new URL("../src/server/rooms.ts", import.meta.url).href;
+    const udpUrl = new URL("../src/server/udp.ts", import.meta.url).href;
+    const childScript = `
+      const { GameStore } = await import(${JSON.stringify(storeUrl)});
+      const { RoomManager } = await import(${JSON.stringify(roomsUrl)});
+      const { startUdpServers } = await import(${JSON.stringify(udpUrl)});
+      const probeReservation = await Bun.udpSocket({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+      const relayReservation = await Bun.udpSocket({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+      const probePort = probeReservation.port;
+      const relayPort = relayReservation.port;
+      probeReservation.close();
+      const store = new GameStore(":memory:");
+      const rooms = new RoomManager(store, () => [], () => undefined);
+      let relayBindFailed = false;
+      try {
+        await startUdpServers({ bindHost: "127.0.0.1", probePort, relayPort, getSessions: () => [], rooms });
+      } catch {
+        relayBindFailed = true;
+      }
+      let probePortCanRebind = false;
+      try {
+        const rebound = await Bun.udpSocket({ hostname: "127.0.0.1", port: probePort, socket: { data() {} } });
+        probePortCanRebind = true;
+        rebound.close();
+      } catch {}
+      relayReservation.close();
+      store.close();
+      console.log(JSON.stringify({ relayBindFailed, probePortCanRebind }));
+      process.exit(0);
+    `;
+    const result = spawnSync(process.execPath, ["-e", childScript], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout.trim())).toEqual({ relayBindFailed: true, probePortCanRebind: true });
   });
 
   test("In-Game S2C 137..181 & GameResult S2C 148 exact CA.exe wire layouts", () => {
@@ -1358,8 +1530,8 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
     ]);
 
     const { loadConfig } = require("../src/config.ts") as typeof import("../src/config.ts");
-    const cfg = loadConfig({ loginPort: 27015, gamePort: 27020 });
-    expect(cfg.udpProbePort).toBe(27016);
+    const cfg = loadConfig({ loginPort: 3838, gamePort: 27020 });
+    expect(cfg.udpProbePort).toBe(3839);
     expect(cfg.udpRelayPort).toBe(27021);
 
     const { buildS2C136SlotReady, buildS2C276ExchangeLucciResult } = require("../src/server/packets.ts") as typeof import("../src/server/packets.ts");
@@ -3699,7 +3871,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
       tokens,
       getAllSessions: () => sessions.values(),
       getActiveChannelCount: () => sessions.size,
-      getPortInfo: () => ({ loginPort: 27015, gamePort: 27020, shopPort: 27025, guildIconPort: 27026 }),
+      getPortInfo: () => ({ loginPort: 27015, gamePort: 27020, shopPort: 27025, guildIconPort: 27026 }), // Explicit mock endpoints for this router test, not defaults.
     });
 
     // 1. Shop socket greeting uses Base S2C 0 (isConnect=false, u16 opcode 0) with trailing u8 11
@@ -4185,7 +4357,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
         () => [],
         (id) => sessMap.get(id),
         () => ["Map/village01.map"],
-        () => ({ publicIp: "127.0.0.1", udpRelayPort: 27031 }),
+        undefined,
         () => null,
         (s) => {
           evicted.push(s.id);
@@ -4274,6 +4446,15 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
 
       await new Promise((res) => setTimeout(res, 25));
       expect(tbRm.matchInitialized).toBe(true);
+      const gameInit = (sentBySess.get(1) ?? []).find((packet) => packet.op === S2C_OP.GAME_INIT_SYNC);
+      expect(gameInit).toBeDefined();
+      const gameInitReader = gameInit!.reader;
+      expect(gameInitReader.u16()).toBe(S2C_OP.GAME_INIT_SYNC);
+      gameInitReader.u32(); // seed
+      for (let i = 0; i < 4; i++) gameInitReader.u32();
+      expect(gameInitReader.u8()).toBe(0);
+      gameInitReader.u32(); // relay IP
+      expect(gameInitReader.u16()).toBe(DEFAULT_UDP_RELAY_PORT);
       rooms.handleTimebombEvent(sA, 1);
       rooms.handleTimebombEvent(sA, 2);
       const firstHolder = tbRm.timebombHolderSlot!;

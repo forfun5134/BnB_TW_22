@@ -1,5 +1,12 @@
 import { CHANNEL_TYPE } from "./protocol/opcodes.ts";
 
+export const DEFAULT_LOGIN_PORT = 3838;
+export const DEFAULT_GAME_PORT = 27020;
+export const DEFAULT_SHOP_PORT = 27025;
+export const DEFAULT_GUILD_ICON_PORT = 27026;
+export const DEFAULT_ADMIN_PORT = 8080;
+export const DEFAULT_UDP_RELAY_PORT = DEFAULT_GAME_PORT + 1;
+
 export interface ChannelConfigEntry {
   name: string;
   chType: number;
@@ -15,8 +22,8 @@ export interface ServerConfig {
   gamePort: number;
   shopPort: number;
   guildIconPort: number;
-  udpProbePort: number; // loginPort + 1 by default (CA.exe probes server_port + 1)
-  udpRelayPort: number;
+  udpProbePort: number; // loginPort + 1 by default; 0 when loginPort is 0 unless explicitly overridden
+  udpRelayPort: number; // gamePort + 1 by default; 0 when gamePort is 0 unless explicitly overridden
   adminPort: number; // HTTP Admin Dashboard & GM API (-1 disables)
   adminToken: string; // Bearer token required when the Admin API is reachable beyond loopback
   dbPath: string;
@@ -67,15 +74,34 @@ export function uint32ToIpv4(ip: number): string {
   ].join(".");
 }
 
+function validatePort(name: string, port: number, allowMinusOne = false): number {
+  const min = allowMinusOne ? -1 : 0;
+  if (!Number.isInteger(port) || port < min || port > 65535) {
+    throw new Error(`Invalid port in ${name}: "${port}" (expected ${min}..65535)`);
+  }
+  return port;
+}
+
 function parsePortEnv(name: string, fallback: number, allowMinusOne = false): number {
   const raw = process.env[name];
-  if (raw === undefined || raw.trim() === "") return fallback;
+  if (raw === undefined || raw.trim() === "") return validatePort(name, fallback, allowMinusOne);
   const port = Number(raw);
   const min = allowMinusOne ? -1 : 0;
   if (!Number.isInteger(port) || port < min || port > 65535) {
     throw new Error(`Invalid port in ${name}: "${raw}" (expected ${min}..65535)`);
   }
   return port;
+}
+
+function resolvePort(
+  name: string,
+  override: number | undefined,
+  fallback: number,
+  allowMinusOne = false,
+): number {
+  return override === undefined
+    ? parsePortEnv(name, fallback, allowMinusOne)
+    : validatePort(name, override, allowMinusOne);
 }
 
 function parseNonNegativeIntEnv(name: string, fallback: number): number {
@@ -122,8 +148,25 @@ export function assertAdminAccessConfig(config: Pick<ServerConfig, "adminPort" |
 }
 
 export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
-  const loginPort = overrides.loginPort ?? parsePortEnv("BNB_LOGIN_PORT", 27015);
-  const gamePort = overrides.gamePort ?? parsePortEnv("BNB_GAME_PORT", 27020);
+  const loginPort = resolvePort("BNB_LOGIN_PORT", overrides.loginPort, DEFAULT_LOGIN_PORT);
+  const gamePort = resolvePort("BNB_GAME_PORT", overrides.gamePort, DEFAULT_GAME_PORT);
+  const udpProbePort = resolvePort(
+    "BNB_UDP_PROBE_PORT",
+    overrides.udpProbePort,
+    loginPort === 0 ? 0 : loginPort + 1,
+  );
+  const udpRelayPort = resolvePort(
+    "BNB_UDP_RELAY_PORT",
+    overrides.udpRelayPort,
+    gamePort === 0 ? 0 : gamePort + 1,
+  );
+  // CA.exe always derives these UDP destinations as TCP + 1; no override can make 65535 usable.
+  if (loginPort === 65535) {
+    throw new Error('Invalid port in BNB_LOGIN_PORT: "65535" (CA.exe requires a valid BNB_LOGIN_PORT + 1 UDP port)');
+  }
+  if (gamePort === 65535) {
+    throw new Error('Invalid port in BNB_GAME_PORT: "65535" (CA.exe requires a valid BNB_GAME_PORT + 1 UDP port)');
+  }
   const channelType =
     overrides.channelType ?? parseNonNegativeIntEnv("BNB_CHANNEL_TYPE", CHANNEL_TYPE.LADDER_SOLO);
   return {
@@ -131,11 +174,11 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
     publicIp: overrides.publicIp ?? process.env.BNB_PUBLIC_IP ?? "127.0.0.1",
     loginPort,
     gamePort,
-    shopPort: overrides.shopPort ?? parsePortEnv("BNB_SHOP_PORT", 27025),
-    guildIconPort: overrides.guildIconPort ?? parsePortEnv("BNB_GUILD_ICON_PORT", 27026),
-    udpProbePort: overrides.udpProbePort ?? parsePortEnv("BNB_UDP_PROBE_PORT", loginPort + 1),
-    udpRelayPort: overrides.udpRelayPort ?? parsePortEnv("BNB_UDP_RELAY_PORT", gamePort + 1),
-    adminPort: overrides.adminPort ?? parsePortEnv("BNB_ADMIN_PORT", 8080, true),
+    shopPort: resolvePort("BNB_SHOP_PORT", overrides.shopPort, DEFAULT_SHOP_PORT),
+    guildIconPort: resolvePort("BNB_GUILD_ICON_PORT", overrides.guildIconPort, DEFAULT_GUILD_ICON_PORT),
+    udpProbePort,
+    udpRelayPort,
+    adminPort: resolvePort("BNB_ADMIN_PORT", overrides.adminPort, DEFAULT_ADMIN_PORT, true),
     adminToken: overrides.adminToken ?? process.env.BNB_ADMIN_TOKEN ?? "",
     dbPath: overrides.dbPath ?? process.env.BNB_DB_PATH ?? "data/bnb_tw22.sqlite",
     autoRegister: overrides.autoRegister ?? process.env.BNB_AUTO_REGISTER !== "false",

@@ -1,4 +1,4 @@
-import { ipv4ToUint32, ipv4ToUint32Net, uint32ToIpv4 } from "../config.ts";
+import { DEFAULT_UDP_RELAY_PORT, ipv4ToUint32, ipv4ToUint32Net, uint32ToIpv4 } from "../config.ts";
 import type { GameStore } from "../db/store.ts";
 import {
   DEFAULT_TW_MAP_ID,
@@ -198,9 +198,10 @@ export class RoomManager {
     private readonly getLobbySessions: () => ClientSession[],
     private readonly getSessionById: (id: number) => ClientSession | undefined,
     private readonly getMaps: () => readonly string[] = () => [],
+    // Standalone fallback only; GameServer injects the configured relay endpoint.
     private readonly getNetInfo: () => { publicIp: string; udpRelayPort: number } = () => ({
       publicIp: "127.0.0.1",
-      udpRelayPort: 27031,
+      udpRelayPort: DEFAULT_UDP_RELAY_PORT,
     }),
     private readonly getFxGameData: () => FxGameData | null = () => null,
     private readonly onEvictToLobby?: (sess: ClientSession) => void,

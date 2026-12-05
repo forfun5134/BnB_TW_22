@@ -199,7 +199,7 @@ export async function startUdpServers(opts: {
     },
   });
 
-  const relaySocket = await Bun.udpSocket({
+  const relaySocket = await Promise.resolve().then(() => Bun.udpSocket({
     hostname: opts.bindHost,
     port: opts.relayPort,
     socket: {
@@ -321,6 +321,9 @@ export async function startUdpServers(opts: {
         }
       },
     },
+  })).catch((error) => {
+    probeSocket.close();
+    throw error;
   });
 
   return {

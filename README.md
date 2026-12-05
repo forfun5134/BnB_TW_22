@@ -92,15 +92,19 @@ npm run typecheck
 # 執行全部單元測試與端對端測試
 npm test
 
-# 啟動伺服器（如需一併輸出本機 CA.exe 用的 multisvr.ssd，可加上 --emit-multisvr）
-npm start
+# 本機執行時綁定 loopback（預設 0.0.0.0 且未設管理 Token 時會拒絕啟動）
+BNB_BIND_HOST=127.0.0.1 npm start
+# Windows PowerShell 可改用：$env:BNB_BIND_HOST = "127.0.0.1"; npm start
 
-# 或單獨產生指向 BNB_PUBLIC_IP:BNB_LOGIN_PORT 的 multisvr.ssd（預設 127.0.0.1:27015）
+# 若要在啟動時一併輸出 multisvr.ssd：
+BNB_BIND_HOST=127.0.0.1 npm start -- --emit-multisvr
+
+# 或單獨產生指向 BNB_PUBLIC_IP:BNB_LOGIN_PORT 的 multisvr.ssd（預設 127.0.0.1:3838）
 npm run gen:multisvr
 ```
 
 啟動後：
-1. 若要啟動工作區內的 `CA.exe` 連線到本伺服器，請先執行 `npm run gen:multisvr`（或 `npm start -- --emit-multisvr`）產生 `multisvr.ssd` 指向 `127.0.0.1:27015`，再直接啟動 `CA.exe`（無參數時即讀取 `multisvr.ssd`；傳入 `/wl` 時亦同）。
+1. 若要啟動工作區內的 `CA.exe` 連線到本伺服器，請先執行 `npm run gen:multisvr`（或以上述 loopback 設定執行 `npm start -- --emit-multisvr`）產生 `multisvr.ssd` 指向 `127.0.0.1:3838`，再直接啟動 `CA.exe`（無參數時即讀取 `multisvr.ssd`；傳入 `/wl` 時亦同）。
 2. 開啟瀏覽器前往 `http://127.0.0.1:8080` 即可存取即時管理台。
 3. **內建測試帳號**：`player1 / pass1`、`player2 / pass2`
 4. **內建兌換序號**：`BNBTW2026`、`VIPCAP`
@@ -113,12 +117,12 @@ npm run gen:multisvr
 | :--- | :--- | :--- |
 | `BNB_BIND_HOST` | `0.0.0.0` | 伺服器綁定監聽位址 |
 | `BNB_PUBLIC_IP` | `127.0.0.1` | 透過 `S2C 7 / 20 / 48 / 135` 及 `multisvr.ssd` 回傳給 `CA.exe` 的對外 IPv4 位址 |
-| `BNB_LOGIN_PORT` | `27015` | 登入伺服器 TCP 連接埠 |
+| `BNB_LOGIN_PORT` | `3838` | 登入伺服器 TCP 連接埠（與 `CA.exe` 內建登入預設相同） |
 | `BNB_GAME_PORT` | `27020` | 頻道 / 遊戲伺服器 TCP 連接埠 |
-| `BNB_SHOP_PORT` | `27025` | 獨立商城 TCP 連接埠（當 `BNB_SINGLE_SHOP=false` 時啟用） |
+| `BNB_SHOP_PORT` | `27025` | 獨立商城 TCP 連接埠（客戶端僅在 `BNB_SINGLE_SHOP=false` 時使用；目前伺服器仍會建立 listener） |
 | `BNB_GUILD_ICON_PORT` | `27026` | 公會徽章 `.i16` 專用 TCP 連接埠（`S2C 20`） |
-| `BNB_UDP_PROBE_PORT` | `BNB_LOGIN_PORT + 1` | UDP NAT 探測埠（預設 `27016`） |
-| `BNB_UDP_RELAY_PORT` | `BNB_GAME_PORT + 1` | 對戰與進場同步 MTUDP 埠（預設 `27021`，對應 `CA.exe` `gamePort + 1`） |
+| `BNB_UDP_PROBE_PORT` | `BNB_LOGIN_PORT + 1` | UDP NAT 探測埠（預設 `3839`；`CA.exe` 探測登入 TCP 埠加一） |
+| `BNB_UDP_RELAY_PORT` | `BNB_GAME_PORT + 1` | 對戰與進場同步 MTUDP 埠（預設 `27021`，預設對應 `CA.exe` `gamePort + 1`） |
 | `BNB_ADMIN_PORT` | `8080` | 內嵌 HTTP 管理台連接埠（設為 `-1` 可關閉） |
 | `BNB_ADMIN_TOKEN` | `""` | 管理台綁定非 loopback 位址時必須設定；所有 `/api/*` 路由皆須帶入 Bearer Token |
 | `BNB_DB_PATH` | `data/bnb_tw22.sqlite` | SQLite 資料庫檔案路徑 |
@@ -127,6 +131,10 @@ npm run gen:multisvr
 | `BNB_GROUP_NAME` | `TW-BnB-v22` | `multisvr.ssd` 伺服器群組名稱 |
 | `BNB_CHANNEL_NAME` | `自由頻道 1` | 選服畫面顯示的頻道名稱（`S2C 10`） |
 | `BNB_EMIT_MULTISVR` | `false` | 設為 `true`（或傳入 `--emit-multisvr`）時於啟動時自動輸出 `multisvr.ssd` |
+
+`3838` 是反編譯確認的 `CA.exe` 內建登入預設；`27020`、`27025`、`27026` 與 `8080` 是本伺服器的部署預設，並非協定固定埠。`CA.exe` 依登入 / 遊戲 TCP 埠加一使用 UDP 探測／中繼；若手動覆寫 UDP 埠，請確保客戶端送往的 `TCP + 1` 目的埠可經由網路轉送到該 listener。由於客戶端必須使用 `TCP + 1`，登入與遊戲 TCP 埠不可設為 `65535`，即使另有指定 UDP 埠也一樣。TCP 埠設為 `0` 時，對應 UDP 埠預設也為 `0`；若明確指定 UDP override，則會使用該值。`0` 代表作業系統挑選 ephemeral port，適合測試 harness，不適用於需由 `CA.exe` 以 TCP 埠加一推導 UDP 埠的部署。
+
+伺服器會在開始 bind 前拒絕本伺服器設定內同一傳輸層的重複非零埠；TCP 與 UDP 使用相同數字不構成此類衝突。這項檢查不會預先探測其他程序是否已占用埠，外部占用仍會在實際 bind 時由作業系統回報。
 
 ---
 

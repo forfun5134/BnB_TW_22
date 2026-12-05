@@ -20,6 +20,35 @@ import { ClientSession } from "./session.ts";
 import type { AuthTokenEntry, SessionRole, SmartDataCache } from "./types.ts";
 import { type UdpEndpoints, startUdpServers } from "./udp.ts";
 
+type ListenerPort = readonly [name: string, port: number];
+
+function assertUniqueListenerPorts(protocol: "TCP" | "UDP", bindings: ListenerPort[]): void {
+  const namesByPort = new Map<number, string>();
+  for (const [name, port] of bindings) {
+    if (port === 0) continue; // Port zero asks the OS for an independent ephemeral port.
+    const existingName = namesByPort.get(port);
+    if (existingName) {
+      throw new Error(`Port conflict: ${protocol} port ${port} is assigned to both ${existingName} and ${name}.`);
+    }
+    namesByPort.set(port, name);
+  }
+}
+
+function assertNoDuplicateConfiguredListenerPorts(config: ServerConfig): void {
+  const tcpBindings: ListenerPort[] = [
+    ["loginPort", config.loginPort],
+    ["gamePort", config.gamePort],
+    ["shopPort", config.shopPort],
+    ["guildIconPort", config.guildIconPort],
+  ];
+  if (config.adminPort >= 0) tcpBindings.push(["adminPort", config.adminPort]);
+  assertUniqueListenerPorts("TCP", tcpBindings);
+  assertUniqueListenerPorts("UDP", [
+    ["udpProbePort", config.udpProbePort],
+    ["udpRelayPort", config.udpRelayPort],
+  ]);
+}
+
 function loadOptionalSsi1SmartStream(filePath: string): Uint8Array {
   if (!existsSync(filePath)) return buildEmptyPackageMapSmartStream();
   try {
@@ -196,24 +225,19 @@ export class GameServer {
 
   async start(): Promise<void> {
     assertAdminAccessConfig(this.config);
+    assertNoDuplicateConfiguredListenerPorts(this.config);
     this.loginListener = this.createTcpServer("login", this.config.loginPort);
     this.gameListener = this.createTcpServer("channel", this.config.gamePort);
     this.shopListener = this.createTcpServer("shop", this.config.shopPort);
-    const guildIconPort =
-      this.config.gamePort === 0 && this.config.guildIconPort === 27026 ? 0 : this.config.guildIconPort;
-    this.guildIconListener = this.createTcpServer("guildicon", guildIconPort);
+    this.guildIconListener = this.createTcpServer("guildicon", this.config.guildIconPort);
 
     this.smartData.multisvr = buildMultiSvrBytes(this.config, this.ports.loginPort);
-
-    // Note: if loginPort was 0 (ephemeral), align probePort or keep configured probePort
-    const probePort = this.config.loginPort === 0 ? 0 : this.config.udpProbePort;
-    const relayPort = this.config.gamePort === 0 ? 0 : this.config.udpRelayPort;
 
     this.startedAt = Date.now();
     this.udpEndpoints = await startUdpServers({
       bindHost: this.config.bindHost,
-      probePort,
-      relayPort,
+      probePort: this.config.udpProbePort,
+      relayPort: this.config.udpRelayPort,
       getSessions: () => this.sessions.values(),
       rooms: this.rooms,
     });
