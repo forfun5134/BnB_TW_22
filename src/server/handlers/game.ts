@@ -233,7 +233,8 @@ export function handleGamePacket(
         // Real CA.exe `sub_4EE839` (`CA.exe.c:213748`): `{ u16 tx, u16 ty, u8 killerSlot (255=none), u8 dropCnt, ...drops }`
         const tx = r.remaining >= 2 ? r.u16() : 0;
         const ty = r.remaining >= 2 ? r.u16() : 0;
-        const rawKiller = r.remaining >= 1 ? r.u8() : 0xff;
+        // Native `sub_4EE839` always writes 0xff here; ignore client-supplied kill credit.
+        if (r.remaining >= 1) r.u8();
         const dropCnt = r.remaining >= 1 ? Math.min(r.u8(), 64) : 0;
         const drops: Array<{ gx: number; gy: number; itemKind: number }> = [];
         for (let i = 0; i < dropCnt && r.remaining >= 3; i++) {
@@ -242,15 +243,10 @@ export function handleGamePacket(
           const itemKind = r.u8();
           if (gx < 64 && gy < 64) drops.push({ gx, gy, itemKind });
         }
-        const victimSlot =
-          rawSlotNibble < rm.slots.length &&
-          (rm.slots[rawSlotNibble]?.charSn !== null ||
-            (rm.mode === ROOM_MODE.PRACTICE && (rm.slots[rawSlotNibble]?.aiLevel ?? 0) > 0))
-            ? rawSlotNibble
-            : roomSlot;
-        const killerSlot =
-          rawKiller < rm.slots.length && rm.slots[rawKiller]?.charSn !== null ? rawKiller : 0xff;
-        rt.ctx.rooms.reportPlayerDeath(session, victimSlot, { killerSlot, tx, ty, drops });
+        // The low nibble is the victim slot. Do not remap invalid or foreign targets to the sender.
+        // RoomManager authorizes the target against this session (with the Practice AI exception).
+        const victimSlot = rawSlotNibble;
+        rt.ctx.rooms.reportPlayerDeath(session, victimSlot, { tx, ty, drops });
       } else if (subType === GAME_EVENT_SUB_OP.COUPLE_NEEDLE) {
         let gx = 0;
         let gy = 0;

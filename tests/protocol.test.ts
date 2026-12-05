@@ -3281,12 +3281,15 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
         .find((r) => r.u16() === S2C_OP.ROOM_VOTE_KICK_STATUS)!;
       expect([r111.u8(), r111.str()]).toEqual([VOTE_KICK_STATUS.BAN_REFLECT, hPart.nick]);
 
-      // Start match, eliminate guest slots 2 and 3 -> finalizeMatch preserves slot 1 readyOrStateBit=1 (0x04)
+      // A session cannot report another session's elimination; the guest may report its own 2P slots.
+      // finalizeMatch preserves slot 1 readyOrStateBit=1 (0x04).
       rmMgr.startMatch(hSess);
       rmMgr.markPlayerLoaded(hSess);
       rmMgr.markPlayerLoaded(gSess);
       rmMgr.reportPlayerDeath(hSess, 2);
-      rmMgr.reportPlayerDeath(hSess, 3);
+      expect(rm.slots[2]!.alive).toBe(true);
+      rmMgr.reportPlayerDeath(gSess, 2);
+      rmMgr.reportPlayerDeath(gSess, 3);
 
       expect(rm.slots[0]!.ready).toBe(true);
       expect(rm.slots[0]!.avatar.isHost).toBe(true);

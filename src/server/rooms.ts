@@ -1363,7 +1363,44 @@ export class RoomManager {
     sess.sendPacket(buildS2C125RelayPeer(peerSlot));
   }
 
+  /**
+   * Applies a client-reported C2S 113 elimination only to a slot owned by that session.
+   * Practice-room owners may also report their AI slots; remote timebomb deaths use the
+   * separate server-only path below.
+   */
   reportPlayerDeath(
+    sess: ClientSession,
+    victimSlot: number,
+    opts?: {
+      tx?: number;
+      ty?: number;
+      drops?: Array<{ gx: number; gy: number; itemKind: number }>;
+    },
+  ): void {
+    if (sess.roomSn === null) return;
+    const rm = this.rooms.get(sess.roomSn);
+    if (!rm || rm.stateFlag !== ROOM_STATE_FLAG.PLAYING) return;
+    const slot = rm.slots[victimSlot];
+    if (!slot || (slot.charSn === null && !(rm.mode === ROOM_MODE.PRACTICE && (slot.aiLevel ?? 0) > 0))) return;
+    const ownsVictim = slot.sessionId === sess.id;
+    const ownsPracticeAi =
+      rm.mode === ROOM_MODE.PRACTICE &&
+      (slot.aiLevel ?? 0) > 0 &&
+      rm.slots[rm.hostSlot]?.sessionId === sess.id;
+    if (!ownsVictim && !ownsPracticeAi) return;
+    this.applyPlayerDeath(rm, sess, victimSlot, { ...opts, killerSlot: 0xff });
+  }
+
+  /** Server-generated death path (for example, the timebomb fuse); never exposed to packet handlers. */
+  private reportPlayerDeathFromServer(sess: ClientSession, victimSlot: number): void {
+    if (sess.roomSn === null) return;
+    const rm = this.rooms.get(sess.roomSn);
+    if (!rm || rm.stateFlag !== ROOM_STATE_FLAG.PLAYING) return;
+    this.applyPlayerDeath(rm, sess, victimSlot);
+  }
+
+  private applyPlayerDeath(
+    rm: RoomState,
     sess: ClientSession,
     victimSlot: number,
     opts?: {
@@ -1373,9 +1410,6 @@ export class RoomManager {
       drops?: Array<{ gx: number; gy: number; itemKind: number }>;
     },
   ): void {
-    if (sess.roomSn === null) return;
-    const rm = this.rooms.get(sess.roomSn);
-    if (!rm || rm.stateFlag !== ROOM_STATE_FLAG.PLAYING) return;
     const slot = rm.slots[victimSlot];
     if (!slot || (slot.charSn === null && !(rm.mode === ROOM_MODE.PRACTICE && (slot.aiLevel ?? 0) > 0))) return;
     if (!slot.alive) return;
@@ -1749,7 +1783,7 @@ export class RoomManager {
         (fallbackSid !== null && fallbackSid !== undefined ? this.getSessionById(fallbackSid) : undefined);
 
       if (slot && slot.alive && actorSess) {
-        this.reportPlayerDeath(actorSess, holderSlot);
+        this.reportPlayerDeathFromServer(actorSess, holderSlot);
         if (
           this.rooms.get(rm.roomSn) === rm &&
           rm.stateFlag === ROOM_STATE_FLAG.PLAYING &&

@@ -757,7 +757,7 @@ export function ccrc8(init: number, data: Uint8Array): number {
 | **`140/141`** | Primary | `sub_4FB764 / 58585E` | `140` Bula 初始盤面請求 (`u8 0` -> `S2C 178`)；`141` `LucciPocketGold` 靈魂掉落 `{ u8 item_kind, u8 gy, u8 gx }` (`-> S2C 180`) 或 1B `CItemSyncMan` 異常回報 |
 | **`142`** | Primary | `sub_4E8A8A` | 撿取道具 (-> `S2C 141`)：`u8 local_slot, u8 item_idx, u8 gy, u8 gx` |
 | **`143`** | Primary | `sub_587967` | 金旗道具撿取通知 `{ str item_name, u8 item_idx, u8 item_kind }` (`Item/ItemGoldFlag`) 或相容完整性警告 `{ u8 severity, str message }`（寫入 `/api/reports`） |
-| **`144`** | Primary | `sub_506A9B / 50E5BE` | `SURVIVAL` / `STAGE_CLEAR` 玩家延遲重生通知 (`u8 slot`)；非重生模式相容為玩家淘汰觸發（`CA.exe` 原生陣亡由 `C2S 113 sub=4` `sub_4EE839` 送出） |
+| **`144`** | Primary | `sub_506A9B / 50E5BE` | `SURVIVAL` / `STAGE_CLEAR` 玩家延遲重生通知 (`u8 slot`)；非重生模式相容為玩家淘汰觸發（`CA.exe` 原生陣亡由 `C2S 113 sub=4` `sub_4EE839` 送出）。本伺服器只接受角色所屬 session 回報自己的 slot；Practice 房主可回報自己的 AI，時間炸彈則走伺服器內部路徑。 |
 | **`145`** | Primary | `sub_4EA141` | 回應 `S2C 182` 開局就緒：`u8 ready_flag`（推進房間格位載入就緒狀態） |
 | **`146`** | Primary | `CTimebombComponent` | 限時炸彈狀態請求：`u8 sub_op` (`1`=idle 20s, `2`=roulette 3s, `3 + u8 slot` / `5 + u32 slot`=轉移, `4`=爆破重抽 -> `S2C 183`) |
 | **`147`** | Primary | `CUDPPeerMan::sub_57BEF6` | P2P 直連成功通知：`u8 peer_slot, u32 elapsed_ms, u8 my_slot`（僅記錄對等直連狀態與統計，不以 `elapsed_ms` 覆寫 `session.udpIp`） |
@@ -867,7 +867,7 @@ export function ccrc8(init: number, data: Uint8Array): number {
 ### 7.9 關鍵子協定與狀態碼對照（`src/protocol/opcodes.ts`）
 | 群組 | 數值與語意（對應 `CA.exe` 原生分支） |
 | :--- | :--- |
-| **`C2S 113 -> S2C 144`** (`GAME_EVENT_ACTION`) | `0`=BubbleTrap, `1`=Revive, `2`=Die, `3`=Unknown3, `4`=Eliminated, `5`=TeamWipeoutRespawn, `6`=SpawnEffect, `7`=Status6, `8`=Shield, `9`=Status8, `10`=MountChange, `11`=DartHit, `12`=WaterBombHit, `13`=VehicleStatus, `14`=NpcHit, `15`=State15 |
+| **`C2S 113 -> S2C 144`** (`GAME_EVENT_ACTION`) | `0`=BubbleTrap, `1`=Revive, `2`=Die, `3`=Unknown3, `4`=Eliminated（低 nibble 是 victim slot；伺服器只接受該 session 自有角色，Practice 房主可回報 AI；忽略偽造 killer slot，原生 `sub_4EE839` 傳 `255`）, `5`=TeamWipeoutRespawn, `6`=SpawnEffect, `7`=Status6, `8`=Shield, `9`=Status8, `10`=MountChange, `11`=DartHit, `12`=WaterBombHit, `13`=VehicleStatus, `14`=NpcHit, `15`=State15 |
 | **`C2S 108 -> S2C 139`** (`BOMB_MOVE_ACTION`) | `0`=MoveStop, `1`=Throw, `2`=Push, `3`=Roll, `4`=Bounce |
 | **`C2S 118`** (`MONSTER_WAVE_ACTION`) | `1`=SpawnWave, `2`=NextWave, `3`=BossPhase, `4`=ClearStage |
 | **`S2C 126`** (`EXCHANGE_STAGE_STATE`) | `0`=Idle, `1`=Entering, `2`=Active, `3`=LocalLocked, `4`=BothLockedConfirmEnable, `5`=ConfirmedWaitingPeer, `7`=Done |

@@ -227,7 +227,7 @@ async function enterChannelClient(
   return { client, s19 };
 }
 
-function sendPlayerElimination(client: SimClient, victimSlot: number, killerSlot = 0): void {
+function sendPlayerElimination(client: SimClient, victimSlot: number, killerSlot = 0xff): void {
   client.send(
     PacketWriter.base(C2S_OP.GAME_PLAYER_EVENT_ACTION, 2)
       .u8((GAME_EVENT_SUB_OP.ELIMINATE << 4) | (victimSlot & 0x0f))
@@ -778,15 +778,15 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     r142b.u16();
     expect([r142b.u8(), r142b.u8(), r142b.u8()]).toEqual([0, 9, 12]);
 
-    // C2S 113 subType=4 is the native elimination report -> S2C 144 (subType=4), S2C 148 Match End & DB persistence.
-    sendPlayerElimination(game1, 1);
+    // C2S 113 subtype=4 can only report the sender's own victim slot -> S2C 144 and match persistence.
+    sendPlayerElimination(game2, 1);
     const s144 = await game2.waitForOpcode(S2C_OP.GAME_PLAYER_EVENT);
     const r144 = new PacketReader(s144.payload, 3);
     r144.u16();
     expect(r144.u8()).toBe((4 << 4) | 1);
     r144.u16();
     r144.u16();
-    expect(r144.u8()).toBe(0);
+    expect(r144.u8()).toBe(0xff);
     expect(r144.u8()).toBe(0);
     const end1 = await game1.waitForOpcode(S2C_OP.GAME_MATCH_END_RESULT);
     const end2 = await game2.waitForOpcode(S2C_OP.GAME_MATCH_END_RESULT);
@@ -1995,14 +1995,25 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     expect(ffaRoom.slots[1]!.alive).toBe(true);
     expect(g1.drainQueue().some((f) => f.opcode === S2C_OP.GAME_PLAYER_EVENT)).toBe(false);
 
-    // Eliminate slot 1 -> match continues (no S2C 148 yet!)
+    // A room participant cannot forge an elimination for another session's occupied slot.
+    g1.drainQueue();
+    g2.drainQueue();
+    g3.drainQueue();
     sendPlayerElimination(g1, 1);
+    await Bun.sleep(20);
+    expect(ffaRoom.slots[1]!.alive).toBe(true);
+    expect(g1.drainQueue().some((f) => f.opcode === S2C_OP.GAME_PLAYER_EVENT)).toBe(false);
+    expect(g2.drainQueue().some((f) => f.opcode === S2C_OP.GAME_PLAYER_EVENT)).toBe(false);
+    expect(g3.drainQueue().some((f) => f.opcode === S2C_OP.GAME_PLAYER_EVENT)).toBe(false);
+
+    // The slot owner may report its own elimination -> match continues (no S2C 148 yet!).
+    sendPlayerElimination(g2, 1);
     await g1.waitForOpcode(S2C_OP.GAME_PLAYER_EVENT);
     await Bun.sleep(40);
     expect(g1.drainQueue().some((f) => f.opcode === S2C_OP.GAME_MATCH_END_RESULT)).toBe(false);
 
-    // Eliminate slot 2 -> match ends with host (team 0) victorious!
-    sendPlayerElimination(g1, 2);
+    // Slot 2's owner reports their own elimination -> match ends with host (team 0) victorious!
+    sendPlayerElimination(g3, 2);
     const ffaEnd = await g1.waitForOpcode(S2C_OP.GAME_MATCH_END_RESULT);
     const rFfaEnd = new PacketReader(ffaEnd.payload, 3);
     rFfaEnd.u16();
@@ -3163,7 +3174,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
       // C2S 113 elimination of the holder while >= 2 opposing players live auto-emits S2C 183(1) re-spin
       cHost.drainQueue();
-      sendPlayerElimination(cHost, nextHolder);
+      const holderReporter = nextHolder === 0 ? cHost : cGuest2;
+      sendPlayerElimination(holderReporter, nextHolder);
       const s183_respin = await cHost.waitForOpcode(S2C_OP.TIMEBOMB_STATE);
       const r183_respin = new PacketReader(s183_respin.payload, 3);
       expect([r183_respin.u16(), r183_respin.u32LE()]).toEqual([183, 1]);
@@ -3568,14 +3580,14 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         r141Coin.remaining,
       ]).toEqual([141, 0, 5, 58, 1, 0, 0]);
 
-      // Eliminating slot 2 (color=0 teammate) keeps match running; eliminating slot 1 (color=1) wins for BOTH slot 0 & slot 2!
+      // Each player reports their own death: slot 2 (color=0 teammate) keeps match running; slot 1 (color=1) wins for slots 0 & 2!
       c1.drainQueue();
-      sendPlayerElimination(c1, 2);
+      sendPlayerElimination(c3, 2);
       await c1.waitForOpcode(S2C_OP.GAME_PLAYER_EVENT);
       await Bun.sleep(30);
       expect(c1.drainQueue().some((f: DecodedFrame) => f.opcode === S2C_OP.GAME_MATCH_END_RESULT)).toBe(false);
 
-      sendPlayerElimination(c1, 1);
+      sendPlayerElimination(c2, 1);
       const s148Cap = await c1.waitForOpcode(S2C_OP.GAME_MATCH_END_RESULT);
       const r148Cap = new PacketReader(s148Cap.payload, 3);
       expect(r148Cap.u16()).toBe(148);
@@ -5416,19 +5428,38 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         0,
       ]);
 
-      // Kill slot 1 twice via C2S 113 subType=4 -> S2C 152 (lives 2,1) + S2C 159 (spawnSpot=1, deadElapsedMs>0) + C2S 144 respawn!
+      // A peer cannot report slot 1 dead; its owner can self-report, but cannot forge killer attribution.
+      const survRoom = server.rooms.getRoom(survSn)!;
+      c1.drainQueue();
+      c2.drainQueue();
+      c1.send(
+        PacketWriter.base(C2S_OP.GAME_PLAYER_EVENT_ACTION, 2)
+          .u8((GAME_EVENT_SUB_OP.ELIMINATE << 4) | 1)
+          .u16(100)
+          .u16(120)
+          .u8(0)
+          .u8(0),
+      );
+      await Bun.sleep(20);
+      expect(survRoom.slots[1]!.alive).toBe(true);
+      expect(c1.drainQueue().some((f) => f.opcode === S2C_OP.SURVIVAL_ALERT)).toBe(false);
+      expect(c2.drainQueue().some((f) => f.opcode === S2C_OP.SURVIVAL_ALERT)).toBe(false);
+
+      // The slot owner reports its own death -> lives decrement, native S2C 152/159, then C2S 144 respawn.
       for (const expectedLives of [2, 1]) {
         c1.drainQueue();
-        c1.send(
+        c2.send(
           PacketWriter.base(C2S_OP.GAME_PLAYER_EVENT_ACTION, 2)
             .u8((GAME_EVENT_SUB_OP.ELIMINATE << 4) | 1)
             .u16(100)
             .u16(120)
-            .u8(0)
+            .u8(0) // forged killer slot is normalized to 255 / no kill credit
             .u8(0),
         );
         const r152 = new PacketReader((await c1.waitForOpcode(S2C_OP.SURVIVAL_ALERT)).payload, 3);
-        expect([r152.u16(), r152.u8(), r152.u8(), r152.u8()]).toEqual([S2C_OP.SURVIVAL_ALERT, 1, 0, expectedLives]);
+        expect([r152.u16(), r152.u8(), r152.u8(), r152.u8()]).toEqual([S2C_OP.SURVIVAL_ALERT, 1, 0xff, expectedLives]);
+        expect(survRoom.survivalState?.killsBySlot.get(0) ?? 0).toBe(0);
+        expect(survRoom.survivalState?.scoresBySlot.get(0) ?? 0).toBe(0);
         const r159 = new PacketReader((await c1.waitForOpcode(S2C_OP.SURVIVAL_SCORE)).payload, 3);
         expect([r159.u16(), r159.u8(), r159.u8()]).toEqual([S2C_OP.SURVIVAL_SCORE, 1, 1]);
         expect(r159.u32()).toBeGreaterThan(0);
@@ -5448,12 +5479,12 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
       // 3rd elimination -> lives=0 -> S2C 159 (deadElapsedMs=0) + S2C 158 RebirthToGhost + S2C 148 + S2C 153
       c1.drainQueue();
-      c1.send(
+      c2.send(
         PacketWriter.base(C2S_OP.GAME_PLAYER_EVENT_ACTION, 2)
           .u8((GAME_EVENT_SUB_OP.ELIMINATE << 4) | 1)
           .u16(100)
           .u16(120)
-          .u8(0)
+          .u8(0xff)
           .u8(0),
       );
       const final159 = new PacketReader((await c1.waitForOpcode(S2C_OP.SURVIVAL_SCORE)).payload, 3);
@@ -6740,7 +6771,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       cSolo.drainQueue();
       cGm.send(PacketWriter.base(C2S_OP.START_MATCH_REQUEST, 2).u32(0));
       await cGm.waitForOpcode(S2C_OP.GAME_START_MATCH);
-      sendPlayerElimination(cGm, 1);
+      sendPlayerElimination(cSolo, 1);
       const r153 = new PacketReader((await cGm.waitForOpcode(S2C_OP.GAME_RETURN_TO_ROOM)).payload, 3);
       expect([r153.u16(), r153.u8(), r153.u8(), r153.remaining]).toEqual([S2C_OP.GAME_RETURN_TO_ROOM, 0, 1, 0]);
       cSolo.send(PacketWriter.base(C2S_OP.LEAVE_ROOM, 2));
@@ -9597,12 +9628,12 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       await new Promise((res) => setTimeout(res, 25));
       expect(c1.drainQueue().filter((f) => f.opcode === S2C_OP.GAME_ITEM_PICKUP).length).toBe(0);
 
-      c1.send(
+      c2.send(
         PacketWriter.base(C2S_OP.GAME_PLAYER_EVENT_ACTION, 2)
           .u8((GAME_EVENT_SUB_OP.ELIMINATE << 4) | 1)
           .u16(0)
           .u16(0)
-          .u8(0)
+          .u8(0xff)
           .u8(0),
       );
       await c1.waitForOpcode(S2C_OP.GAME_PLAYER_EVENT);
@@ -9646,27 +9677,14 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       expect(twoTeamSlots.length).toBe(2);
       const nonCap = twoTeamSlots.find((s) => !s.avatar.readyOrStateBit)!;
       const cap = twoTeamSlots.find((s) => s.avatar.readyOrStateBit)!;
+      const clientBySlot: SimClient[] = [c1!, c2!, c3!];
       c1.drainQueue();
-      c1.send(
-        PacketWriter.base(C2S_OP.GAME_PLAYER_EVENT_ACTION, 2)
-          .u8((GAME_EVENT_SUB_OP.ELIMINATE << 4) | nonCap.slotIndex)
-          .u16(0)
-          .u16(0)
-          .u8(0)
-          .u8(0),
-      );
+      sendPlayerElimination(clientBySlot[nonCap.slotIndex]!, nonCap.slotIndex);
       await c1.waitForOpcode(S2C_OP.GAME_PLAYER_EVENT);
       await new Promise((res) => setTimeout(res, 25));
       expect(rmCap.stateFlag).toBe(1);
 
-      c1.send(
-        PacketWriter.base(C2S_OP.GAME_PLAYER_EVENT_ACTION, 2)
-          .u8((GAME_EVENT_SUB_OP.ELIMINATE << 4) | cap.slotIndex)
-          .u16(0)
-          .u16(0)
-          .u8(0)
-          .u8(0),
-      );
+      sendPlayerElimination(clientBySlot[cap.slotIndex]!, cap.slotIndex);
       await c1.waitForOpcode(S2C_OP.GAME_MATCH_END_RESULT);
       expect(rmCap.stateFlag).toBe(0);
 
