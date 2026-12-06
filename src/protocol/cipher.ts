@@ -1,7 +1,8 @@
 /**
  * CA.exe Wire Cipher, Rolling Handshake Schedule, and Masked Field Buffer Codec
  * Verified against 0x695B00 / 0x695BA0, 0x699A30..0x699B46, and 0x6692F0 / 0x669490.
- * TCP frame cipher/CRC use the per-direction rolling key; seedByte is for byte0/S-Box selection.
+ * TCP frame cipher/CRC use the per-direction rolling key. The active header seed selects byte0;
+ * native greeting callsites indicate a 0..15 degree-0 seed is replaced by the greeting's u32 sockKey.
  */
 
 export const SOCKET_CONSTANTS = {
@@ -9,7 +10,7 @@ export const SOCKET_CONSTANTS = {
   CLIENT_RECV_BASE: 102,
   /** CA.exe send-side base used when writing client-to-server frames (`sub_699B20`). */
   CLIENT_SEND_BASE: 192,
-  /** Added to the session seed before XOR with the direction base and rolling key. */
+  /** Added to the active header seed's low byte before XOR with direction base and rolling key. */
   SEED_BIAS: 231,
   INIT_KEY: 40,
   KEY_STEP: 3,
@@ -31,15 +32,17 @@ export type TcpFrameDirection = "client-to-server" | "server-to-client";
 
 /**
  * CA.exe `sub_699B20` (C2S) and `sub_699AB0` (S2C receive) use different bases.
- * The first byte is ((seed + 231) ^ (directionBase + rollingKey)) & 0xff.
+ * The first byte is ((activeHeaderSeed + 231) ^ (directionBase + rollingKey)) & 0xff.
+ * The active value is a 0..15 greeting seed only for the initial degree-0 greeting; afterward
+ * native greeting callsites indicate the u32 sockKey is installed and its low byte is used here.
  */
-export function computeWireByte0(seedByte: number, rollingKey: number, direction: TcpFrameDirection): number {
+export function computeWireByte0(activeHeaderSeed: number, rollingKey: number, direction: TcpFrameDirection): number {
   const base =
     direction === "client-to-server" ? SOCKET_CONSTANTS.CLIENT_SEND_BASE : SOCKET_CONSTANTS.CLIENT_RECV_BASE;
-  return (((seedByte + SOCKET_CONSTANTS.SEED_BIAS) & 0xff) ^ ((base + rollingKey) & 0xff)) & 0xff;
+  return (((activeHeaderSeed + SOCKET_CONSTANTS.SEED_BIAS) & 0xff) ^ ((base + rollingKey) & 0xff)) & 0xff;
 }
 
-/** Recover the session seed from a server-to-client greeting byte (`sub_699AB0`). */
+/** Recover the initial 0..15 greeting seed from a server-to-client degree-0 byte (`sub_699AB0`). */
 export function recoverSeedFromWireByte0(wireByte0: number, rollingKey: number): number {
   return (
     ((wireByte0 ^ ((SOCKET_CONSTANTS.CLIENT_RECV_BASE + rollingKey) & 0xff)) - SOCKET_CONSTANTS.SEED_BIAS) & 0xff
@@ -115,7 +118,7 @@ export function decryptStream(cipher: Uint8Array, key: number): Uint8Array {
 }
 
 /**
- * 0x6692F0 — Encode string/byte buffer for deg 1..3 packets.
+ * 0x6692F0 — Encode generic ReadBuffer/WriteBuffer bytes for deg 1..3 packets (strings use it too).
  * Reads LE chunks and writes BE-XOR chunks: 4B ^ 0x96CA5395, 2B ^ 0xA569, 1B ^ 0x5A.
  */
 export function encodeBufferMasked(plain: Uint8Array): Uint8Array {
@@ -142,7 +145,7 @@ export function encodeBufferMasked(plain: Uint8Array): Uint8Array {
 }
 
 /**
- * 0x669490 — Decode string/byte buffer for deg 1..3 packets.
+ * 0x669490 — Decode generic ReadBuffer/WriteBuffer bytes for deg 1..3 packets (including strings).
  * Reads BE-XOR chunks and writes LE plaintext bytes.
  */
 export function decodeBufferMasked(encoded: Uint8Array): Uint8Array {

@@ -333,8 +333,10 @@ function handleChannelEnter(rt: RouterRuntime, session: ClientSession, r: Packet
     return;
   }
 
-  // Deterministically distinguish `sub_5D893D` (`cnt * [str charId, u32 charSn, u32 field7]` + exact 9B footer)
-  // from `sub_5D8A3F` (`+1B` footer) / `sub_5D8879` (`+0B` footer) without misreading long 2P charIds.
+  // Native C2S 6 layouts: `sub_5D893D` uses [str charId, u32 charSn, u32 field7] per entry
+  // plus [u8 state, u32 file checksum, u32 memory checksum]; `sub_5D8A3F` uses the shorter
+  // [str, u32] entries plus one u8, while `sub_5D8879` has no footer. The exact 9B remainder
+  // distinguishes `sub_5D893D`'s per-entry field without misreading long 2P charIds.
   let hasField7 = false;
   let cursor = 0;
   let validWithField7 = true;
@@ -361,14 +363,21 @@ function handleChannelEnter(rt: RouterRuntime, session: ClientSession, r: Packet
     const field7 = hasField7 && r.remaining >= 4 ? r.u32() : 0;
     entries.push({ charId, charSn, field7 });
   }
-  if (r.remaining >= 1) r.u8();
-  const footerToken = r.remaining >= 4 ? r.u32() : 0;
-  if (r.remaining >= 4) r.u32();
+
+  // The C2S 6 footer is state/integrity metadata, not an auth token. Preserve the parser's
+  // permissive handling of other tails, but never consume a token from these footer words.
+  if (r.remaining === 1) {
+    r.u8();
+  } else if (r.remaining === 9) {
+    r.u8();
+    r.u32();
+    r.u32();
+  } else if (r.remaining > 0) {
+    r.skip(r.remaining);
+  }
 
   const primaryEntry = entries[0]!;
-  const tok =
-    (footerToken !== 0 ? rt.consumeValidToken(footerToken) : undefined) ??
-    (primaryEntry.charSn !== 0 ? rt.consumeValidToken(primaryEntry.charSn) : undefined);
+  const tok = primaryEntry.charSn !== 0 ? rt.consumeValidToken(primaryEntry.charSn) : undefined;
   const ch =
     (tok ? rt.ctx.store.getCharacterBySn(tok.charSn) : null) ??
     (primaryEntry.charSn > 0 ? rt.ctx.store.getCharacterBySn(primaryEntry.charSn) : null) ??
@@ -474,6 +483,8 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
 
     case C2S_OP.LOGIN_REQUEST:
     case C2S_OP.CHANNEL_REAUTH_CREDENTIALS:
+      // C2S 31's known builder has the same count + encrypted-credential prefix as C2S 2,
+      // but no recovered caller; keep sharing the parser and its optional C2S 2 HWID/pcbang tail.
       handleLoginAuth(rt, session, r);
       return true;
 
@@ -582,7 +593,7 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
 
     case C2S_OP.CRASH_DUMP_CHUNK_UPLOAD: {
       const chunkLen = r.remaining;
-      if (chunkLen > 0) r.raw(chunkLen);
+      if (chunkLen > 0) r.skip(chunkLen);
       session.crashDumpBytes += chunkLen;
       session.sendPacket(buildS2C9CrashDumpAck(session.crashDumpBytes));
       return true;

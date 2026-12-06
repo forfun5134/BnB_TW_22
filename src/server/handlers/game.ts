@@ -230,7 +230,7 @@ export function handleGamePacket(
       const rawSlotNibble = packed & 0x0f;
       const roomSlot = rt.resolveRoomSlot(rm, session, rawSlotNibble);
       if (subType === GAME_EVENT_SUB_OP.ELIMINATE) {
-        // Real CA.exe `sub_4EE839` (`CA.exe.c:213748`): `{ u16 tx, u16 ty, u8 killerSlot (255=none), u8 dropCnt, ...drops }`
+        // Real CA.exe `sub_4EE839` (`references/decompilation/CA.exe.c:213748`): `{ u16 tx, u16 ty, u8 killerSlot (255=none), u8 dropCnt, ...drops }`
         const tx = r.remaining >= 2 ? r.u16() : 0;
         const ty = r.remaining >= 2 ? r.u16() : 0;
         // Native `sub_4EE839` always writes 0xff here; ignore client-supplied kill credit.
@@ -256,7 +256,7 @@ export function handleGamePacket(
         let consumeFlag = 0;
         let rawTailBytes: Uint8Array = new Uint8Array(0);
         if (r.remaining >= 9) {
-          // Real CA.exe `C2S 113 0xC0` (`CA.exe.c:74772`): `{ u16 x, u16 y, u8 targetSlot, u32 itemId }`
+          // Real CA.exe `C2S 113 0xC0` (`references/decompilation/CA.exe.c:74772`): `{ u16 x, u16 y, u8 targetSlot, u32 itemId }`
           mode = "9b";
           gx = r.u16();
           gy = r.u16();
@@ -329,7 +329,7 @@ export function handleGamePacket(
               } else {
                 const charIdLength = r.u16();
                 if (charIdLength > r.remaining) malformedRescueCoin = true;
-                else r.raw(charIdLength);
+                else r.skip(charIdLength);
               }
             }
           } else if (r.remaining === 7) {
@@ -930,7 +930,7 @@ export function handleGamePacket(
       if (!rm.syncObjOwners) rm.syncObjOwners = new Map();
       if (rm.syncObjOwners.size >= 512) return true;
       const objKind = r.u16();
-      const state20 = r.raw(20);
+      const state20 = r.buffer(20);
       const objId = rt.ctx.rooms.allocateSyncObjId(rm);
       const ownerSlot = session.roomSlot ?? 0;
       rm.syncObjOwners.set(objId, ownerSlot);

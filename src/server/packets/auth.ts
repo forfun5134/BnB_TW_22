@@ -266,7 +266,7 @@ export function buildS2C32ChannelError(errKey: string): PacketWriter {
 
 /** S2C 33 — Guild Icon `.i16` Payload (`CStage::sub_4B8D5F` / `CGuildIconSocket::sub_5AD7DE` -> `sub_59D0D4`) */
 export function buildS2C33GuildIconData(guildId: number, iconVer: number, i16Bytes: Uint8Array): PacketWriter {
-  return PacketWriter.base(S2C_OP.GUILD_ICON_DATA).u32(guildId).u16(iconVer).u32(i16Bytes.length).raw(i16Bytes);
+  return PacketWriter.base(S2C_OP.GUILD_ICON_DATA).u32(guildId).u16(iconVer).u32(i16Bytes.length).buffer(i16Bytes);
 }
 
 /** S2C 34 — Change Password Result (`sub_46BBB1`: 0=ok) */

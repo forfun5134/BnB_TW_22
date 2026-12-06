@@ -1,7 +1,7 @@
 import { ROOM_DELTA_MASK, SLOT_AVATAR_FLAG } from "./opcodes.ts";
 import type { PacketReader, PacketWriter } from "./packet.ts";
 
-/** Section 7 Shared Wire Structures — verified line-by-line against CA.exe.c */
+/** Section 7 shared wire structures — checked against references/decompilation/CA.exe.c. */
 
 export interface SlotAvatar3B {
   open?: boolean; // bit 0 (byte[0] & 1): 0=open, 1=closed (`sub_4D0B76`, `sub_4D2888`, `sub_4D324D`)
@@ -126,7 +126,7 @@ export function writeSetPlayerPacket(w: PacketWriter, p: SetPlayerPacketData, fe
   if (p.hasExt !== 0) {
     w.u8(p.extVal ?? 0);
   }
-  w.raw(encodeSlotAvatar3B(p.avatar3b));
+  w.buffer(encodeSlotAvatar3B(p.avatar3b));
   writePlayerPacket(w, p.player);
   w.u32(p.guildId).u8(p.coupleFlag);
   if (feat15) {
@@ -142,7 +142,7 @@ export function readSetPlayerPacket(r: PacketReader, feat15 = true): SetPlayerPa
   const slotState = r.u8();
   const unk = r.u8();
   const extVal = hasExt !== 0 ? r.u8() : undefined;
-  const avatar3b = decodeSlotAvatar3B(r.raw(3));
+  const avatar3b = decodeSlotAvatar3B(r.buffer(3));
   const player = readPlayerPacket(r);
   const guildId = r.u32();
   const coupleFlag = r.u8();

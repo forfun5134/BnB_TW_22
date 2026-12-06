@@ -18,8 +18,6 @@ export class SimClient {
   private socket!: Socket<SimClient>;
   private readonly decoder: TcpFrameDecoder;
   private sendKey: number = SOCKET_CONSTANTS.INIT_KEY;
-  private seedByte = 0;
-  private greeted = false;
   private readonly queue: DecodedFrame[] = [];
   private readonly waiters: Waiter[] = [];
   public closed = false;
@@ -83,6 +81,9 @@ export class SimClient {
     client.sockKey = r.u32();
     client.clientIp = r.str();
     client.greetTag = r.remaining >= 1 ? r.u8() : 0;
+    client.decoder.setSeed(client.sockKey);
+    // A greeting and post-greeting frame may have arrived in one TCP chunk; resume buffered decoding now.
+    client.onData(new Uint8Array(0));
     return client;
   }
 
@@ -113,11 +114,6 @@ export class SimClient {
       return;
     }
     for (const f of frames) {
-      if (!this.greeted) {
-        this.greeted = true;
-        this.seedByte = f.seedByte;
-        this.decoder.setDegree(3);
-      }
       const idx = this.waiters.findIndex((w) => w.predicate(f));
       if (idx >= 0) {
         const w = this.waiters.splice(idx, 1)[0]!;
@@ -132,7 +128,7 @@ export class SimClient {
   send(writer: PacketWriter): void {
     const wire = encodeTcpFrame(writer.toUint8Array(), {
       degree: 2,
-      seedByte: this.seedByte,
+      seedByte: this.sockKey,
       rollingKey: this.sendKey,
       direction: "client-to-server",
       isConnect: false,

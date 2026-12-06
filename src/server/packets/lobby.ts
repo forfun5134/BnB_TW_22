@@ -245,7 +245,7 @@ export function buildS2C104SlotAvatar(
     (!isHost && ready ? SLOT_AVATAR_FLAG.READY : 0);
   const w = PacketWriter.base(S2C_OP.ROOM_SLOT_AVATAR)
     .u8(slot)
-    .raw(new Uint8Array([byte0, charId & 0x3f, colorId & 0x1f]))
+    .buffer(new Uint8Array([byte0, charId & 0x3f, colorId & 0x1f]))
     .u8(extra);
   if (extra !== 0 && practiceAiLevel !== undefined) w.u16(practiceAiLevel);
   return w;
@@ -340,7 +340,7 @@ export function buildS2C113MatchStart(
     for (let i = 0; i < 8; i++) {
       const s = bySlot.get(i);
       if (!s || !s.char) {
-        w.u8(1).raw(new Uint8Array([s?.open ? SLOT_AVATAR_FLAG.OPEN : SLOT_AVATAR_FLAG.CLOSED, 0, 0]));
+        w.u8(1).buffer(new Uint8Array([s?.open ? SLOT_AVATAR_FLAG.OPEN : SLOT_AVATAR_FLAG.CLOSED, 0, 0]));
         continue;
       }
       const ch = s.char;
@@ -350,7 +350,7 @@ export function buildS2C113MatchStart(
         (!s.isHost && s.readyBit !== 0 ? SLOT_AVATAR_FLAG.READY : 0);
       w.u8(0).u32(ch.sn);
       writePlayerPacket(w, toPlayerPacket(ch, 0, { idDecoItemId: extractIdDecoItemId(s.invItems ?? []) }));
-      w.raw(new Uint8Array([byte0, s.avatarCharId & 0x3f, s.avatarColorId & 0x1f]));
+      w.buffer(new Uint8Array([byte0, s.avatarCharId & 0x3f, s.avatarColorId & 0x1f]));
       w.u8(s.team);
       w.str(s.coupleNick ?? "").u32(s.coupleVal ?? 0); // TW feat 15=1
       writeSlotAccessoryPacket(w, buildCharacterAccessory(ch, s.invItems));

@@ -166,7 +166,7 @@ async function performFullLogin(
       w.encStr(secondUsername ?? `${username}_2P`, SOCKET_CONSTANTS.ENC_STR_KEY_ID)
         .encStr(secondPassword ?? password, SOCKET_CONSTANTS.ENC_STR_KEY_PW);
     }
-    w.raw(new Uint8Array(16)).u32(0);
+    w.buffer(new Uint8Array(16)).u32(0);
     login.send(w);
 
     const s4 = await login.waitForOpcode(S2C_OP.LOGIN_RESULT);
@@ -264,6 +264,23 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     server.stop();
   });
 
+  test("C2S 31 credentials-only prefix remains compatible with shared auth parsing", async () => {
+    const client = await SimClient.connect("127.0.0.1", server.ports.loginPort);
+    try {
+      // Native sub_5D8494 builds cnt + encrypted credentials only; its dispatch is still unresolved.
+      client.send(
+        PacketWriter.base(C2S_OP.CHANNEL_REAUTH_CREDENTIALS, 2)
+          .u8(1)
+          .encStr("c2s31_shape", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
+          .encStr("pw31", SOCKET_CONSTANTS.ENC_STR_KEY_PW),
+      );
+      const loginResult = await client.waitForOpcode(S2C_OP.LOGIN_RESULT);
+      expect(parseS2C4Success(loginResult)).toHaveLength(1);
+    } finally {
+      client.close();
+    }
+  });
+
   test("Full Flow A->E: Boot CRC sync, Login, Redirect, Lobby, UserInfo, Memo, Room Create/Join, Match & Persistence", async () => {
     const ports = server.ports;
 
@@ -322,7 +339,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         .u8(1)
         .encStr("player1", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
         .encStr("wrong_pw", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
-        .raw(new Uint8Array(16))
+        .buffer(new Uint8Array(16))
         .u32(0),
     );
     const badAuth = await login1.waitForOpcode(S2C_OP.LOGIN_RESULT);
@@ -336,7 +353,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         .u8(1)
         .encStr("player1", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
         .encStr("pass1", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
-        .raw(new Uint8Array(16))
+        .buffer(new Uint8Array(16))
         .u32(0),
     );
     const okAuth1 = await login1.waitForOpcode(S2C_OP.LOGIN_RESULT);
@@ -529,7 +546,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     const r104 = new PacketReader(s104.payload, 3);
     r104.u16();
     expect(r104.u8()).toBe(1); // roomSlot 1
-    const av104 = r104.raw(3);
+    const av104 = r104.buffer(3);
     expect(av104[0]).toBe(0x04); // bit 0=0 (open), bit 1=0 (guest), bit 2=0x04 (ready)
     expect(av104[1]).toBe(4); // charId=4
     expect(av104[2]).toBe(3); // colorId=3
@@ -807,7 +824,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         expect(slotType).toBe(1);
         const sn = r148.u32();
         const outcome = r148.u8();
-        r148.raw(3); // kills, saves, deaths
+        r148.skip(3); // kills, saves, deaths are three individually masked u8 fields
         const wp = r148.i32();
         const grade = r148.u8();
         const expDelta = r148.i32();
@@ -1454,7 +1471,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     const r193Live = new PacketReader(s193Live.payload, 3);
     r193Live.u16();
     const sLen = r193Live.u32();
-    const hotEntries = readShopCatalogSmartStream(r193Live.raw(sLen));
+    const hotEntries = readShopCatalogSmartStream(r193Live.buffer(sLen));
     expect(hotEntries.some((x) => x.itemId === 2099 && x.name === "傳說皇冠")).toBe(true);
 
     // Live Broadcast via Admin API -> all online clients receive S2C 49 (`sub_4ABB7B` chat-box system line)!
@@ -1758,7 +1775,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     expect(r33.u32()).toBe(guildId);
     expect(r33.u16()).toBe(iconVer);
     const blobLen = r33.u32();
-    const blob = r33.raw(blobLen);
+    const blob = r33.buffer(blobLen);
     const decodedI16 = decodeGuildIconI16(blob);
     expect(decodedI16.width).toBe(16);
     expect(decodedI16.height).toBe(16);
@@ -1946,7 +1963,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     const r104Host = new PacketReader(s104Host.payload, 3);
     r104Host.u16();
     expect(r104Host.u8()).toBe(1); // newHostSlot == 1
-    expect(r104Host.raw(3)[0]).toBe(0x02); // bit 0=0 (open), bit 1=0x02 (isHost)
+    expect(r104Host.buffer(3)[0]).toBe(0x02); // bit 0=0 (open), bit 1=0x02 (isHost)
     await Bun.sleep(30);
     expect(g1.drainQueue().some((f) => f.opcode === S2C_OP.STAGE_REDIRECT)).toBe(false);
 
@@ -2019,7 +2036,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     const ffaEnd = await g1.waitForOpcode(S2C_OP.GAME_MATCH_END_RESULT);
     const rFfaEnd = new PacketReader(ffaEnd.payload, 3);
     rFfaEnd.u16();
-    rFfaEnd.raw(3);
+    rFfaEnd.skip(3);
     expect(rFfaEnd.u8()).toBe(0); // winTeam == 0
     g1.send(PacketWriter.base(C2S_OP.LEAVE_ROOM, 2));
     g2.send(PacketWriter.base(C2S_OP.LEAVE_ROOM, 2));
@@ -2478,7 +2495,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       PacketWriter.base(C2S_OP.WEB_TOKEN_LOGIN, 2)
         .encStr("newClient99", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
         .encStr("secret99", SOCKET_CONSTANTS.ENC_STR_KEY_GI)
-        .raw(new Uint8Array(16))
+        .buffer(new Uint8Array(16))
         .u32(1),
     );
     const s4WebOk = await webLogin.waitForOpcode(S2C_OP.LOGIN_RESULT);
@@ -2536,7 +2553,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     const r104Promo = new PacketReader(s104Promo.payload, 3);
     r104Promo.u16();
     expect(r104Promo.u8()).toBe(1);
-    expect(r104Promo.raw(3)[0]).toBe(0x02);
+    expect(r104Promo.buffer(3)[0]).toBe(0x02);
     const rmState = server.rooms.getRoom(qRoomSn)!;
     expect(rmState.hostSlot).toBe(1);
     expect(rmState.slots[1]!.ready).toBe(true);
@@ -2719,7 +2736,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     const r104Prac = new PacketReader(s104Prac.payload, 3);
     r104Prac.u16();
     expect(r104Prac.u8()).toBe(1); // default AI bot slot 1
-    const aiAvatar = r104Prac.raw(3);
+    const aiAvatar = r104Prac.buffer(3);
     expect(aiAvatar[0]).toBe(0x00); // bit 0=0 (open slot with AI enabled)
     expect(aiAvatar[2]).toBe(2); // distinct from host char_color=1 (`sub_4D453A`)
     expect(r104Prac.u8()).toBe(1); // hasAi=1
@@ -2743,7 +2760,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     const r104Human = new PacketReader(s104Human.payload, 3);
     r104Human.u16();
     expect(r104Human.u8()).toBe(0);
-    expect(r104Human.raw(3)[0]).toBe(0x02);
+    expect(r104Human.buffer(3)[0]).toBe(0x02);
     expect(r104Human.u8()).toBe(0);
     expect(r104Human.remaining).toBe(0);
 
@@ -3282,11 +3299,11 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       const state20 = new Uint8Array(20);
       state20[0] = 0xab;
       state20[19] = 0xcd;
-      cHost.send(PacketWriter.base(C2S_OP.NET_SYNC_CREATE_OBJECT, 2).u16(42).raw(state20));
+      cHost.send(PacketWriter.base(C2S_OP.NET_SYNC_CREATE_OBJECT, 2).u16(42).buffer(state20));
       const s175 = await cGuest1.waitForOpcode(S2C_OP.NET_SYNC_OBJECT_CREATE);
       const r175 = new PacketReader(s175.payload, 3);
       expect([r175.u16(), r175.u16(), r175.u8(), r175.u16()]).toEqual([175, 1, 0, 42]);
-      const got20 = r175.raw(20);
+      const got20 = r175.buffer(20);
       expect([got20[0], got20[19]]).toEqual([0xab, 0xcd]);
 
       cHost.send(PacketWriter.base(C2S_OP.NET_SYNC_DESTROY_OBJECT, 2).u16(1).u32(99));
@@ -3415,7 +3432,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     }
   });
 
-  test("Sixth-Pass CA.exe Parity: C2S 84 mode, C2S 75 sub_4CB60D, Captain mode=12, colorId team, C2S 6 footer token, Coin S2C 141, & C2S 68->71 / C2S 69", async () => {
+  test("Sixth-Pass CA.exe Parity: C2S 84 mode, C2S 75 sub_4CB60D, Captain mode=12, colorId team, C2S 6 integrity footer, Coin S2C 141, & C2S 68->71 / C2S 69", async () => {
     const ports = server.ports;
     const l1 = await performFullLogin(ports.loginPort, "par6A", "pw1");
     const l2 = await performFullLogin(ports.loginPort, "par6B", "pw2");
@@ -3424,7 +3441,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     const sn2 = l2.chars[0]!.charSn;
     const sn3 = l3.chars[0]!.charSn;
 
-    // 1. C2S 6 (`sub_5D893D`) token in footer u32 authenticates channel entry even without entry charId/charSn
+    // 1. C2S 6 (`sub_5D893D`) footer is [state, file checksum, memory checksum], not an auth token.
+    // Reuse a valid S2C 48 shop token as a checksum word and verify parsing does not consume it.
     const c1Seed = await enterChannelClient(ports.gamePort, [{ charId: "par6A", charSn: sn1 }]);
     c1Seed.client.send(PacketWriter.base(C2S_OP.STAGE_TRANSITION_REQUEST, 2).u8(11).u32(0));
     const s48Tok = await c1Seed.client.waitForOpcode(S2C_OP.SHOP_REDIRECT);
@@ -3432,23 +3450,27 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     r48Tok.u16();
     r48Tok.u8();
     r48Tok.u8();
-    const footerTok = r48Tok.u32();
+    const shopToken = r48Tok.u32();
     c1Seed.client.close();
     await Bun.sleep(20);
 
+    const serverTokens = (server as unknown as { tokens: Map<number, unknown> }).tokens;
+    expect(serverTokens.has(shopToken)).toBe(true);
     const c1 = await SimClient.connect("127.0.0.1", ports.gamePort);
     c1.send(
       PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
         .u8(1)
-        .str("")
-        .u32(0) // fallback charId/charSn empty; ONLY footer S2C 48/7 token resolves par6A
+        .str(l1.chars[0]!.charId)
+        .u32(sn1)
+        .u32(sn1) // sub_5D893D per-entry field7
         .u8(1)
-        .u32(footerTok)
+        .u32(shopToken) // checksum value must not be consumed as auth
         .u32(0),
     );
     const s19Footer = await c1.waitForOpcode(S2C_OP.CHARACTER_INFO_SYNC);
     expect(s19Footer.opcode).toBe(S2C_OP.CHARACTER_INFO_SYNC);
     await c1.waitForOpcode(S2C_OP.ENTER_LOBBY_STAGE);
+    expect(serverTokens.has(shopToken)).toBe(true);
 
     const { client: c2 } = await enterChannelClient(ports.gamePort, [{ charId: "par6B", charSn: sn2 }]);
     const { client: c3 } = await enterChannelClient(ports.gamePort, [{ charId: "par6C", charSn: sn3 }]);
@@ -3724,7 +3746,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       b.send(PacketWriter.base(C2S_OP.QUERY_USER_INFO, 2).str("par7A").u8(0));
       const s70 = await b.waitForOpcode(S2C_OP.USER_INFO_RESULT);
       const r70 = new PacketReader(s70.payload, 3);
-      const u8Raw = () => r70.raw(1)[0]!;
+      const u8Raw = () => r70.u8();
       expect([r70.u16(), r70.u32LE(), r70.u32LE()]).toEqual([70, 1, 0]);
       expect([r70.str(), u8Raw(), r70.str(), r70.str(), u8Raw()]).toEqual([
         "台北", // +68 realName
@@ -4740,7 +4762,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
             .u8(1)
             .encStr("recUser15", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
             .encStr("origPw15", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
-            .raw(new Uint8Array(16))
+            .buffer(new Uint8Array(16))
             .u32(1),
         );
         const fail4 = new PacketReader((await oldPwFail.waitForOpcode(S2C_OP.LOGIN_RESULT)).payload, 3);
@@ -4766,7 +4788,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .encStr("pwMain", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
           .encStr("p15Other", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
           .encStr("WRONG_PW2", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
-          .raw(new Uint8Array(16))
+          .buffer(new Uint8Array(16))
           .u32(1),
       );
       const rBad2p = new PacketReader((await bad2p.waitForOpcode(S2C_OP.LOGIN_RESULT)).payload, 3);
@@ -4811,7 +4833,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       gShop.send(PacketWriter.base(C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM, 2).u32(2001).str("noSuchGiftUser15").str("送你"));
       const r238 = new PacketReader((await gShop.waitForOpcode(S2C_OP.SHOP_PRESENT_RESULT)).payload, 3);
       expect([r238.u16(), r238.str(), r238.u32()]).toEqual([S2C_OP.SHOP_PRESENT_RESULT, "送你", 2001]);
-      r238.raw(8);
+      r238.oleDate();
       expect(r238.u8()).toBe(SHOP_BUY_RESULT.NOT_REGISTERED_USER);
       await gShop.waitForOpcode(S2C_OP.CASH_BALANCE_UPDATE);
 
@@ -4949,7 +4971,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       const s104Cap = await cH.waitForOpcode(S2C_OP.ROOM_SLOT_AVATAR);
       const r104Cap = new PacketReader(s104Cap.payload, 3);
       expect([r104Cap.u16(), r104Cap.u8()]).toEqual([S2C_OP.ROOM_SLOT_AVATAR, 0]);
-      r104Cap.raw(3);
+      r104Cap.buffer(3);
       expect(r104Cap.u8()).toBe(1); // Captain slot 0 carries extra=1
 
       cH.drainQueue();
@@ -4958,7 +4980,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       const s104Norm = await cH.waitForOpcode(S2C_OP.ROOM_SLOT_AVATAR);
       const r104Norm = new PacketReader(s104Norm.payload, 3);
       expect([r104Norm.u16(), r104Norm.u8()]).toEqual([S2C_OP.ROOM_SLOT_AVATAR, 0]);
-      r104Norm.raw(3);
+      r104Norm.buffer(3);
       expect(r104Norm.u8()).toBe(0); // Leaving Captain mode clears Captain flag back to team=0
 
       // SuperChief kick reflected by BanReflex (`VOTE_KICK_STATUS.BAN_REFLECT = 5`)
@@ -5012,7 +5034,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .u8(1)
           .encStr("p16Gm", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
           .encStr("gmpw", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
-          .raw(new Uint8Array(16))
+          .buffer(new Uint8Array(16))
           .u32(0),
       );
       const r4 = new PacketReader((await loginGm.waitForOpcode(S2C_OP.LOGIN_RESULT)).payload, 3);
@@ -5743,11 +5765,11 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
       // 1. CrashDump upload (`C2S 8` -> `S2C 9` byte offset), `C2S 12`, `C2S 32`, `C2S 83 -> S2C 207`, `C2S 338 -> S2C 289(0)`
       c1.drainQueue();
-      c1.send(PacketWriter.base(C2S_OP.CRASH_DUMP_CHUNK_UPLOAD, 2).raw(new Uint8Array([1, 2, 3, 4, 5])));
+      c1.send(PacketWriter.base(C2S_OP.CRASH_DUMP_CHUNK_UPLOAD, 2).buffer(new Uint8Array([1, 2, 3, 4, 5])));
       const r9a = new PacketReader((await c1.waitForOpcode(S2C_OP.CRASH_DUMP_CHUNK_ACK)).payload, 3);
       expect([r9a.u16(), r9a.u32()]).toEqual([S2C_OP.CRASH_DUMP_CHUNK_ACK, 5]);
 
-      c1.send(PacketWriter.base(C2S_OP.CRASH_DUMP_CHUNK_UPLOAD, 2).raw(new Uint8Array([6, 7, 8])));
+      c1.send(PacketWriter.base(C2S_OP.CRASH_DUMP_CHUNK_UPLOAD, 2).buffer(new Uint8Array([6, 7, 8])));
       const r9b = new PacketReader((await c1.waitForOpcode(S2C_OP.CRASH_DUMP_CHUNK_ACK)).payload, 3);
       expect([r9b.u16(), r9b.u32()]).toEqual([S2C_OP.CRASH_DUMP_CHUNK_ACK, 8]);
 
@@ -5863,7 +5885,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
       // Guest (slot 1) creates SyncObj -> Guest leaves room -> Host receives S2C 176 ownership transfer to slot 0!
       c1.drainQueue();
-      c2.send(PacketWriter.base(C2S_OP.NET_SYNC_CREATE_OBJECT, 2).u16(99).raw(new Uint8Array(20)));
+      c2.send(PacketWriter.base(C2S_OP.NET_SYNC_CREATE_OBJECT, 2).u16(99).buffer(new Uint8Array(20)));
       const r175 = new PacketReader((await c1.waitForOpcode(S2C_OP.NET_SYNC_OBJECT_CREATE)).payload, 3);
       r175.u16();
       const createdObjId = r175.u16();
@@ -7137,9 +7159,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         avA.u16();
         avB.u16();
         const sA = avA.u8();
-        const fA = avA.raw(3)[0]!;
+        const fA = avA.buffer(3)[0]!;
         const sB = avB.u8();
-        const fB = avB.raw(3)[0]!;
+        const fB = avB.buffer(3)[0]!;
         expect([sA, fA & 0x07]).toEqual([1, 0x02]);
         expect([sB, fB & 0x07]).toEqual([2, 0x04]);
         expect(promoRoom.slots[1]!.ready).toBe(true);
@@ -7193,7 +7215,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .encStr("pwA", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
           .encStr("p27b", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
           .encStr("wrongPwB", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
-          .raw(new Uint8Array(16))
+          .buffer(new Uint8Array(16))
           .u32(0),
       );
       const bad4 = new PacketReader((await login1.waitForOpcode(S2C_OP.LOGIN_RESULT)).payload, 3);
@@ -7206,7 +7228,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .encStr("pwA", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
           .encStr("p27b", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
           .encStr("pwB", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
-          .raw(new Uint8Array(16))
+          .buffer(new Uint8Array(16))
           .u32(0),
       );
       const ok4 = await login1.waitForOpcode(S2C_OP.LOGIN_RESULT);
@@ -7382,7 +7404,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .u8(1)
           .encStr("p27b", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
           .encStr("pwB", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
-          .raw(new Uint8Array(16))
+          .buffer(new Uint8Array(16))
           .u32(0),
       );
       const dup4 = new PacketReader((await login2.waitForOpcode(S2C_OP.LOGIN_RESULT)).payload, 3);
@@ -7439,7 +7461,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .encStr("pw", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
           .encStr("p28p2", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
           .encStr("pw", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
-          .raw(new Uint8Array(16))
+          .buffer(new Uint8Array(16))
           .u32(0),
       );
       await login2p.waitForOpcode(S2C_OP.LOGIN_RESULT);
@@ -9095,7 +9117,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       c1.drainQueue();
       c1.send(PacketWriter.base(C2S_OP.QUERY_USER_INFO, 2).str(hChar.char_id).u8(1));
       const r70Self = new PacketReader((await c1.waitForOpcode(S2C_OP.USER_INFO_RESULT)).payload, 3);
-      const u8S = () => r70Self.raw(1)[0]!;
+      const u8S = () => r70Self.u8();
       expect([r70Self.u16(), r70Self.u32LE(), r70Self.u32LE(), u8S()]).toEqual([S2C_OP.USER_INFO_RESULT, 1, 1, 1]);
       expect([r70Self.str(), u8S(), r70Self.str(), r70Self.str(), u8S()]).toEqual(["板橋小王", 1, "大家好", "新北市", 1]);
       for (let i = 0; i < 5; i++) r70Self.u32LE();
@@ -9116,7 +9138,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       c2.send(PacketWriter.base(C2S_OP.QUERY_USER_INFO, 2).str(hChar.char_id).u8(0));
       const r70Peer = new PacketReader((await c2.waitForOpcode(S2C_OP.USER_INFO_RESULT)).payload, 3);
       expect([r70Peer.u16(), r70Peer.u32LE(), r70Peer.u32LE()]).toEqual([S2C_OP.USER_INFO_RESULT, 1, 0]);
-      expect([r70Peer.str(), r70Peer.raw(1)[0]!, r70Peer.str(), r70Peer.str(), r70Peer.raw(1)[0]!]).toEqual([
+      expect([r70Peer.str(), r70Peer.u8(), r70Peer.str(), r70Peer.str(), r70Peer.u8()]).toEqual([
         "板橋小王",
         1,
         "大家好",
@@ -10500,7 +10522,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       expect(friendRemRes.status).toBe(200);
       expect(store.getFriends(c1Info.sn).some((f) => f.sn === c2Info.sn)).toBe(false);
 
-      // 6. Multi-channel config propagates EXCHANGE_MARKET via C2S 5 -> S2C 7 -> C2S 6 -> C2S 67 (12 slots)
+      // 6. Multi-channel test carries EXCHANGE_MARKET via the legacy test-only token-in-charSn shim;
+      // the native C2S 6 footer remains the two integrity words, then C2S 67 uses 12 slots.
       multiSvr = new GameServer({
         bindHost: "127.0.0.1",
         publicIp: "127.0.0.1",
@@ -10540,11 +10563,11 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(1)
           .str(mch.char_id)
-          .u32(mch.sn)
+          .u32(tokEntry.token) // legacy test-only token-in-charSn compatibility path carries selected channelType
           .u32(mch.sn)
           .u8(0)
-          .u32(tokEntry.token)
-          .u32(0),
+          .u32(0) // sub_5D893D file-integrity value
+          .u32(0), // sub_5D893D memory-integrity value
       );
       await cMulti.waitForOpcode(S2C_OP.CHARACTER_INFO_SYNC);
       cMulti.send(PacketWriter.base(C2S_OP.LOBBY_VERIFY_ACK, 2));
@@ -10597,7 +10620,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.WEB_TOKEN_LOGIN, 2)
           .encStr("   ", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
           .encStr("tok45", SOCKET_CONSTANTS.ENC_STR_KEY_GI)
-          .raw(new Uint8Array(16))
+          .buffer(new Uint8Array(16))
           .u32(1),
       );
       const r4Bad = new PacketReader((await cWeb.waitForOpcode(S2C_OP.LOGIN_RESULT)).payload, 3);
@@ -10694,7 +10717,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
             .u8(1)
             .encStr(user, SOCKET_CONSTANTS.ENC_STR_KEY_ID)
             .encStr("pw45", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
-            .raw(new Uint8Array(16))
+            .buffer(new Uint8Array(16))
             .u32(0),
         );
         const s4 = await cL.waitForOpcode(S2C_OP.LOGIN_RESULT);
@@ -10710,10 +10733,10 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
             .u8(1)
             .str(char.charId)
-            .u32(char.charSn)
+            .u32(tok.token) // legacy test-only token-in-charSn compatibility path
             .u32(char.charSn)
             .u8(0)
-            .u32(tok.token)
+            .u32(0) // C2S 6 integrity footer, never a token
             .u32(0),
         );
         await cG.waitForOpcode(S2C_OP.CHARACTER_INFO_SYNC);
@@ -10900,7 +10923,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       expect(c2.drainQueue().some((f) => f.opcode === S2C_OP.GAME_SPAWN_NEW_ITEM)).toBe(false);
 
       // SyncObj created by Host (slot 0) cannot be destroyed by Guest (slot 1), only by Host/owner
-      c1.send(PacketWriter.base(C2S_OP.NET_SYNC_CREATE_OBJECT, 2).u16(55).raw(new Uint8Array(20)));
+      c1.send(PacketWriter.base(C2S_OP.NET_SYNC_CREATE_OBJECT, 2).u16(55).buffer(new Uint8Array(20)));
       const r175 = new PacketReader((await c2.waitForOpcode(S2C_OP.NET_SYNC_OBJECT_CREATE)).payload, 3);
       r175.u16();
       const objId = r175.u16();
@@ -11082,7 +11105,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.WEB_TOKEN_LOGIN, 2)
           .encStr("w".repeat(33), SOCKET_CONSTANTS.ENC_STR_KEY_ID)
           .encStr("tok", SOCKET_CONSTANTS.ENC_STR_KEY_GI)
-          .raw(new Uint8Array(16))
+          .buffer(new Uint8Array(16))
           .u32(1),
       );
       const rLongU = new PacketReader((await webBad.waitForOpcode(S2C_OP.LOGIN_RESULT)).payload, 3);
@@ -11092,7 +11115,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.WEB_TOKEN_LOGIN, 2)
           .encStr("p48WebBad", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
           .encStr("g".repeat(65), SOCKET_CONSTANTS.ENC_STR_KEY_GI)
-          .raw(new Uint8Array(16))
+          .buffer(new Uint8Array(16))
           .u32(1),
       );
       const rLongTok = new PacketReader((await webBad.waitForOpcode(S2C_OP.LOGIN_RESULT)).payload, 3);
@@ -11129,7 +11152,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .encStr("pw1", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
           .encStr("p48P2", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
           .encStr("pw2", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
-          .raw(new Uint8Array(16))
+          .buffer(new Uint8Array(16))
           .u32(1),
       );
       await lDual.waitForOpcode(S2C_OP.LOGIN_RESULT);

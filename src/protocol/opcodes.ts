@@ -2,8 +2,8 @@
  * Canonical protocol opcode, sub-opcode, stage, mode, status, and flag registry
  * for Crazy Arcade / 爆爆王 TW v22 (`CA.exe`).
  *
- * Every identifier and value is cross-checked against `CA.exe.c` handlers/senders
- * and `PROTOCOL_SPEC.md`. Both `C2S_OP` and `S2C_OP` are strictly injective (1:1).
+ * Every identifier and value is cross-checked against `references/decompilation/CA.exe.c` handlers/senders
+ * and `docs/PROTOCOL_SPEC.md`. Both `C2S_OP` and `S2C_OP` are strictly injective (1:1).
  */
 
 // ---------------------------------------------------------------------------
@@ -164,7 +164,7 @@ export const C2S_OP = {
   FETCH_GUILD_ICON_PRIMARY: 28,
   /** Change password (`sub_46BABD`: oldPw, newPw -> `S2C 34`). */
   CHANGE_PASSWORD: 29,
-  /** Channel re-authentication with encrypted credentials (`sub_5D8494`). */
+  /** C2S 31 credential-packet builder (`sub_5D8494`); runtime caller/dispatch is unresolved in the analyzed CA.exe. */
   CHANNEL_REAUTH_CREDENTIALS: 31,
   /** Account / client settings sync (`L314890`). */
   CLIENT_SETTINGS_SYNC: 32,
@@ -476,7 +476,7 @@ export const C2S_OP = {
   USER_MARKET_CANCEL_LISTING: 327,
   /** UserMarket search (`sub_56EF5B`). */
   USER_MARKET_SEARCH: 328,
-  /** Cash to Lucci exchange (`CA.exe.c:331586` -> `S2C 198` + `S2C 276`). */
+  /** Cash to Lucci exchange (`references/decompilation/CA.exe.c:331586` -> `S2C 198` + `S2C 276`). */
   EXCHANGE_CASH_TO_LUCCI: 329,
   /** UserMarket claim / register (`sub_577C7E`). */
   USER_MARKET_CLAIM_ITEM: 330,
@@ -1265,7 +1265,7 @@ export const NPC_AI_ACTION = {
   STATE: 4,
 } as const;
 
-/** `C2S 119` (`CGORabbit`, `CA.exe.c:261485..261675`) rabbit object sync sub-opcodes. */
+/** `C2S 119` (`CGORabbit`, `references/decompilation/CA.exe.c:261485..261675`) rabbit object sync sub-opcodes. */
 export const RABBIT_CATCH_SUB_OP = {
   CATCH: 0,
   HOP: 1,

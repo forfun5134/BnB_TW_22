@@ -1,6 +1,8 @@
 # 爆爆王 BnB TW v22 私人伺服器模擬器
 
-基於 `CA.exe` 二進位逆向工程所實作的 **Crazy Arcade / 爆爆王（台版 v22）** 完整遊戲伺服器模擬器，採用 **TypeScript + Bun + SQLite** 建構，完整對應官方客戶端協定（詳見 [`PROTOCOL_SPEC.md`](PROTOCOL_SPEC.md)）。
+本專案以 **TypeScript + Bun + SQLite** 實作 **Crazy Arcade / 爆爆王（台版 v22）** 伺服器，依 `CA.exe` 反組譯資料重建客戶端通訊格式與遊戲流程；協定細節見 [技術規格書](docs/PROTOCOL_SPEC.md)。
+
+> **驗證範圍：**自動化測試使用專案內的 `SimClient`，固定 wire vectors 依反組譯公式推導；目前沒有真實 `CA.exe` 封包擷取或實機互通驗證。測試通過代表伺服器、協定模擬器與已推導規格彼此一致，不代表已認證可與官方客戶端互通。
 
 ---
 
@@ -17,8 +19,8 @@
 
 ## 系統功能一覽
 
-### 1. 原生 `CA.exe` TW v22 網路協定
-- **握手與動態金鑰**：支援 `Connect deg0`（`0x00`）與 GuildIcon `Base deg0` 問候封包、`byte_923D10` / `byte_924D10` 16×256 互逆 S-Box、滾動金鑰步進（`INIT_KEY = 40`、`KEY_STEP = 3`、`0x63CAACE3` 串流加密）、`MASK_U16 = 0xA569` / `MASK_U32 = 0x96CA5395`，以及 C2S `deg 2` / S2C `deg 3` 加密訊框。
+### 1. 依反組譯重建的 `CA.exe` TW v22 網路協定
+- **握手與動態金鑰**：涵蓋 Primary `Connect deg0`、GuildIcon／Shop `Base deg0` 問候封包、方向性 byte0、`byte_923D10` / `byte_924D10` 16×256 互逆 S-Box、rolling key（初值 `40`、步進 `3`）、`0x63CAACE3` 串流加密、明文 CRC，以及 C2S `deg 2` / S2C `deg 3` 訊框。
 - **編碼與壓縮資料格式**：支援 Big5 / CP950 中文編碼、OLE `VariantTime`（`f64 LE`）時間戳記、`CCRC8` / `CCRC32` / `Adler32`，以及 `ssi1` + `0x18` `COSmartStream` zlib 壓縮封包。
 - **遊戲資源同步**：即時同步 `stringtable.ini`、解密 `Fx.idx` / `Fx.idd`（`sub_673110` / `sub_6731A0`，涵蓋 319 張地圖，如 `mapId=302` → `"Village10"`，並支援 `CItemMan` LCG 掉寶索引模擬）、以及動態重建 19 欄位的 `fxstock.ini` 商城目錄。
 - **UDP 連線與中繼轉發**：支援登入階段 NAT 探測（`00 05 -> 00 02`）、階級檢測探測（`05 00 -> 05 00`）、進場同步（`sub_4ED400` 自動回應 `[0x04]` 並觸發 `S2C 135/136/137`），以及 P2P 與伺服器中繼（`[0x00/0x01]` 支援 2P 副角格位綁定／轉發且防自回音，及 `[senderSn, destSn, ...]`）。
@@ -41,42 +43,27 @@
 
 ```text
 src/
-├── index.ts                      進入點（啟動 GameServer 與優雅關閉訊號處理）
-├── config.ts                     環境變數設定載入與 IPv4 位元組序轉換工具
-├── protocol/
-│   ├── opcodes.ts                CA.exe 權威 Opcode / Stage / Mode / 子動作 / 錯誤碼唯一來源與雙向查表（181 C2S + 229 S2C）
-│   ├── cipher.ts                 CA.exe 串流加解密（0x63CAACE3）、滾動金鑰步進與位元遮罩常數
-│   ├── sboxes.ts                 byte_923D10 / byte_924D10 16×256 互逆查詢表
-│   ├── crc.ts                    CCRC8 / CCRC32 / Adler32 校驗計算
-│   ├── cp950.ts                  Big5 / CP950 編解碼器
-│   ├── packet.ts                 Connect deg0 與 Base deg0..3 訊框器、PacketWriter / PacketReader
-│   ├── mtudp.ts                  MTUDP 訊框編解碼、探測應答與伺服器中繼封裝
-│   ├── smartstream.ts            0x18 CISmartStream 壓縮編解碼與 ssi1 資料檔建構器
-│   ├── fxidx.ts                  Fx.idx / Fx.idd（sub_673110 / sub_6731A0）319 張地圖與 CItemMan LCG 掉寶模擬
-│   ├── guildicon.ts              24-bit .i16 RLE 公會徽章生成器（CDataI16Dyn）
-│   └── structs.ts                共用結構（PlayerPacket、CSetPlayerPacket、CSlotAccessoryPacket、RoomInfo/Delta）
-├── db/
-│   ├── schema.ts                 SQLite 資料表結構（帳號、角色、背包、商城、序號、公會、任務、對戰紀錄等）
-│   └── store.ts                  交易安全的 GameStore 資料層與預設測試資料
-└── server/
-    ├── app.ts                    多監聽器核心協調器（Login / Channel / Shop / GuildIcon TCP、UDP、HTTP）
-    ├── session.ts                ClientSession 握手處理（Connect 0 / GuildIcon Base 0）與金鑰狀態
-    ├── types.ts                  伺服器、房間、交易與 SmartData 快取型別定義
-    ├── rooms.ts                  RoomManager：大廳同步、1P/2P 格子、練習 AI、開局/防卡死/結算與 S2C 153
-    ├── udp.ts                    MTUDP 探測、sub_4ED400 進場同步與 P2P/中繼封包轉發
-    ├── admin.ts                  內嵌 HTTP 管理台伺服器與 Bearer 驗證 /api/* REST API
-    ├── adminHtml.ts              內嵌繁體中文管理台 HTML/CSS/JS 前端模板
-    ├── packets.ts                向下相容的 packets/* 統一匯出入口
-    ├── packets/                  依領域拆分的 S2C 封包建構器（auth / lobby / game / social / shop）
-    ├── handlers.ts               PacketRouter 主分派器
-    ├── handlers/                 依領域拆分的 C2S 處理器（context / auth / lobby / social / shop / game）
-    └── ../tools/gen_multisvr.ts  產生 CA.exe 本機連線用 multisvr.ssd 的獨立腳本
+├── index.ts                      啟動 GameServer 與優雅關閉訊號處理
+├── config.ts                     環境變數、連接埠與 IPv4 工具
+├── db/                           SQLite schema 與交易安全的 GameStore
+├── protocol/                     Opcode、封包、加密、CRC、SmartStream、Fx 與共用結構
+├── server/
+│   ├── app.ts                    Login / Channel / Shop / GuildIcon TCP、UDP、HTTP 協調器
+│   ├── rooms.ts                  RoomManager 與對局狀態機
+│   ├── session.ts                TCP session、greeting 與 rolling-key 狀態
+│   ├── packets/                  依領域拆分的 S2C 封包建構器
+│   └── handlers/                 依領域拆分的 C2S 處理器
+└── tools/
+    ├── setup.ts                  從範本建立 .env；保留既有設定
+    └── gen_multisvr.ts            產生 multisvr.ssd
 
 tests/
-├── client_harness.ts             SimClient 協定級測試客戶端（Connect 0、Base deg2/3、MTUDP）
-├── protocol.test.ts              加密演算法、S-Box、CRC、CP950、SmartStream、.i16、結構與 UDP 單元測試
-└── e2e.test.ts                   多客戶端端對端整合測試（TCP、UDP、HTTP 管理台、SQLite 持久化）
+├── client_harness.ts             專案內的 SimClient 協定測試工具
+├── protocol.test.ts              協定、編碼器與資料格式測試
+└── e2e.test.ts                   SimClient 驅動的多用戶端端對端測試
 ```
+
+完整檔案分布與文件索引見 [`docs/README.md`](docs/README.md)。根目錄保留既有 CA TW v22 客戶端與資源檔；伺服器及測試目前以專案根目錄作為相對路徑基準，搬移這些資源前需先統一改為可設定的資產路徑。`CA.exe.c` 反編譯參考已移至 `references/decompilation/`。
 
 ---
 
@@ -97,7 +84,7 @@ bun run setup
 bun run start
 ```
 
-`.env.example` 是安全的本機開發範本：只綁定 `127.0.0.1`，並在伺服器啟動時自動產生 `multisvr.ssd`。若要讓工作區內的 `CA.exe` 連線，請在伺服器啟動後直接執行 `CA.exe`（無參數時讀取 `multisvr.ssd`；傳入 `/wl` 時亦同）。瀏覽器可前往 `http://127.0.0.1:8080` 開啟管理台。
+`.env.example` 是本機開發範本：將伺服器綁定於 `127.0.0.1`，並於啟動時產生 `multisvr.ssd`。此設定提供本機測試端點；若自行嘗試啟動根目錄附帶的 `CA.exe`，請在隔離環境操作，並將其視為尚未驗證的人工互通測試。瀏覽器可前往 `http://127.0.0.1:8080` 開啟管理台。
 
 常用開發指令：
 
@@ -109,12 +96,14 @@ bun run dev            # 開發模式，變更時自動重啟
 bun run gen:multisvr   # 依目前環境設定重新產生 multisvr.ssd
 ```
 
-> `bun run setup` 不會覆寫現有 `.env`；需要重設時請手動編輯或刪除 `.env` 後再執行。預設設定適用於本機測試，不適合直接公開到網際網路。正式部署請設定實際的 `BNB_PUBLIC_IP`、監聽位址及強 Bearer Token，詳見下方環境變數與管理台安全說明。
+> `bun run setup` 不會覆寫現有 `.env`；需要重設時請手動編輯或刪除 `.env` 後再執行。範本設定僅適用於本機測試，不適合直接公開到網際網路。正式部署請設定實際的 `BNB_PUBLIC_IP`、監聽位址及強 Bearer Token，並檢查防火牆與連接埠轉送。
 
 啟動後：
-1. `bun run start` 會顯示所有 TCP／UDP 埠與管理台位址；本機預設登入端點為 `127.0.0.1:3838`。
-2. **內建測試帳號**：`player1 / pass1`、`player2 / pass2`
-3. **內建兌換序號**：`BNBTW2026`、`VIPCAP`
+1. `bun run start` 會顯示 TCP／UDP 埠與管理台位址；使用 `.env.example` 時，本機登入端點為 `127.0.0.1:3838`。
+2. **新建空資料庫時的測試帳號**：`player1 / pass1`、`player2 / pass2`。
+3. **新建空資料庫時的測試序號**：`BNBTW2026`、`VIPCAP`。
+
+這些是公開於文件中的本機測試資料，不可用於正式部署；對外開放前請移除／變更測試帳號並檢查自動註冊設定。
 
 ---
 
@@ -122,7 +111,9 @@ bun run gen:multisvr   # 依目前環境設定重新產生 multisvr.ssd
 
 Bun 會自動載入專案根目錄的 `.env`。初次設定可執行 `bun run setup`，它會從 `.env.example` 建立 `.env`，但絕不覆寫既有設定；`.env` 已加入 Git 忽略清單，不會被提交。依賴版本由 `bun.lock` 固定，請使用 `bun install --frozen-lockfile` 安裝。
 
-| 環境變數 | 預設值 | 說明 |
+下表列的是程式內建預設值（沒有相應環境變數時）；`bun run setup` 建立的本機 `.env` 會另外覆寫 `BNB_BIND_HOST`、`BNB_PUBLIC_IP` 與 `BNB_EMIT_MULTISVR`。若略過 setup，內建 `BNB_BIND_HOST=0.0.0.0` 搭配空白管理 Token 會觸發安全檢查並拒絕啟動；請改用 loopback bind，或先設定強 `BNB_ADMIN_TOKEN`。
+
+| 環境變數 | 程式內建預設值 | 說明 |
 | :--- | :--- | :--- |
 | `BNB_BIND_HOST` | `0.0.0.0` | 伺服器綁定監聽位址 |
 | `BNB_PUBLIC_IP` | `127.0.0.1` | 透過 `S2C 7 / 20 / 48 / 135` 及 `multisvr.ssd` 回傳給 `CA.exe` 的對外 IPv4 位址 |
@@ -133,12 +124,14 @@ Bun 會自動載入專案根目錄的 `.env`。初次設定可執行 `bun run se
 | `BNB_UDP_PROBE_PORT` | `BNB_LOGIN_PORT + 1` | UDP NAT 探測埠（預設 `3839`；`CA.exe` 探測登入 TCP 埠加一） |
 | `BNB_UDP_RELAY_PORT` | `BNB_GAME_PORT + 1` | 對戰與進場同步 MTUDP 埠（預設 `27021`，預設對應 `CA.exe` `gamePort + 1`） |
 | `BNB_ADMIN_PORT` | `8080` | 內嵌 HTTP 管理台連接埠（設為 `-1` 可關閉） |
-| `BNB_ADMIN_TOKEN` | `""` | 管理台綁定非 loopback 位址時必須設定；所有 `/api/*` 路由皆須帶入 Bearer Token |
+| `BNB_ADMIN_TOKEN` | `""` | 非 loopback bind 必須設定；設定後所有 `/api/*` 請求都須帶 Bearer Token |
 | `BNB_DB_PATH` | `data/bnb_tw22.sqlite` | SQLite 資料庫檔案路徑 |
 | `BNB_AUTO_REGISTER` | `true` | 首次登入找不到帳號時是否自動註冊建立帳號 |
 | `BNB_SINGLE_SHOP` | `false` | 是否改為單一伺服器模式（由頻道 TCP 直接處理商城封包） |
 | `BNB_GROUP_NAME` | `TW-BnB-v22` | `multisvr.ssd` 伺服器群組名稱 |
 | `BNB_CHANNEL_NAME` | `自由頻道 1` | 選服畫面顯示的頻道名稱（`S2C 10`） |
+| `BNB_CHANNEL_TYPE` | `10` | 預設頻道類型（`CHANNEL_TYPE.LADDER_SOLO`） |
+| `BNB_IDLE_TIMEOUT_MS` | `180000` | 閒置 TCP session 清理時間（毫秒）；設為 `0` 停用 |
 | `BNB_EMIT_MULTISVR` | `false` | 設為 `true`（或傳入 `--emit-multisvr`）時於啟動時自動輸出 `multisvr.ssd` |
 
 `3838` 是反編譯確認的 `CA.exe` 內建登入預設；`27020`、`27025`、`27026` 與 `8080` 是本伺服器的部署預設，並非協定固定埠。`CA.exe` 依登入 / 遊戲 TCP 埠加一使用 UDP 探測／中繼；若手動覆寫 UDP 埠，請確保客戶端送往的 `TCP + 1` 目的埠可經由網路轉送到該 listener。由於客戶端必須使用 `TCP + 1`，登入與遊戲 TCP 埠不可設為 `65535`，即使另有指定 UDP 埠也一樣。TCP 埠設為 `0` 時，對應 UDP 埠預設也為 `0`；若明確指定 UDP override，則會使用該值。`0` 代表作業系統挑選 ephemeral port，適合測試 harness，不適用於需由 `CA.exe` 以 TCP 埠加一推導 UDP 埠的部署。
@@ -177,10 +170,12 @@ Bun 會自動載入專案根目錄的 `.env`。初次設定可執行 `bun run se
   - `/api/mute` — 禁言或解除禁言帳號（禁言同步送出 `S2C 49` + 原生限制彈窗 `S2C 185`）
   - `/api/shop` — 新增/更新商品並熱更新 `fxstock.ini` 快取
   - `/api/coupons` — 建立兌換序號
-  - `/api/guilds` — 建立公會或指派角色加入公會
+  - `/api/guilds` — 建立公會、指派角色加入公會，或更新公會公告
+  - `/api/friends` — 為角色新增或移除好友
 
 ---
 
 ## 相關技術文件
 
-- [`PROTOCOL_SPEC.md`](PROTOCOL_SPEC.md) — 完整 `CA.exe`（台版 v22）反編譯網路協定規格書（含多 Socket 拓撲、封包加解密演算法、S-Box 對照表、Stage 狀態機與完整 S2C/C2S 封包目錄）。
+- [`docs/README.md`](docs/README.md) — 文件索引、驗證界線與目錄用途說明。
+- [`docs/PROTOCOL_SPEC.md`](docs/PROTOCOL_SPEC.md) — `CA.exe`（台版 v22）反編譯網路協定技術參考，含多 Socket 拓撲、封包加解密演算法、S-Box、Stage 狀態機與 S2C/C2S 封包目錄。

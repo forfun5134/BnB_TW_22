@@ -20,7 +20,9 @@ export function normalizeRemoteIp(rawAddr: string | undefined): string {
 export class ClientSession {
   public readonly id: number;
   public readonly role: SessionRole;
-  public readonly seedByte: number;
+  /** 0..15 seed used only for the initial degree-0 greeting's byte0/S-Box row. */
+  public readonly greetingSeedByte: number;
+  /** u32 greeting field; the static CA.exe path indicates it becomes the active post-greeting header seed. */
   public readonly sockKey: number;
   public readonly remoteIp: string;
   public readonly connectedAtMs: number;
@@ -138,7 +140,7 @@ export class ClientSession {
     this.role = role;
     this.socket = socket;
     this.callbacks = callbacks;
-    this.seedByte = (id * 7 + 3) & 0x0f;
+    this.greetingSeedByte = (id * 7 + 3) & 0x0f;
     this.sockKey = ((0x424e0000 | (id & 0xffff)) >>> 0);
     this.remoteIp = normalizeRemoteIp(socket.remoteAddress);
     const now = Date.now();
@@ -149,14 +151,15 @@ export class ClientSession {
     this.channelType = CHANNEL_TYPE.LADDER_SOLO;
     this.decoder = new TcpFrameDecoder({
       isServerSide: true,
-      seedByte: this.seedByte,
+      // Static callsite/vtable analysis maps the greeting u32 setter to CPacketSocket::sub_699A10.
+      seedByte: this.sockKey,
       initialKey: SOCKET_CONSTANTS.INIT_KEY,
       degree: 2,
       isConnect: false,
     });
   }
 
-  /** Greeting packet (deg 0, unmasked): Base 0 for GuildIcon (`sub_5AC731`) & Shop (`sub_52A23C` + `u8 11`), Connect 0 elsewhere (`sub_5D86DD`) */
+  /** Greeting packet (deg 0, no stream cipher/CRC; opcode-0 S-Box maps to 0): Base 0 for GuildIcon/Shop, Connect 0 otherwise. */
   sendGreeting(): void {
     if (this.role === "guildicon") {
       const w = PacketWriter.base(S2C_OP.GUILD_ICON_HELLO_OR_STAGE_HOOK, 0)
@@ -164,7 +167,7 @@ export class ClientSession {
         .u16(SOCKET_CONSTANTS.CLIENT_VERSION)
         .u32(this.sockKey)
         .str(this.remoteIp);
-      this.sendRawFrame(w.toUint8Array(), 0, false);
+      this.sendRawFrame(w.toUint8Array(), 0, false, this.greetingSeedByte);
       return;
     }
     if (this.role === "shop") {
@@ -174,7 +177,7 @@ export class ClientSession {
         .u32(this.sockKey)
         .str(this.remoteIp)
         .u8(11);
-      this.sendRawFrame(w.toUint8Array(), 0, false);
+      this.sendRawFrame(w.toUint8Array(), 0, false, this.greetingSeedByte);
       return;
     }
     const w = PacketWriter.connect(CONNECT_OP.SERVER_HELLO, 0)
@@ -183,7 +186,7 @@ export class ClientSession {
       .u32(this.sockKey)
       .str(this.remoteIp)
       .u8(0);
-    this.sendRawFrame(w.toUint8Array(), 0, true);
+    this.sendRawFrame(w.toUint8Array(), 0, true, this.greetingSeedByte);
   }
 
   /** Standard Base deg=3 encrypted S2C packet */
@@ -192,15 +195,19 @@ export class ClientSession {
     this.sendRawFrame(writer.toUint8Array(), writer.degree, false);
   }
 
-  private sendRawFrame(payload: Uint8Array, degree: 0 | 1 | 2 | 3, isConnect: boolean): void {
+  private sendRawFrame(
+    payload: Uint8Array,
+    degree: 0 | 1 | 2 | 3,
+    isConnect: boolean,
+    headerSeed: number = this.sockKey,
+  ): void {
     if (this.closed || !this.socket) return;
     const frame = encodeTcpFrame(payload, {
       degree,
-      seedByte: this.seedByte,
+      seedByte: headerSeed,
       rollingKey: this.sendKey,
       direction: "server-to-client",
       isConnect,
-      useSboxOnDeg0: false,
     });
     this.sendKey = (this.sendKey + SOCKET_CONSTANTS.KEY_STEP) >>> 0;
     this.socket.write(frame);

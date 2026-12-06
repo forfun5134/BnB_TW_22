@@ -25,23 +25,25 @@ export function oleDateToUnixMs(ole: number): number {
   return (ole - OLE_EPOCH_OFFSET_DAYS) * MS_PER_DAY;
 }
 
-/** 16-byte little-endian Win32 SYSTEMTIME writer (used by CStockInfo sub_55CF70). */
+/** 16-byte Win32 SYSTEMTIME buffer (used by CStockInfo sub_55CF70; CA writes it as one raw buffer). */
 export function writeSystemTime(w: PacketWriter, unixMs: number): PacketWriter {
   const d = new Date(unixMs);
-  return w
-    .u16LE(d.getUTCFullYear())
-    .u16LE(d.getUTCMonth() + 1)
-    .u16LE(d.getUTCDay())
-    .u16LE(d.getUTCDate())
-    .u16LE(d.getUTCHours())
-    .u16LE(d.getUTCMinutes())
-    .u16LE(d.getUTCSeconds())
-    .u16LE(d.getUTCMilliseconds());
+  const bytes = new Uint8Array(16);
+  const view = new DataView(bytes.buffer);
+  view.setUint16(0, d.getUTCFullYear(), true);
+  view.setUint16(2, d.getUTCMonth() + 1, true);
+  view.setUint16(4, d.getUTCDay(), true);
+  view.setUint16(6, d.getUTCDate(), true);
+  view.setUint16(8, d.getUTCHours(), true);
+  view.setUint16(10, d.getUTCMinutes(), true);
+  view.setUint16(12, d.getUTCSeconds(), true);
+  view.setUint16(14, d.getUTCMilliseconds(), true);
+  return w.buffer(bytes);
 }
 
-/** 16-byte little-endian Win32 SYSTEMTIME reader returning UTC Unix epoch milliseconds. */
+/** Reads the 16-byte Win32 SYSTEMTIME raw buffer and returns UTC Unix epoch milliseconds. */
 export function readSystemTime(r: PacketReader): number {
-  const bytes = r.raw(16);
+  const bytes = r.buffer(16);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const year = view.getUint16(0, true);
   const month = view.getUint16(2, true);
@@ -126,22 +128,33 @@ export class PacketWriter {
     return this.u32(v >>> 0);
   }
 
-  /** Unmasked raw little-endian 16-bit int (used by CTypedPacket e.g. S2C 70) */
+  /** Writes a raw-buffer little-endian u16 (`WriteBuffer` mask applies for degrees 1..3). */
   u16LE(v: number): this {
     this.ensure(2);
-    this.buf.writeUInt16LE(v & 0xffff, this.len);
+    const val = v & 0xffff;
+    if (this.masked) this.buf.writeUInt16BE(val ^ SOCKET_CONSTANTS.MASK_U16, this.len);
+    else this.buf.writeUInt16LE(val, this.len);
     this.len += 2;
     return this;
   }
 
-  /** Unmasked raw little-endian 32-bit int (used by CTypedPacket e.g. S2C 70 / 183) */
+  /** Writes a raw-buffer little-endian u32 (`WriteBuffer` mask applies for degrees 1..3). */
   u32LE(v: number): this {
     this.ensure(4);
-    this.buf.writeUInt32LE(v >>> 0, this.len);
+    const val = v >>> 0;
+    if (this.masked) this.buf.writeUInt32BE((val ^ SOCKET_CONSTANTS.MASK_U32) >>> 0, this.len);
+    else this.buf.writeUInt32LE(val, this.len);
     this.len += 4;
     return this;
   }
 
+  /** CA `WriteBuffer`: generic raw bytes are masked in 4/2/1-byte groups for degrees 1..3. */
+  buffer(bytes: Uint8Array): this {
+    if (bytes.length === 0) return this;
+    return this.raw(this.masked ? encodeBufferMasked(bytes) : bytes);
+  }
+
+  /** Appends bytes verbatim; use only for already encoded/opaque wire fragments. */
   raw(bytes: Uint8Array): this {
     if (bytes.length === 0) return this;
     this.ensure(bytes.length);
@@ -151,10 +164,9 @@ export class PacketWriter {
   }
 
   f64LE(val: number): this {
-    this.ensure(8);
-    this.buf.writeDoubleLE(val, this.len);
-    this.len += 8;
-    return this;
+    const bytes = Buffer.allocUnsafe(8);
+    bytes.writeDoubleLE(val, 0);
+    return this.buffer(bytes);
   }
 
   oleDate(unixMs: number): this {
@@ -165,8 +177,7 @@ export class PacketWriter {
     const rawBytes = encodeCP950(text);
     this.u16(rawBytes.length);
     if (rawBytes.length === 0) return this;
-    const wire = this.masked ? encodeBufferMasked(rawBytes) : rawBytes;
-    return this.raw(wire);
+    return this.buffer(rawBytes);
   }
 
   encStr(text: string, key: number): this {
@@ -178,7 +189,7 @@ export class PacketWriter {
 
   smartStream(smartBlob: Uint8Array): this {
     this.u32(smartBlob.length);
-    return this.raw(smartBlob);
+    return this.buffer(smartBlob);
   }
 
   toUint8Array(): Uint8Array {
@@ -210,7 +221,7 @@ export class PacketReader {
   }
 
   private need(bytes: number): void {
-    if (this.offset + bytes > this.buf.length) {
+    if (!Number.isInteger(bytes) || bytes < 0 || this.offset + bytes > this.buf.length) {
       throw new RangeError(`PacketReader EOF at ${this.offset}, need ${bytes}, len=${this.buf.length}`);
     }
   }
@@ -269,18 +280,29 @@ export class PacketReader {
 
   u16LE(): number {
     this.need(2);
-    const val = this.buf.readUInt16LE(this.offset);
+    const val = this.masked
+      ? this.buf.readUInt16BE(this.offset) ^ SOCKET_CONSTANTS.MASK_U16
+      : this.buf.readUInt16LE(this.offset);
     this.offset += 2;
-    return val;
+    return val & 0xffff;
   }
 
   u32LE(): number {
     this.need(4);
-    const val = this.buf.readUInt32LE(this.offset);
+    const val = this.masked
+      ? this.buf.readUInt32BE(this.offset) ^ SOCKET_CONSTANTS.MASK_U32
+      : this.buf.readUInt32LE(this.offset);
     this.offset += 4;
     return val >>> 0;
   }
 
+  /** CA `ReadBuffer`: decodes generic raw bytes for degrees 1..3; degree 0 copies verbatim. */
+  buffer(len: number): Uint8Array {
+    const wire = this.raw(len);
+    return this.masked ? decodeBufferMasked(wire) : wire;
+  }
+
+  /** Reads bytes verbatim; use only for opaque wire fragments or data already encoded. */
   raw(len: number): Uint8Array {
     this.need(len);
     const slice = this.buf.subarray(this.offset, this.offset + len);
@@ -289,10 +311,8 @@ export class PacketReader {
   }
 
   f64LE(): number {
-    this.need(8);
-    const val = this.buf.readDoubleLE(this.offset);
-    this.offset += 8;
-    return val;
+    const bytes = this.buffer(8);
+    return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getFloat64(0, true);
   }
 
   oleDate(): number {
@@ -302,9 +322,7 @@ export class PacketReader {
   str(): string {
     const len = this.u16();
     if (len === 0) return "";
-    const raw = this.raw(len);
-    const plain = this.masked ? decodeBufferMasked(raw) : raw;
-    return decodeCP950(plain);
+    return decodeCP950(this.buffer(len));
   }
 
   encStr(key: number): string {
@@ -316,7 +334,7 @@ export class PacketReader {
 
   smartStream(): Uint8Array {
     const len = this.u32();
-    return this.raw(len);
+    return this.buffer(len);
   }
 
   skip(n: number): void {
@@ -327,19 +345,20 @@ export class PacketReader {
 
 export interface FrameEncodeOptions {
   degree: PacketDegree;
+  /** Header seed: greeting seed for the initial degree-0 hello, then the greeting's sockKey for later TCP frames. */
   seedByte: number;
   rollingKey: number;
   direction: TcpFrameDirection;
   /** Initial degree-0 Connect greeting layout (no Base pad byte); unsupported for degrees 1..3. */
   isConnect?: boolean;
-  useSboxOnDeg0?: boolean;
 }
 
 /**
  * Serializes a decrypted payload (which begins with opcode bytes) into a complete wire TCP frame.
+ * Degree-0 opcode S-Box handling is automatic and follows CA.exe's rolling-key enable flag.
  */
 export function encodeTcpFrame(payload: Uint8Array, opts: FrameEncodeOptions): Uint8Array {
-  const { degree, seedByte, rollingKey, direction, isConnect = false, useSboxOnDeg0 = false } = opts;
+  const { degree, seedByte, rollingKey, direction, isConnect = false } = opts;
   const pLen = payload.length;
   if (pLen === 0) throw new Error("TCP frame payload must not be empty");
   if (isConnect && degree !== 0) {
@@ -371,13 +390,16 @@ export function encodeTcpFrame(payload: Uint8Array, opts: FrameEncodeOptions): U
     out.writeUInt16BE(pLen & 0xffff, pos);
     pos += 2;
     out.set(payload, pos);
-    if (useSboxOnDeg0) {
+    // CA.exe applies the S-Box to the opcode when the rolling key is nonzero:
+    // Connect (sub_6969F0) maps its single opcode byte directly. Base (sub_695E20)
+    // builds the 16-bit word from encode(low) then encode(high), so the two wire
+    // opcode bytes are intentionally reversed relative to the plaintext u16 BE.
+    if (rollingKey !== 0) {
       if (isConnect && pLen >= 1) {
-        out[pos] = sboxEncodeByte(seedByte, out[pos]!);
-      } else if (!isConnect && pLen >= 2) {
-        // CA.exe 0x695E66 encodes low/high opcode bytes separately into SBox
         out[pos] = sboxEncodeByte(seedByte, payload[0]!);
-        out[pos + 1] = sboxEncodeByte(seedByte, payload[1]!);
+      } else if (!isConnect && pLen >= 2) {
+        out[pos] = sboxEncodeByte(seedByte, payload[1]!);
+        out[pos + 1] = sboxEncodeByte(seedByte, payload[0]!);
       }
     }
     return Uint8Array.from(out);
@@ -418,12 +440,14 @@ export interface DecodedFrame {
   opcode: number;
   payload: Uint8Array;
   degree: PacketDegree;
+  /** Header seed used for this frame: recovered greeting seed on hello, then u32 sockKey on later frames. */
   seedByte: number;
   rollingKey: number;
 }
 
 export interface FrameDecoderOptions {
   isServerSide: boolean;
+  /** Active frame-header seed: greeting seed before the first client greeting, then the greeting's sockKey. */
   seedByte?: number;
   initialKey?: number;
   /** Expected layout of the first server greeting: Connect for primary, Base for GuildIcon/Shop. Later frames are Base. */
@@ -434,7 +458,7 @@ export interface FrameDecoderOptions {
 
 /**
  * Stateful streaming TCP frame decoder supporting partial/coalesced chunks,
- * greeting seed extraction (client-side), rolling key progression, and CRC verification.
+ * initial greeting seed extraction, explicit post-greeting sockKey handoff, rolling keys, and CRC verification.
  */
 export class TcpFrameDecoder {
   private buf: Buffer = Buffer.alloc(0);
@@ -444,6 +468,8 @@ export class TcpFrameDecoder {
   private degree: PacketDegree;
   private readonly isConnect: boolean;
   private readonly isServerSide: boolean;
+  /** The client must parse the greeting's sockKey before later frames can be checked. */
+  private awaitingHeaderSeed = false;
 
   constructor(opts: FrameDecoderOptions) {
     this.isServerSide = opts.isServerSide;
@@ -466,6 +492,19 @@ export class TcpFrameDecoder {
     this.degree = deg;
   }
 
+  /**
+   * Install the active header seed after parsing the initial greeting's sockKey.
+   * For a client-side decoder, the first push pauses after the degree-0 greeting until this is called;
+   * call push(new Uint8Array(0)) afterward to resume any coalesced buffered frames.
+   */
+  setSeed(seedByte: number): void {
+    if (!Number.isInteger(seedByte) || seedByte < 0 || seedByte > 0xffff_ffff) {
+      throw new RangeError(`Header seed must be an unsigned 32-bit integer, got ${seedByte}`);
+    }
+    this.seedByte = seedByte >>> 0;
+    this.awaitingHeaderSeed = false;
+  }
+
   push(chunk: Uint8Array): DecodedFrame[] {
     if (chunk.length > 0) {
       this.buf = Buffer.concat([this.buf, chunk]);
@@ -473,6 +512,7 @@ export class TcpFrameDecoder {
     const frames: DecodedFrame[] = [];
 
     while (true) {
+      if (this.awaitingHeaderSeed) break;
       const isFirstClientGreeting = !this.isServerSide && !this.initializedGreeting;
       const expectConnect = isFirstClientGreeting && this.isConnect;
       const deg = isFirstClientGreeting ? 0 : this.degree;
@@ -487,8 +527,13 @@ export class TcpFrameDecoder {
         const direction: TcpFrameDirection = this.isServerSide ? "client-to-server" : "server-to-client";
         const expectedByte0 = computeWireByte0(this.seedByte, this.rollingKey, direction);
         if (wireByte0 !== expectedByte0) {
+          // Keep the diagnostic to the frame header only: it distinguishes a framing/endpoint
+          // mismatch without dumping packet payloads (which may contain credentials).
+          const wirePrefix = Array.from(this.buf.subarray(0, Math.min(headerSize, this.buf.length)), (byte) =>
+            byte.toString(16).padStart(2, "0"),
+          ).join(" ");
           throw new Error(
-            `Rolling key mismatch: expected 0x${expectedByte0.toString(16)} got 0x${wireByte0.toString(16)} (seed=${this.seedByte}, key=${this.rollingKey})`,
+            `Rolling key mismatch: expected 0x${expectedByte0.toString(16)} got 0x${wireByte0.toString(16)} (seed=${this.seedByte}, key=${this.rollingKey}, prefix=${wirePrefix})`,
           );
         }
       } else {
@@ -498,9 +543,9 @@ export class TcpFrameDecoder {
         }
       }
 
-      if (!expectConnect && this.buf[1] !== 0x00) {
-        throw new Error(`Expected Base frame byte[1]==0x00, got 0x${this.buf[1]!.toString(16)}`);
-      }
+      // Base byte[1] is reserved. The CA.exe receive path reads the length at +2 and
+      // payload at +4/+6; no parser/decode branch consumes byte[1]. Tolerate its inbound
+      // value while our encoder continues to emit the canonical 0x00.
 
       const lenOff = 1 + padZero;
       let pLen: number;
@@ -527,9 +572,18 @@ export class TcpFrameDecoder {
 
       if (deg === 0) {
         plain = rawPayload;
-        if (!isFirstClientGreeting && this.degree !== 0 && plain.length >= 2) {
-          plain[0] = sboxDecodeByte(this.seedByte, plain[0]!);
-          plain[1] = sboxDecodeByte(this.seedByte, plain[1]!);
+        // The C receive paths pass `rollingKey != 0` as the S-Box enable flag.
+        // Connect decodes one opcode byte; Base decodes a u16 BE whose wire S-Box
+        // order is reversed by the sender's low-byte-first construction.
+        if (this.rollingKey !== 0) {
+          if (expectConnect && plain.length >= 1) {
+            plain[0] = sboxDecodeByte(this.seedByte, plain[0]!);
+          } else if (!expectConnect && plain.length >= 2) {
+            const wireFirst = plain[0]!;
+            const wireSecond = plain[1]!;
+            plain[0] = sboxDecodeByte(this.seedByte, wireSecond);
+            plain[1] = sboxDecodeByte(this.seedByte, wireFirst);
+          }
         }
       } else if (deg === 1) {
         const wireCrc = this.buf.readUInt32BE(headerSize + pLen);
@@ -551,8 +605,10 @@ export class TcpFrameDecoder {
       this.rollingKey = (this.rollingKey + SOCKET_CONSTANTS.KEY_STEP) >>> 0;
       if (isFirstClientGreeting) {
         this.initializedGreeting = true;
-        // CA.exe upgrades its receive degree immediately after the deg-0 hello.
+        // CA.exe upgrades its receive degree and installs the greeting's sockKey while processing the hello.
+        // Pause here so the caller can parse that u32 before any coalesced post-greeting frame is validated.
         this.degree = 3;
+        this.awaitingHeaderSeed = true;
       }
 
       this.buf = Uint8Array.prototype.slice.call(this.buf, totalSize) as Buffer;

@@ -272,7 +272,7 @@ export function buildS2C175SyncObjCreate(
 ): PacketWriter {
   const buf = new Uint8Array(20);
   buf.set(state20.subarray(0, 20));
-  return PacketWriter.base(S2C_OP.NET_SYNC_OBJECT_CREATE).u16(objId).u8(ownerSlot).u16(objKind).raw(buf);
+  return PacketWriter.base(S2C_OP.NET_SYNC_OBJECT_CREATE).u16(objId).u8(ownerSlot).u16(objKind).buffer(buf);
 }
 
 /** S2C 177 — SyncGameObject Destroy (`CNetSyncMan::sub_57B430` -> `sub_57A653`: u16 objId, u32 param) */
@@ -317,16 +317,19 @@ export function buildS2C181SpawnItem(slot: number, itemIdx: number, row: number,
   return PacketWriter.base(S2C_OP.GAME_SPAWN_EXISTING_ITEM).u8(slot).u8(itemIdx).u8(row).u8(col);
 }
 
-/** S2C 183 — Timebomb State (`PTimebombServer` / `CTimebombComponent::sub_509870`: u32LE subType[, u32LE holderSlot]) */
+/**
+ * S2C 183 — Timebomb State (`PTimebombServer` / `CTimebombComponent::sub_509870`).
+ * The typed packet reads raw LE u32 values; subtypes 2 and 3 require `holderSlot`.
+ */
 export function buildS2C183Timebomb(subType: number, holderSlot?: number): PacketWriter {
-  const w = PacketWriter.base(S2C_OP.TIMEBOMB_STATE).u32LE(subType);
-  if (
-    (subType === TIMEBOMB_SUB_OP.SET_HOLDER_2 || subType === TIMEBOMB_SUB_OP.PASS_HOLDER) &&
-    holderSlot !== undefined
-  ) {
-    w.u32LE(holderSlot);
+  const hasHolderSlot = subType === TIMEBOMB_SUB_OP.SET_HOLDER_2 || subType === TIMEBOMB_SUB_OP.PASS_HOLDER;
+  if (hasHolderSlot) {
+    if (holderSlot === undefined) {
+      throw new RangeError(`S2C 183 subtype ${subType} requires holderSlot`);
+    }
+    return PacketWriter.base(S2C_OP.TIMEBOMB_STATE).u32LE(subType).u32LE(holderSlot);
   }
-  return w;
+  return PacketWriter.base(S2C_OP.TIMEBOMB_STATE).u32LE(subType);
 }
 
 /** S2C 149 — NPC / SyncGameObject Action (`sub_4EB0BB` -> `CSyncGameObject::sub_57B857`: u16 objId, u8 state, i16 x, i16 y) */

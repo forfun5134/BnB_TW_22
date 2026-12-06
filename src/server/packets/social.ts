@@ -148,7 +148,7 @@ export function buildS2C70UserInfo(
     return PacketWriter.base(S2C_OP.USER_INFO_RESULT).u32LE(0);
   }
   const w = PacketWriter.base(S2C_OP.USER_INFO_RESULT);
-  const rawU8 = (v: number) => w.raw(new Uint8Array([v & 0xff]));
+  const rawU8 = (v: number) => w.u8(v);
   const isSelf = opts?.isSelf ?? true;
   const publicFlag = c.profile_public !== undefined ? (c.profile_public ? 1 : 0) : 1;
   const nextLevelExp = Math.max(1000, c.exp + 1000);
