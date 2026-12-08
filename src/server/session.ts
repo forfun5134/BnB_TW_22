@@ -52,6 +52,8 @@ export class ClientSession {
     proposerCharId: string;
     proposerNick: string;
     proposerSlot: number;
+    recipientSn: number;
+    recipientSlot: number;
   } | null = null;
   public pendingExchangeInvite: {
     fromSessionId: number;

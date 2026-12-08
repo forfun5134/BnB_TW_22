@@ -327,7 +327,8 @@ function handleMyPageOrGuildSave(rt: RouterRuntime, session: ClientSession, r: P
   const ch = session.localChars[localSlot] ?? session.activeChar;
   if (r.remaining > 0) {
     // Real CA.exe `CMyPageDialog::sub_5495CD`:
-    // u8 localSlot, str pwConfirm, str realName, u8 gender, str intro, u8 publicFlag, str comment, u16 0, str coupleBio, u8 flag
+    // u8 localSlot, str passwordDialogValue, str realName, u8 gender, str intro, u8 publicFlag, str comment, u16 0, str coupleBio, u8 flag.
+    // The first string is populated by `CUserPasswordDlg`; its server-side meaning/storage is not established, so it is not treated as account authentication here.
     const gender = r.remaining >= 1 ? r.u8() : ch.gender;
     const intro = (r.remaining >= 2 ? r.str() : "").slice(0, 90);
     const publicFlag = r.remaining >= 1 ? r.u8() : (ch.profile_public ?? 1);
@@ -537,27 +538,45 @@ function handleCoupleProposal(rt: RouterRuntime, session: ClientSession, r: Pack
     );
     return;
   }
+  const targetSlot = peer.localChars.findIndex((c) => c.sn === targetChar.sn);
+  if (targetSlot < 0) {
+    session.sendPacket(
+      buildS2C252CoupleResult(localSlot, COUPLE_RESULT_CODE.NOT_SAME_CHANNEL, targetChar.char_id, targetChar.nick),
+    );
+    return;
+  }
   peer.pendingCoupleProposal = {
     proposerSessionId: session.id,
     proposerSn: proposer.sn,
     proposerCharId: proposer.char_id,
     proposerNick: proposer.nick,
     proposerSlot: localSlot,
+    recipientSn: targetChar.sn,
+    recipientSlot: targetSlot,
   };
-  const targetSlot = Math.max(
-    0,
-    peer.localChars.findIndex((c) => c.sn === targetChar.sn),
-  );
   peer.sendPacket(buildS2C251CoupleProposal(targetSlot, proposer.char_id, msg, 1));
 }
 
 function handleCoupleResponse(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
-  if (!session.activeChar || !session.pendingCoupleProposal) return;
+  if (!session.activeChar || !session.pendingCoupleProposal || r.remaining < 2) return;
   const localSlot = r.u8();
-  const accept = r.u8() !== COUPLE_REPLY_ACTION.DECLINE;
+  const replyAction = r.u8();
   const prop = session.pendingCoupleProposal;
+  // Native `sub_5BDD63` replies with the slot saved from S2C 251. Never let a C2S 305
+  // localSlot retarget a proposal to another character in this multi-character session.
+  if (
+    localSlot !== prop.recipientSlot ||
+    (replyAction !== COUPLE_REPLY_ACTION.DECLINE && replyAction !== COUPLE_REPLY_ACTION.ACCEPT)
+  ) {
+    return;
+  }
+  const acceptor = session.localChars[prop.recipientSlot];
+  if (!acceptor || acceptor.sn !== prop.recipientSn) {
+    session.pendingCoupleProposal = null;
+    return;
+  }
+  const accept = replyAction === COUPLE_REPLY_ACTION.ACCEPT;
   session.pendingCoupleProposal = null;
-  const acceptor = session.localChars[localSlot] ?? session.activeChar;
   const proposerSession = rt.getSessionById(prop.proposerSessionId);
   if (!accept) {
     proposerSession?.sendPacket(
@@ -567,7 +586,7 @@ function handleCoupleResponse(rt: RouterRuntime, session: ClientSession, r: Pack
   }
   if (rt.ctx.store.getCouple(prop.proposerSn) || rt.ctx.store.getCouple(acceptor.sn)) {
     session.sendPacket(
-      buildS2C252CoupleResult(localSlot, COUPLE_RESULT_CODE.ALREADY_COUPLE, prop.proposerCharId, prop.proposerNick),
+      buildS2C252CoupleResult(prop.recipientSlot, COUPLE_RESULT_CODE.ALREADY_COUPLE, prop.proposerCharId, prop.proposerNick),
     );
     proposerSession?.sendPacket(
       buildS2C252CoupleResult(prop.proposerSlot, COUPLE_RESULT_CODE.ALREADY_COUPLE, acceptor.char_id, acceptor.nick),
@@ -576,7 +595,7 @@ function handleCoupleResponse(rt: RouterRuntime, session: ClientSession, r: Pack
   }
   rt.ctx.store.setCouple(prop.proposerSn, acceptor.sn, 1);
   session.sendPacket(
-    buildS2C252CoupleResult(localSlot, COUPLE_RESULT_CODE.ACCEPTED, prop.proposerCharId, prop.proposerNick, 1),
+    buildS2C252CoupleResult(prop.recipientSlot, COUPLE_RESULT_CODE.ACCEPTED, prop.proposerCharId, prop.proposerNick, 1),
   );
   proposerSession?.sendPacket(
     buildS2C252CoupleResult(prop.proposerSlot, COUPLE_RESULT_CODE.ACCEPTED, acceptor.char_id, acceptor.nick, 1),

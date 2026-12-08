@@ -669,7 +669,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`5`** | Primary | `CSelectServerStage::sub_56AF39` | 選擇頻道：`u8 chType, u32 chIdx`。CA.exe `sub_5D4071` 將 channel type `18` 正規化為 `10`，`sub_5D40F5` 令 `chIdx` 為同正規化 type 群組內的 0-based ordinal；伺服器優先依已設定的正規化 channel type/ordinal 解析；僅在該 ordinal 無對應項時，相容指向同類型項目的舊式全域索引。拒絕未設定類型或不匹配索引，並只允許已認證且位於 `SELECT_SERVER` 的 login/channel session 簽發短效一次性 channel ticket。Shop 或其他階段不簽票。 |
 | **`6`** | Primary | `sub_56D2FB -> sub_56C0C8 -> sub_5D893D`; `sub_4B3BF9 / sub_4B7B3E -> sub_5D8A3F` | 進入頻道：`u8 cnt`, `cnt * [ str id, u32 sn` *(`sub_5D893D` 另含未知 `u32 field7`)* `]`；尾端變體為無欄位（`sub_5D8879`，目前未找到直接 caller）、`u8`（`sub_5D8A3F`）或 `u8 state, u32 file checksum, u32 memory checksum`（`sub_5D893D`）。兩個 checksum 已確認不是認證 token；未知 `field7` 尚未證實為 token。伺服器目前要求 C2S 5 選頻簽發的短效一次性票據，按角色 SN 與來源 IP 綁定新連線，且不再以裸 ID/SN 回退授權；僅允許已完成頻道進入、仍處於頻道 session 的同一連線，以自己已授權的角色有限重入，回到選服階段後不適用此例外。此為兼容既有線路的暫行綁定，無法區分同一 NAT 後知道角色 SN 的不同客戶端；需再追查 `field7` 與原生服務端語義。（同角色若已有殘留主頻道 Socket，會先清理交易/退房並下發 `S2C 17` 斷線，保留獨立商城連線） |
 | **`7`** | Primary | `sub_5A885A` / `sub_5D090B` | 客戶端診斷紀錄：`u8 severity, str message`（寫入 Integrity Warnings） |
-| **`8`** | Primary | `sub_5D06FA` / `sub_5D137C` | 檔案/當機紀錄分段上傳：`raw[chunk]`（累計位元組數並回傳 `S2C 9`） |
+| **`8`** | Primary | `sub_5D06FA` / `sub_5D137C` | 檔案/當機紀錄分段上傳：`raw[chunk]`；本伺服器不保存 chunk，只累計 Session 位元組數並回傳 `S2C 9` 的 `u32` offset。單 frame 受 `MAX_FRAME_SIZE` 限制，但未確認原生總量／速率上限，因此不臆定累計 cap。 |
 | **`9`** | Primary | `sub_566E08 / 5B21B5 / 4B94A6` | 登入後客戶端校驗回報：`u32 checksum` (`sub_5D3C81`) |
 | **`10`** | Primary | `sub_567400 / 563721 / 5B2878` | 強制踢除重複在線帳號：`0` bytes（或 `str id`） |
 | **`11`** | Primary | `sub_5D85A0` | Web Token / `GI=` 網頁啟動登入：`enc_str(id, 0x11223344), enc_str(gi_token, 0xAABBCCDD), raw[16] hwid, u32 pcbang_tag` (-> `S2C 4`) |
@@ -700,7 +700,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | Op | 通道 | 呼叫來源函式 | 精確欄位順序（Wire Layout） |
 | :---: | :--- | :--- | :--- |
 | **`64`** | Primary | `sub_4A48F2` | 請求全部線上玩家清單 (`-> S2C 69`，每頁 11 筆)：`u16 page_offset`；伺服器要求已登入且有 active character，未認證連線只收到空清單。 |
-| **`65`** | Primary | `sub_5495CD` | `CMyPageDialog` 儲存自介：`u8 local_slot, str char_id, str real_name, u8 gender, str intro, u8 public_flag, str comment, u16 unk, str couple_bio, u8 unk2` (-> 儲存 `real_name`, `gender`, `intro`, `profile_public`, `profile_comment`, `couple_bio` 並回傳 `S2C 224`) |
+| **`65`** | Primary | `sub_5495CD` | `CMyPageDialog` 儲存自介：`u8 local_slot, str password_dialog_value, str real_name, u8 gender, str intro, u8 public_flag, str comment, u16 unk, str couple_bio, u8 unk2` (-> 儲存 `real_name`, `gender`, `intro`, `profile_public`, `profile_comment`, `couple_bio` 並回傳 `S2C 224`)。第一個字串由 native `CUserPasswordDlg` (`MyInfo/Dlg_MI-PassChange`) 提供，反編譯可確認客戶端先檢查對話框的兩個輸入欄位，但未能確認原生服務端如何驗證／保存此值；本伺服器目前忽略它，且不可視為 `C2S 29` 帳號密碼驗證。 |
 | **`66`** | Primary | `sub_465373 / 4BABA0 / 4BC193 / 4BC236 / 5BDD85` | 查詢玩家詳細資訊：`str target_id, u8 mode` -> `S2C 70`。`isSelf` 必須由伺服器依登入 session 計算，不能信任 request byte；CA.exe 顯示路徑依 `profile_public || isSelf` 顯示 gender、intro、comment，real name 則無此 client-side 遮蔽。伺服器對非本人且非公開檔案不傳 gender/intro/comment，但保留 publicFlag 與 realName，並填入即時所在頻道/房號。 |
 | **`67`** | Primary | `sub_4C266D` | 查詢房間詳細資訊 (-> `S2C 83`)：`u16 room_idx, u32 room_sn` |
 | **`68`** | Primary | `sub_4AEBD7 / 53DF86 / 54ABB7` | 尋找玩家 (`-> S2C 71`)：`str target_id` |
@@ -810,7 +810,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`296`** | Primary | `sub_4A49D8` | 大廳社交狀態刷新 (`-> S2C 66 + S2C 69 + S2C 240`)：`0` bytes；伺服器要求已登入且有 active character，未認證連線只收到空清單/空 Top-3。 |
 | **`297..300`** | Primary | `sub_4810F3 / 47F58F / 47FDCB / 47F5F7` | **紙條系統**：發送 (`297`，限 200 CP950 bytes、收件匣上限 20 封回傳 `S2C 242(14)`，依收件方精準 `char_id` (`sn`) 推播在線目標 `S2C 246(1)`)、收件匣/未讀查詢 (`298` `[str char_id, u8 req_type]`: `0` 回 `S2C 243` 並標記已讀清除 `S2C 246`、`1` 輪詢未讀旗標回 `S2C 246`)、單封刪除 (`299` `[str char_id, u32 memo_id]` -> `S2C 244` 觸發 `C2S 298` 刷新)、全部刪除 (`300` `[str char_id]` -> `S2C 245` 觸發 `C2S 298` 刷新) |
 | **`301..303`** | Primary/ShopOrPri | `sub_4C99DC / 4BC236 / 55195E` | 進大廳確認、情侶同步與商城換裝刷新 |
-| **`304..306`** | Primary | `sub_5BA82D / 5B9FD6 / 5BA899` | **情侶系統**：求婚 (`304`)、回覆 (`305`)、分手 (`306`) |
+| **`304..306`** | Primary | `sub_5BA82D / 5B9FD6 / 5BA899` | **情侶系統**：求婚 `304`=`u8 proposer_slot, str target_id, str message`；回覆 `305`=`u8 addressed_local_slot, u8 action(0=decline, 1=accept)`；伺服器忽略未定義 action；分手 `306`=`u8 local_slot`。原生 `sub_5BAA90` 會保存 S2C 251 的目標 slot，`sub_5BDD63` 以該 slot 回覆；伺服器因此把待處理提案綁定到送達時解析的目標 `char_sn`／slot，slot 不符的 C2S 305 會被忽略且保留待回覆提案，避免 2P 回覆改指其他角色。 |
 | **`307`** | **ShopOrPri** | `CGachaponDlg::sub_5C3330` | **玩轉蛋機** (-> `S2C 255`)：`u32 coin_sn` |
 | **`308/310`** | **ShopOrPri** | `sub_5BF559 / 58EBFE` | 關閉轉蛋/魔力籃介面、小屋格位確認 |
 | **`309`** | **ShopOrPri** | `sub_58B871` | 密碼驗證買物（驗證登入密碼，失敗回 `S2C 199(14)` + `S2C 198(cash, 1)`）：`str pw, u32 item_id, u32 opt` |

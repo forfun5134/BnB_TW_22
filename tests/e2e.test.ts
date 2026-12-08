@@ -1895,11 +1895,11 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     const iconVer = r65.u16();
     expect(iconVer).toBe(1);
 
-    // Decompilation-derived CA.exe CMyPageDialog C2S 65 (`sub_5495CD`) -> replies S2C 224 (`sub_546C6B`)
+    // Decompilation-derived CA.exe CMyPageDialog C2S 65 (`sub_5495CD`) -> replies S2C 224 (`sub_546C6B`); this fixture leaves the password-dialog value empty.
     game.send(
       PacketWriter.base(C2S_OP.SAVE_MY_PAGE_PROFILE, 2)
         .u8(0)
-        .str("gamma88")
+        .str("")
         .str("")
         .u8(1)
         .str("")
@@ -2338,7 +2338,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     gA.send(
       PacketWriter.base(C2S_OP.SAVE_MY_PAGE_PROFILE, 2)
         .u8(0)
-        .str("exUserA")
+        .str("")
         .str("小A")
         .u8(1)
         .str("請多指教！")
@@ -4170,7 +4170,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       a.send(
         PacketWriter.base(C2S_OP.SAVE_MY_PAGE_PROFILE, 2)
           .u8(0)
-          .str("par7A")
+          .str("")
           .str("台北")
           .u8(1)
           .str("1995-01-01")
@@ -7428,6 +7428,19 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         1,
       ]);
 
+      // C2S 305 accepts only native actions 0/1; invalid actions must not implicitly accept.
+      c2p.send(PacketWriter.base(C2S_OP.COUPLE_PROPOSAL_REPLY, 2).u8(1).u8(2));
+      c2p.send(PacketWriter.base(C2S_OP.COUPLE_PAGE_SYNC_ACK, 2));
+      await c2p.waitForOpcode(S2C_OP.COUPLE_STATE_SYNC); // proves the invalid reply was processed first
+      expect(store.getCouple(p2Main.sn)).toBeNull();
+      expect(store.getCouple(p2Comp.sn)).toBeNull();
+
+      // A reply for slot 0 must not retarget a proposal addressed to local slot 1.
+      c2p.send(PacketWriter.base(C2S_OP.COUPLE_PROPOSAL_REPLY, 2).u8(0).u8(COUPLE_REPLY_ACTION.ACCEPT));
+      c2p.send(PacketWriter.base(C2S_OP.COUPLE_PAGE_SYNC_ACK, 2));
+      await c2p.waitForOpcode(S2C_OP.COUPLE_STATE_SYNC); // preserves order without a timing-only assertion
+      expect(store.getCouple(p2Main.sn)).toBeNull();
+      expect(store.getCouple(p2Comp.sn)).toBeNull();
       c2p.send(PacketWriter.base(C2S_OP.COUPLE_PROPOSAL_REPLY, 2).u8(1).u8(COUPLE_REPLY_ACTION.ACCEPT));
       const r252 = new PacketReader((await cSolo.waitForOpcode(S2C_OP.COUPLE_RESULT)).payload, 3);
       expect([r252.u16(), r252.u8(), r252.u8(), r252.str()]).toEqual([
@@ -7436,6 +7449,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         12,
         p2Comp.char_id,
       ]);
+      expect(store.getCouple(p2Main.sn)).toBeNull();
+      expect(store.getCouple(p2Comp.sn)?.partner_sn).toBe(soloChar.sn);
 
       cSolo.drainQueue();
       cSolo.send(PacketWriter.base(C2S_OP.FIND_USER, 2).str(p2Comp.char_id));
@@ -10000,7 +10015,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       c1.send(
         PacketWriter.base(C2S_OP.SAVE_MY_PAGE_PROFILE, 2)
           .u8(0)
-          .str(hChar.char_id)
+          .str("")
           .str("板橋小王")
           .u8(1)
           .str("大家好")
@@ -11946,7 +11961,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       c1.send(
         PacketWriter.base(C2S_OP.SAVE_MY_PAGE_PROFILE, 2)
           .u8(0)
-          .str("pw")
+          .str("")
           .str("R".repeat(40))
           .u8(1)
           .str("I".repeat(140))
