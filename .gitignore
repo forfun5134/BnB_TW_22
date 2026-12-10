@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+multisvr.ssd
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+Unselected files/
+.DS_Store
+
+# Lossy duplicate of the tracked root CA.exe.c reference; do not add it as a second source.
+/references/decompilation/CA.exe.c
