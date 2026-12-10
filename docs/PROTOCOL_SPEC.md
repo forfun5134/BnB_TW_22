@@ -1,7 +1,7 @@
 # Crazy Arcade / 爆爆王 TW v22 (`CA.exe`) — 網路協定技術規格書
 
 - **伺服器實作技術棧**：**TypeScript + Bun 1.4.5 + SQLite**（統一常數/Opcode 權威註冊表：[`src/protocol/opcodes.ts`](../src/protocol/opcodes.ts)）
-- **逆向工程分析來源**：根目錄的 `CA.exe` (x86 PE)、[`CA.exe.c`](../CA.exe.c)（工作樹中的 `references/decompilation/CA.exe.c` 是未追蹤且內容不一致的副本；不應作為核對依據。Hex-Rays 反編譯，714,339 行）、`DWK.dll`、`NDA.dll`、`NPA.dll`、`nmco3.dll`、`WFC.exe`、`NewPatcher.exe`、`stringtable.ini`、`esfn.ssd`、`filterstr.ssd`、`csysstr.ssd`、`Fx.idx`
+- **逆向工程分析來源**：根目錄的 `CA.exe` (x86 PE)、[`references/decompilation/CA.exe.c`](../references/decompilation/CA.exe.c)（Git 追蹤的 Hex-Rays 靜態反編譯參考，714,339 行）、`DWK.dll`、`NDA.dll`、`NPA.dll`、`nmco3.dll`、`WFC.exe`、`NewPatcher.exe`、`stringtable.ini`、`esfn.ssd`、`filterstr.ssd`、`csysstr.ssd`、`Fx.idx`
 
 ---
 

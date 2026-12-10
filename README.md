@@ -65,7 +65,7 @@ tests/
 └── e2e.test.ts                   SimClient 驅動的多用戶端端對端測試
 ```
 
-完整檔案分布與文件索引見 [`docs/README.md`](docs/README.md)。根目錄保留既有 CA TW v22 客戶端與資源檔；伺服器及測試目前以專案根目錄作為相對路徑基準，搬移這些資源前需先統一改為可設定的資產路徑。Git 已追蹤的根目錄 `CA.exe.c` 是協定核對來源；工作樹中的 `references/decompilation/CA.exe.c` 是未追蹤、由 `.gitignore` 排除且位元組內容不同的副本，不作為證據，詳見[文件索引與來源說明](docs/README.md)。
+完整檔案分布與文件索引見 [`docs/README.md`](docs/README.md)。根目錄保留既有 CA TW v22 客戶端與資源檔；伺服器及測試目前以專案根目錄作為相對路徑基準，搬移這些資源前需先統一改為可設定的資產路徑。反編譯參考已整理至 Git 追蹤的 `references/decompilation/CA.exe.c`；協定 call-site 核對使用此版本，詳見[文件索引與來源說明](docs/README.md)。
 
 ---
 

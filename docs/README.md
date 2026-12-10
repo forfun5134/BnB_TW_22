@@ -5,7 +5,7 @@
 - [專案 README](../README.md)：安裝、設定、執行方式、環境變數與管理 API。
 - [協定技術規格](PROTOCOL_SPEC.md)：依 `CA.exe` 反組譯整理的 TCP/UDP framing、加解密、封包目錄與流程參考。
 - [專案盤點與剩餘疑點](PROJECT_AUDIT.md)：本地證據能確認的修正、政策型硬編碼、刻意停用路徑與需外部證據解決的未知事項。
-- [反編譯來源](../CA.exe.c)：根目錄已追蹤的 `CA.exe.c` 靜態反編譯原檔（保留原始字元 bytes，供協定 call-site 核對）。
+- [反編譯來源](../references/decompilation/CA.exe.c)：Git 追蹤的 `references/decompilation/CA.exe.c` 靜態反編譯參考（供協定 call-site 核對）。
 
 ## 目錄概覽
 
@@ -13,7 +13,7 @@
 .
 ├── .github/workflows/       GitHub Actions CI
 ├── docs/                    專案文件與協定規格
-├── CA.exe.c                 靜態反編譯原檔（不參與建置或執行）
+├── references/decompilation/CA.exe.c  靜態反編譯參考（不參與建置或執行）
 ├── src/
 │   ├── db/                  SQLite schema 與資料存取
 │   ├── protocol/            封包、加密、編碼、遊戲資源解析
@@ -33,7 +33,7 @@
 
 根目錄的 `.exe`、DLL、資源與資料檔是既有客戶端素材；目前 `src/server/app.ts`、`src/protocol/fxidx.ts` 和部分測試會以專案根目錄為相對路徑基準讀取 `csysstr.ssd`、`filterstr.ssd`、`stringtable.ini`、`Fx.idx`、`Fx.idd` 等檔案。為避免只搬檔案就破壞啟動或測試，這些素材暫留原位。若要再收納到 `assets/`，應先引入單一可設定的資產根目錄，並同步更新伺服器載入、工具、測試與文件。
 
-根目錄已追蹤的 `CA.exe.c` 是靜態反編譯參考；工作樹中的 `references/decompilation/CA.exe.c` 是另一份**未追蹤、由 `.gitignore` 排除且位元組內容不同**的副本，部分非 ASCII 註解／字串含有替代字元，不能作為可重現的來源。協定程式註解應指向已追蹤原檔。它不會被 TypeScript 編譯或伺服器載入。`data/*.sqlite`、`.env` 與產生的 `multisvr.ssd` 是本機輸出，已由 `.gitignore` 排除；`.env.example` 才是可提交的設定範本。
+`references/decompilation/CA.exe.c` 是 Git 追蹤的靜態反編譯參考；來源曾由根目錄整理到此位置，協定程式註解與文件都應以此路徑核對。它只作為分析依據，不會被 TypeScript 編譯或伺服器載入。`data/*.sqlite`、`.env` 與產生的 `multisvr.ssd` 是本機輸出，已由 `.gitignore` 排除；`.env.example` 才是可提交的設定範本。
 
 ## 驗證範圍與限制
 

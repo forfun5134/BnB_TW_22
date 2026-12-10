@@ -12,6 +12,3 @@ data/*.sqlite-shm
 *.db-shm
 Unselected files/
 .DS_Store
-
-# Lossy duplicate of the tracked root CA.exe.c reference; do not add it as a second source.
-/references/decompilation/CA.exe.c

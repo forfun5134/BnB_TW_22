@@ -1,7 +1,7 @@
 import { ROOM_DELTA_MASK, SLOT_AVATAR_FLAG } from "./opcodes.ts";
 import type { PacketReader, PacketWriter } from "./packet.ts";
 
-/** Section 7 shared wire structures — checked against the tracked CA.exe.c. */
+/** Section 7 shared wire structures — checked against the tracked references/decompilation/CA.exe.c. */
 
 export interface SlotAvatar3B {
   open?: boolean; // bit 0 (byte[0] & 1): 0=open, 1=closed (`sub_4D0B76`, `sub_4D2888`, `sub_4D324D`)
