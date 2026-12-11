@@ -37,6 +37,7 @@ import {
   buildS2C126ExchangeReset,
   buildS2C127ExchangeState,
   buildS2C128ExchangeContainer,
+  EXCHANGE_SIDE_CAPACITY,
   buildS2C129ExchangeEquipList,
   buildS2C185UserRestrict,
   buildS2C198CashUpdate,
@@ -64,8 +65,6 @@ import type { RouterRuntime } from "./context.ts";
 // Server policy: ephemeral social requests must not remain actionable indefinitely.
 // CA.exe CQuestWnd exposes selectors for button IDs 1003..1022 (0..19).
 const MAX_CA_QUEST_SELECTOR = 19;
-// Local exchange resource cap; malformed offer lists must not lock a parsed prefix.
-const MAX_EXCHANGE_OFFER_ITEMS = 20;
 
 type AuthenticatedSocialSession = ClientSession & {
   account: NonNullable<ClientSession["account"]>;
@@ -267,7 +266,7 @@ function handleExchangeAction(rt: RouterRuntime, session: ClientSession, r: Pack
     }
     const offerLucci = r.u32();
     const declaredCount = r.u8();
-    if (declaredCount > MAX_EXCHANGE_OFFER_ITEMS || r.remaining < declaredCount * 20) {
+    if (declaredCount > EXCHANGE_SIDE_CAPACITY || r.remaining < declaredCount * 20) {
       session.sendPacket(buildS2C127ExchangeState(EXCHANGE_EVENT.RESET_ON_ERROR));
       return;
     }

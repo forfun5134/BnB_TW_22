@@ -333,3 +333,8 @@
 **驗證：** `run check`（typecheck＋測試）367 pass、0 fail、exit 0（`/tmp/r18/check_r24.log`）。新增測試：`tests/limits.test.ts`（6）、`tests/room-key.test.ts`（3）。
 
 **仍未完整（誠實揭露）：** 第 3 節外部證據（Windows、真實 CA.exe 互通、官方經濟與伺服器行為、官方稀有獎品）；第 9 節 40 項觸發條件；7.19 的 `gx/gy` 座標空間；7.21 交易側容量；7.22 裝備群組表來源；大聲公類型 5 道具。
+
+**第十四輪（續）更正與新發現：**
+- **更正**：本節上方「交易側容量來源仍未定位，20 維持伺服器政策」不正確。`CExchangeStage` 的交易側為 2 個 `CStockContainerView`（`this+3719`，元素建構子以 4 建立容器），容量為 **4**。
+- **實際協定缺陷（已修正）**：伺服器允許每側 20 筆並轉送給夥伴；客戶端 `sub_55D805` 在數量超過 4 時清空容器且不讀取後續條目，造成封包錯位。修正：`EXCHANGE_SIDE_CAPACITY = 4`，超過即拒絕（OPEN_ITEMS 1.42，`tests/exchange-capacity.test.ts`）。
+- **未解**：道具座標 `gx/gy` 的座標空間仍未定位（OPEN_ITEMS 7.24）。S2C 142 的來源結構寫入點未追蹤，不可據此改動 `<64`。

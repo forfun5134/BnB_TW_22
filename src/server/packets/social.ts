@@ -305,12 +305,22 @@ export function buildS2C127ExchangeState(
   return w;
 }
 
+/**
+ * 交易欄位每側容量。CA.exe 的 `CExchangeStage` 交易側為 `CStockContainerView`，其建構子以 4 建立
+ * `CStockContainer`（`this[6] = 4`）。S2C 128 讀取端 `sub_55D805`：若數量 > 容量，會清空容器且**不讀取後續條目**，
+ * 造成封包錯位，因此伺服器不得送出或接受超過此值的條目。
+ */
+export const EXCHANGE_SIDE_CAPACITY = 4;
+
 /** S2C 128 — Exchange Partner Offer Container Update (`CExchangeStage::sub_5578FF`) */
 export function buildS2C128ExchangeContainer(
   slot: number,
   lucci: number,
   items: Array<{ itemSn: number; expiresAtMs: number }>,
 ): PacketWriter {
+  if (items.length > EXCHANGE_SIDE_CAPACITY) {
+    throw new RangeError(`Exchange offer exceeds client capacity ${EXCHANGE_SIDE_CAPACITY}: ${items.length}`);
+  }
   const w = PacketWriter.base(S2C_OP.EXCHANGE_OFFER_CONTAINER).u8(slot);
   writeStockContainer(w, lucci, items);
   return w;

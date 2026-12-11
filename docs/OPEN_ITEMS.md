@@ -57,6 +57,7 @@
 | 1.39 | 階段清除圖格（C2S 114）邊界在 `rooms.ts` 為 64，與 `handlers/game.ts` 的 13×15 不一致（第十四輪） | 已實作：改為 `TILE_BOARD_ROWS`／`TILE_BOARD_COLS`；假設此為同一棋盤尺寸（與 319 張地圖一致，推論） | `tests/limits.test.ts` 回歸守門 |
 | 1.40 | `roomKey = (roomSn * 2654435761) >>> 0` 在 roomSn 超過約 340 萬後超出 2^53，浮點失真（第十四輪，已實測 3500001 舊 2455579536／精確 2455579537） | 已實作：`deriveRoomKey` 以 `Math.imul` 做真 32 位元乘法；常數具名 `ROOM_KEY_HASH_MULTIPLIER`。roomKey 為伺服器本地產生、客戶端回傳，**不是秘密或認證 token** | `tests/room-key.test.ts`（BigInt 參考值＋變異：舊寫法 1 fail，已還原） |
 | 1.41 | 管理台 HTML 的禁言／封鎖分鐘上限 `5256000` 寫死三處（第十四輪） | 已實作：HTML 由 `MAX_ACCOUNT_RESTRICTION_MINUTES` 產生（原始碼無字面值） | `tests/limits.test.ts`（檢查原始碼字面值，而非渲染結果） |
+| 1.42 | **交易欄位上限 20 與客戶端容量 4 不一致，會造成封包錯位**（第十四輪，反編譯確認）：`CExchangeStage` 的交易側為 `CStockContainerView`，建構子以 4 建立 `CStockContainer`（`this[6] = 4`）。S2C 128 讀取端 `sub_55D805`：`count > 4` 時清空容器，**且不讀取後續條目**，後續封包錯位。伺服器原允許 20 筆並轉送給夥伴（`social.ts`）。 | 已實作：`EXCHANGE_SIDE_CAPACITY = 4`（`packets/social.ts`）；LOCK_OFFER 超過即 `RESET_ON_ERROR`；`buildS2C128ExchangeContainer` 超過即拋 `RangeError`；`PROTOCOL_SPEC` C2S 100 已更正 | `tests/exchange-capacity.test.ts`（容量、往返、拋錯、變異：容量改 20 → 2 fail，已還原） |
 
 ## 2. 已實作、前幾輪完成（摘要）
 
@@ -128,7 +129,7 @@
 | 7.1 | `MTUDP_MAX_SUBFRAME_BYTES = 256`、`ROOM_SLOT_COUNT = 8`、`MAX_CA_QUEST_SELECTOR = 19` 等 | 協定或 wire 格式固定 |
 | 7.2 | `UDP_PROTECTION_VALUE_MAX = 1e9`、`MIN_PUBLIC_ADMIN_TOKEN_LENGTH = 32`、`RECOVERY_TEMP_PASSWORD_RANDOM_BYTES = 16` | 安全底線或防整數溢位，不應由營運者放寬 |
 | 7.3 | `MAX_SHOP_ITEM_QTY = 999`、`MAX_SHOP_PERIOD_DAYS = 3650`、`MAX_RECORD_RETENTION_DAYS = 3650` | 資料結構或 wire 寬度上限。後台與 store 的道具天數上限已統一引用 `MAX_SHOP_PERIOD_DAYS`（第十一輪後續），`config.ts` 的 1..3650 範圍由 `hardening` 測試鎖定與 store 一致 |
-| 7.4 | `MAX_EXCHANGE_OFFER_ITEMS = 20`、各種 batch 上限（64） | 協定或客戶端介面相容上限；**來源未證實**：交易欄位的格數常數在反編譯中未找到（`CExchangeStage` 以 `this + 7*side + 3719` 索引，stride 7，格數未定位），列為待查 **第十三輪第三回合續（反編譯）**：交易側以 `this + 7*side + 3719` 索引的每格結構（`sub_55D805`）其容量欄 `+6` 來自 wire 讀入，並非寫死常數；交易格數上限 20 的來源仍未定位。|
+| 7.4 | ~~`MAX_EXCHANGE_OFFER_ITEMS = 20`~~（第十四輪已更正為 `EXCHANGE_SIDE_CAPACITY = 4`，見 1.42）、各種 batch 上限（64） | 協定或客戶端介面相容上限；**來源未證實**：交易欄位的格數常數在反編譯中未找到（`CExchangeStage` 以 `this + 7*side + 3719` 索引，stride 7，格數未定位），列為待查 **第十三輪第三回合續（反編譯）**：交易側以 `this + 7*side + 3719` 索引的每格結構（`sub_55D805`）其容量欄 `+6` 來自 wire 讀入，並非寫死常數；交易格數上限 20 的來源仍未定位。|
 | 7.5 | `RATE_LIMIT_BUCKET_SWEEP_INTERVAL_MS = 1000`、清掃門檻 4096 | 內部清理節奏，不改變限流結果 |
 | 7.6 | DDL 的 `DEFAULT 30`（`shop_catalog`、`item_coupon_rules`） | 只在 INSERT 省略欄位時生效；所有應用程式寫入路徑都明確傳值（已查證） |
 | 7.7 | 首次建立資料庫的 seed 目錄、獎池、起始券 | 第一次建庫的示範資料，之後以後台管理 |
@@ -145,9 +146,10 @@
 | 7.18 | `config.ts` 的 `MAX_TIMER_DELAY_MS = 2_147_483_647`、`MAX_TCP_SESSIONS = 65_535`；`session.ts` 的 `MAX_QUEUED_TCP_WRITE_BYTES_PER_SESSION` | 前兩者為平台限制與環境變數硬上限（`setTimeout` 2^31−1；對應的 `BNB_*` 預設值皆可設定）。第三者為預設值，實際值由 `BNB_*` 設定 |
 | 7.19 | 協定寬度與欄位上限群組：`game.ts` 的**遊戲座標（gx/gy）** `<64`（此為另一座標系，未證實）、批次 `cnt<=256`；`rooms.ts` 的圖格 `<=256`、`npcStates <256`；`shop.ts` 的 `rankFlag<=10`、`slot<=7`；`auth.ts` 的 `slen<=64`；`lobby.ts` 的標題 `<=120`、房間密碼有效前 `32` 字元（`normalizeRoomPassword` 統一，見 1.33；原文件寫 `<=64` 有誤）；`store.ts` 的帳號 `<=32`、密碼 `<=64` | 來自 wire 欄位寬度或客戶端欄位長度推定，超過即拒絕或忽略。**未證實**：逐項對照 CA.exe 的 UI 上限尚未完成（列為待查），因此不外部化，以免與客戶端不相容 **第十三輪負向查證**：客戶端 UI 輸入長度若由 `EM_SETLIMITTEXT`（`0x00C5`）設定，反編譯中無直接呼叫點（`SendMessageA` 共 44 處已列舉，皆為其他訊息），寬度來源仍未證實。|
 | 7.20 | 管理輸入上限（另含 `/api/notice_ids` 的 1024 筆與每筆 32 字元，見 1.34）：獎池 `1..100` 筆、獎品 slot `0..255`、獎品數量 `1..999`、獎品標籤 `<=64` 字、道具購買數量 `1..99`（`store.ts`、`shop.ts`）；等級 `MAX_CHARACTER_LEVEL = 255`（`/api/rank` 與 GM `/rank` 超界拒絕，不截斷）；`/api/grant` 單次 `|deltaLucci|`、`|deltaCash|` 上限 `BNB_ADMIN_MAX_GRANT_DELTA`（預設 100000000，1..4294967295）；`/api/coupons` 天數預設 90、上限 3650，`max_uses` 預設 100、上限 `MAX_U32`；禁言 `percent` 上限 `MAX_U8` | 管理端輸入驗證，不是官方規則。已具名或外部化者：`BNB_ADMIN_MAX_GRANT_DELTA`（第十二輪）、`DEFAULT_COUPON_DAYS`／`DEFAULT_COUPON_MAX_USES`（具名）、`MAX_CHARACTER_LEVEL`（具名）。管理台 `min`／`max` 已與伺服器對齊（`#cDays` 1..3650、`#cMax`、等級、道具 ID、售價、Cash）；`gLucci`、`gCash`、`cLucci` 為執行期上限，僅伺服器強制，頁面不標示。未外部化：獎池、獎品數量與等級上限若放寬，可能超出客戶端顯示或 wire 計數欄位的寬度，需先證實客戶端範圍。測試：`admin-limits`（12 pass）、`env-bounds`（39 pass） |
-| 7.21 | 第十四輪補充（續 7.4 交易欄位上限 20）：反編譯中，交易欄位的**序列化端無固定上限**（`sub_55CF70` 以 `(end-begin)/36` 決定筆數，每筆 36 bytes；`sub_5C7EAE` 寫 u32 sn 與 8-byte 時間）。接收端 `sub_55D805` 以容器容量 `this[6]` 判斷（`j > this[6]` 分支）。容量來源：`CStockContainerView` 建構為 4（**僅為顯示用**，不是交易側）；交易側容器的容量來源**仍未定位**。因此 20 仍為伺服器政策，不是客戶端證據 | 保留 20（`social.ts` `MAX_EXCHANGE_OFFER_ITEMS`），列為未證實 | 需追蹤 `CExchangeStage` 建構時交易側容器的容量參數 |
+| 7.21 | **已更正（第十四輪）**：交易側容量來源已定位為 4（`CStockContainerView` 建構子，見 1.42）。先前寫「容量來源未定位」不正確。序列化端無固定上限，接收端 `sub_55D805` 以 `this[6]` 判斷。 | 已解決，見 1.42 | — |
 | 7.22 | `equipBagGroup`（`store.ts`）的 slot_type → 裝備群組對照表（1,2,3…）未有客戶端來源證據，只是本地分組政策；影響裝備互斥（同群組換裝時卸下其他道具） | 保留；列為未證實 | 客戶端裝備群組表（slot 分類）之反編譯證據 |
 | 7.23 | S2C 185 `UserRestrict` 的天數欄位為 u8（wire 限制）：禁言超過 255 天時，通知只能送 255；實際禁言以伺服器記錄為準（`min(MAX_U8, ceil(minutes/1440))`） | 保留（協定限制，不是 bug） | 若客戶端有更長天數的顯示格式，需實機證據 |
+| 7.24 | 第十四輪查證：道具座標 `gx/gy` 的座標空間仍未定位。S2C 142 的寫出端（`sub_4E8A8A`）從每個本地槽位的結構（`this+4*n+12938`，欄位 +4／+8／+12）讀取值，該結構的寫入來源未追蹤；S2C 141 與 C2S 142 為 `u8 gy, u8 gx`，C2S 161 與 119 為 `u16`，C2S 0 為 10-bit 欄位。`handlers/game.ts` 的 `<64` 因此仍無證據支持為棋盤尺寸，**不可改為 13×15 或其他值** | 保留 64，列為未證實 | 追蹤 `this+4*n+12938` 的寫入點，或取得客戶端道具放置的座標來源 |
 
 ## 8. 驗證缺口（誠實揭露）
 

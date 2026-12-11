@@ -778,7 +778,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`97`** | Primary | `sub_4AD598` | 同隊密聊 (`ChatToOurTeam`)：`str text`（隊伍模式同時涵蓋發訊人 1P/2P 所有佔用格位隊伍並僅傳同隊隊友；單人/混戰回退房內廣播） |
 | **`98`** | Primary | `sub_4B8E1D` | 切換商店/頻道時的格位鎖定通知：`u8 flag`（`1`=保留房間格位；離店時伴隨 `C2S 273(op=1, exitFlag=1)` 送出 `0` 觸發主頻道回傳 `S2C 99` 返回大廳或待機室） |
 | **`99`** | Primary | `sub_4B24F6` | 房內快速裝備表同步：`u8 slot, u16 cnt, cnt * [u32, u32, u32]` |
-| **`100`** | Primary | `sub_558142` / `sub_558278` / `sub_55B374` | `CExchangeStage` 交易操作：`u8 state`（`1`=解鎖, **`2`=取消鎖定 / `CExchangeDlg` 選否** -> `S2C 127(1)+126(2)`, `3`=鎖定出價後帶 `u32 offer_lucci, u8 cnt, cnt * [u32 item_sn, SYSTEMTIME(16B)]`, **`5`=`CExchangeDlg` 選是確認**, `6/11`=離開, `7`=重置）。本專案每包最多 20 項，count 超限／payload 不足時回錯誤且不 relay 已解析 prefix（本地安全上限，非官方協定 maxima） |
+| **`100`** | Primary | `sub_558142` / `sub_558278` / `sub_55B374` | `CExchangeStage` 交易操作：`u8 state`（`1`=解鎖, **`2`=取消鎖定 / `CExchangeDlg` 選否** -> `S2C 127(1)+126(2)`, `3`=鎖定出價後帶 `u32 offer_lucci, u8 cnt, cnt * [u32 item_sn, SYSTEMTIME(16B)]`, **`5`=`CExchangeDlg` 選是確認**, `6/11`=離開, `7`=重置）。本專案每包最多 **4 項**（= 客戶端交易側容量，`CStockContainerView` 建構為 4；見 OPEN_ITEMS 1.42）。count 超限／payload 不足時回錯誤且不 relay 已解析 prefix。超過 4 會使客戶端 `sub_55D805` 清空容器且不讀後續條目，造成封包錯位 |
 | **`101`** | Primary | `sub_55B5B0` | `CExchangeStage` 進入對象：`str target_id` |
 | **`103`** | Primary/Shop | `sub_54467A` | 切換角色外觀保存 (`u8 local_slot, u8 char_type`，只有有效 `session.localChars[local_slot]` 才更新角色與 `WAITING` 房間中的 `S2C 106`；無效 slot 忽略) 或公會頁請求 |
 | **`104`** | Primary | `sub_4BE3C5` | GM 房間管理操作（`CAdminPopupDlg`：`u16 room_idx, u32 room_sn, u8 action(0..3)` -> `S2C 184` 並關閉踢出房間）或舊版 6B 大廳單點擊預覽（`u16 room_idx, u32 room_sn` -> `S2C 85`） |
