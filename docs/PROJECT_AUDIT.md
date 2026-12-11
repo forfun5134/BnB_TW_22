@@ -313,3 +313,23 @@
 - 結論：格式一致只證明客戶端能解讀，**不證明觸發條件**。40 項仍全部不送，`tests/unsent-builders.test.ts` 續守門；解除需實機觸發證據（OPEN_ITEMS 第 9 節）。
 - 驗證：`run check` 358 pass、0 fail、exit 0（`/tmp/r18/check_r23.log`）。
 - 未完成（外部證據缺口，照實標示）：`14` 的 vtable[+200] 實際函式；`124` 的 gachapon／TM 資格規則；第 3 節外部證據（Windows UDP、與真實 CA.exe 互通、官方經濟與伺服器行為、官方稀有獎品清單）。
+
+## 第十四輪：全面再盤點（機械掃描＋反編譯交叉）
+
+**盤點方法（可重現）：** (1) `grep` 找 TODO／FIXME／stub／未證實等標記（46 處，皆為已文件化的設定說明或 UI 文字）；(2) 對 `src/server`、`src/db`、`src/config.ts` 的非協定數字字面值分檔列出並逐一判定；(3) 比對 `C2S_OP` 181 個 opcode 與 handler 分派（0 個遺漏）；(4) 搜尋 `test.skip`／`todo`（0 個）；(5) 反編譯交叉：頻道上限、交易容量、stage-clear 圖格。
+
+**本輪實作：**
+1. **共用字元上限集中**：新增 `src/limits.ts`，帳號、密碼、GI token、優惠碼、獎品標籤、頻道名稱與筆數、登入探測字串各為具名常數（數值不變）。
+2. **頻道「不限制」上限 250 → 255**（行為變更）：角色等級上限為 255（`MAX_CHARACTER_LEVEL`），舊值 250 會擋住 251..255 等級。客戶端比較語意仍未完全證實（OPEN_ITEMS 1.38）。
+3. **階段清除圖格邊界 64 → 13×15**：與 `handlers/game.ts` 的 C2S 114 過濾一致（OPEN_ITEMS 1.39）。
+4. **roomKey 精度修正**：`roomSn * 2654435761` 超過 2^53 後浮點失真，改 `Math.imul`；以 BigInt 參考值與變異測試鎖定（OPEN_ITEMS 1.40）。這是唯一會改變既有執行期數值的修正，且僅影響 roomSn 超過約 340 萬之後建立的房間。
+5. **管理台分鐘上限由伺服器常數產生**（OPEN_ITEMS 1.41）。
+
+**反編譯查證結果（未得出結論的部分照實標示）：**
+- 交易欄位（C2S 100 動作 3）：序列化端無固定上限；接收端以容器容量 `this[6]` 判斷；`CStockContainerView` 的 4 為顯示用。交易側容量來源仍未定位，20 維持伺服器政策（OPEN_ITEMS 7.21）。
+- 頻道 `maxGrade`／`maxLevel`：客戶端以 `sub_5ED2C6` 從 2 筆表格取值比較，語意未完全定位（OPEN_ITEMS 1.38）。
+- S2C 14（心跳回應）：`case 14` 僅見於 S2C 204 結果碼分支，處理端仍未定位（既有 OPEN_ITEMS 第 9 節）。
+
+**驗證：** `run check`（typecheck＋測試）367 pass、0 fail、exit 0（`/tmp/r18/check_r24.log`）。新增測試：`tests/limits.test.ts`（6）、`tests/room-key.test.ts`（3）。
+
+**仍未完整（誠實揭露）：** 第 3 節外部證據（Windows、真實 CA.exe 互通、官方經濟與伺服器行為、官方稀有獎品）；第 9 節 40 項觸發條件；7.19 的 `gx/gy` 座標空間；7.21 交易側容量；7.22 裝備群組表來源；大聲公類型 5 道具。

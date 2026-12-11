@@ -1,6 +1,7 @@
 import { CHANNEL_TYPE, SURVIVAL_DEFAULT_LIVES } from "./protocol/opcodes.ts";
 import { decodeCP950, encodeCP950 } from "./protocol/cp950.ts";
 import { parseFieldEncryptionKey } from "./db/fieldCrypto.ts";
+import { MAX_CHANNEL_ENTRIES, MAX_CHANNEL_NAME_CHARS } from "./limits";
 
 export const DEFAULT_LOGIN_PORT = 3838;
 export const DEFAULT_GAME_PORT = 27020;
@@ -412,7 +413,7 @@ function parseChannelsEnv(): unknown {
 }
 
 function validateChannelEntries(input: unknown, maxPlayersPerChannel: number): Required<ChannelConfigEntry>[] {
-  if (!Array.isArray(input) || input.length === 0 || input.length > 64) {
+  if (!Array.isArray(input) || input.length === 0 || input.length > MAX_CHANNEL_ENTRIES) {
     throw new Error("channels must contain 1..64 entries");
   }
   const channels = input as unknown[];
@@ -429,7 +430,7 @@ function validateChannelEntries(input: unknown, maxPlayersPerChannel: number): R
     const maxUsers = c.maxUsers ?? maxPlayersPerChannel;
     const channelKind = c.channelKind ?? 2;
     const tabIndex = c.tabIndex === undefined ? 0 : c.tabIndex;
-    if (!name || name.length > 64) throw new Error(`Invalid channel name at index ${idx}`);
+    if (!name || name.length > MAX_CHANNEL_NAME_CHARS) throw new Error(`Invalid channel name at index ${idx}`);
     if (names.has(name)) throw new Error(`Duplicate channel name: ${name}`);
     names.add(name);
 

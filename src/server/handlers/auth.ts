@@ -58,6 +58,7 @@ import {
 } from "../packets.ts";
 import { toSessionAccount, type ClientSession } from "../session.ts";
 import { type RouterRuntime, toStageId } from "./context.ts";
+import { MAX_ACCOUNT_NAME_CHARS, MAX_GI_TOKEN_CHARS, MAX_INTEGRITY_PROBE_STR_BYTES, MAX_PASSWORD_CHARS } from "../../limits";
 
 const PENDING_FORCE_LOGIN_HMAC_KEY = randomBytes(32);
 const MAX_CRASH_DUMP_ACK_OFFSET = 0xffff_ffff; // S2C 9 carries the cumulative next offset as u32.
@@ -226,7 +227,7 @@ function registerAccount(
     return;
   }
   const cleanId = loginId.trim();
-  if (!cleanId || cleanId.length > 32 || !password || password.length > 64) {
+  if (!cleanId || cleanId.length > MAX_ACCOUNT_NAME_CHARS || !password || password.length > MAX_PASSWORD_CHARS) {
     session.sendPacket(PacketWriter.base(S2C_OP.REGISTER_RESULT).u8(REGISTER_RESULT.ERROR));
     return;
   }
@@ -477,7 +478,7 @@ function handleWebTokenLogin(_rt: RouterRuntime, session: ClientSession, r: Pack
   const giToken = (r.remaining >= 2 ? r.encStr(SOCKET_CONSTANTS.ENC_STR_KEY_GI) : "").trim();
   if (r.remaining >= 16) r.skip(16); // HWID
   if (r.remaining >= 4) r.u32(); // pcbang tag
-  if (!username || username.length > 32 || !giToken || giToken.length > 64) {
+  if (!username || username.length > MAX_ACCOUNT_NAME_CHARS || !giToken || giToken.length > MAX_GI_TOKEN_CHARS) {
     session.sendPacket(buildS2C4LoginFailure(LOGIN_RESULT.NOT_REGISTERED));
     return;
   }
@@ -628,7 +629,7 @@ function handleChannelEnter(rt: RouterRuntime, session: ClientSession, r: Packet
       break;
     }
     const slen = r.peekU16At(cursor);
-    if (slen > 64 || cursor + 10 + slen > r.remaining) {
+    if (slen > MAX_INTEGRITY_PROBE_STR_BYTES || cursor + 10 + slen > r.remaining) {
       validWithField7 = false;
       break;
     }
@@ -1094,9 +1095,9 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
       const ok =
         ipAllowed &&
         accountAllowed &&
-        oldPw.length <= 64 &&
+        oldPw.length <= MAX_PASSWORD_CHARS &&
         newPw.length > 0 &&
-        newPw.length <= 64 &&
+        newPw.length <= MAX_PASSWORD_CHARS &&
         rt.ctx.store.changePassword(accountId, oldPw, newPw);
       if (ok) {
         const freshAccount = rt.ctx.store.getAccountById(accountId);

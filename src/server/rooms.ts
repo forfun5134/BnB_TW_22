@@ -16,6 +16,8 @@ import {
   resolveGroupMapIds,
   resolveTwMapPath,
   simulateMatchItemTable,
+  TILE_BOARD_COLS,
+  TILE_BOARD_ROWS,
 } from "../protocol/fxidx.ts";
 import {
   BAN_CHIEF_OR_START_WARN,
@@ -129,6 +131,17 @@ function syncAvatarFlags(slot: RoomSlotState, isHost: boolean, readyOrStateBit: 
  * 現在三處一律先截斷再比較，故只有前 32 字元有效。
  */
 export const ROOM_PASSWORD_MAX_CHARS = 32;
+
+/** Knuth 乘法雜湊常數（2^32 / φ）。roomKey 由伺服器本地產生、客戶端回傳；不是秘密，也不是認證 token。 */
+export const ROOM_KEY_HASH_MULTIPLIER = 2654435761;
+
+/**
+ * 由 roomSn 推導 32 位元 roomKey（非零）。使用 `Math.imul` 做真正的 32 位元乘法；
+ * 舊寫法 `roomSn * 2654435761` 在 roomSn 超過約 340 萬後會超出 2^53，浮點數失真。
+ */
+export function deriveRoomKey(roomSn: number): number {
+  return (Math.imul(roomSn, ROOM_KEY_HASH_MULTIPLIER | 0) >>> 0) || 1;
+}
 export function normalizeRoomPassword(password: string): string {
   return password.slice(0, ROOM_PASSWORD_MAX_CHARS);
 }
@@ -560,7 +573,7 @@ export class RoomManager {
       ruleFlags: opts.ruleFlags ?? 0,
       itemMode: opts.itemMode ?? 1,
       hostSlot: 0,
-      roomKey: ((roomSn * 2654435761) >>> 0) || 1,
+      roomKey: deriveRoomKey(roomSn),
       nextBombId: 1,
       slots: this.createSlots(hostChars, host.id),
       matchStartMs: null,
@@ -1829,7 +1842,7 @@ export class RoomManager {
     if (sess.roomSn === null) return;
     const rm = this.getRoomForSession(sess, sess.roomSn);
     if (!rm || rm.stateFlag !== ROOM_STATE_FLAG.PLAYING || rm.mode !== ROOM_MODE.STAGE_CLEAR) return;
-    if (sess.roomSlot !== rm.hostSlot || !rm.stageClearState || tiles.length > 256 || tiles.some((t) => t.row < 0 || t.row >= 64 || t.col < 0 || t.col >= 64)) {
+    if (sess.roomSlot !== rm.hostSlot || !rm.stageClearState || tiles.length > 256 || tiles.some((t) => t.row < 0 || t.row >= TILE_BOARD_ROWS || t.col < 0 || t.col >= TILE_BOARD_COLS)) {
       this.warnUntrustedEvent(sess, `BLOCKED_STAGE_CLEAR_MAP_SYNC:room=${rm.roomSn}`);
       return;
     }

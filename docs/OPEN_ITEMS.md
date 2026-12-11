@@ -52,6 +52,11 @@
 | 1.35 | 大聲公類型範圍與客戶端不一致（第十三輪第四回合）：伺服器 `consumeSpeakerItem` 僅對 speaker_type 1..4 再扣基礎大聲公，但 CA.exe `sub_4A3E36` 第 51 行為 `(unsigned)(speaker_type - 1) <= 4`，即 1..5 | 已修正：`MAX_SPEAKER_TYPE_WITH_BASE_TOKEN = 5`，附反編譯依據。**未解**：類型 5 的道具目錄是否存在（種子資料只含 slot_type 15 的範例），由營運端決定 | `tests/speaker-consume.test.ts` 2 pass；變異（改回 4）→ 2 fail，已還原 |
 
 | 1.36 | 圖格 `row/col` 上限過寬（第十三輪第五回合）：`game.ts` 共 15 行以 64 作為圖格上限，但 TW v22 全部 319 張地圖的 `.bmd` 棋盤為 13 列 × 15 欄（`CBulaComponent` 亦以 13×15 索引），等於接受棋盤外座標並廣播給其他玩家 | 已修正：`TILE_BOARD_ROWS = 13`、`TILE_BOARD_COLS = 15`（由 `.bmd` 解析結果推導）取代所有圖格 `row/col` 檢查。**未改**：`gx/gy`（ELIMINATE 掉落、S2C 81 等）為另一座標系（UDP 中為 10 位元），仍以 64 上限，未證實；`row<32` 的 spawn 同步欄位保留原樣 | `tests/board-bounds.test.ts` 3 pass（含 319 張地圖資產核對與 game.ts 回歸守門）；變異（恢復 64）→ 1 fail，已還原。**殘餘**：handler 層級的行為（實際拒絕棋盤外封包）未以對局內封包測試，僅以守門與資產核對覆蓋 |
+| 1.37 | 共用字元上限散落於多處（帳號 32、密碼 64、GI token 64、優惠碼 64、獎品標籤 64、頻道名稱／筆數 64、登入探測字串 64），同一概念各寫一份（第十四輪） | 已實作：集中於 `src/limits.ts`（具名、註解來源），`store`／`auth`／`admin`／`config` 全部改引用；數值不變 | `tests/limits.test.ts`（數值鎖定＋回歸守門：不得回到字面值） |
+| 1.38 | 頻道列表「不限制」的等級／階級上限寫死為 250，會擋住 251..255 等級角色（第十四輪） | 已實作：`CHANNEL_NO_LIMIT_MAX = 255`（`src/protocol/smartstream.ts`），不小於 `MAX_CHARACTER_LEVEL`。**未證實**：客戶端對 `maxLevel` 的比較語意（`sub_56AB66`／`sub_56AB7C` 與 `sub_5ED2C6` 表格來源）未完全定位，255 為保守選擇 | `tests/limits.test.ts`；e2e 同步改為 255 |
+| 1.39 | 階段清除圖格（C2S 114）邊界在 `rooms.ts` 為 64，與 `handlers/game.ts` 的 13×15 不一致（第十四輪） | 已實作：改為 `TILE_BOARD_ROWS`／`TILE_BOARD_COLS`；假設此為同一棋盤尺寸（與 319 張地圖一致，推論） | `tests/limits.test.ts` 回歸守門 |
+| 1.40 | `roomKey = (roomSn * 2654435761) >>> 0` 在 roomSn 超過約 340 萬後超出 2^53，浮點失真（第十四輪，已實測 3500001 舊 2455579536／精確 2455579537） | 已實作：`deriveRoomKey` 以 `Math.imul` 做真 32 位元乘法；常數具名 `ROOM_KEY_HASH_MULTIPLIER`。roomKey 為伺服器本地產生、客戶端回傳，**不是秘密或認證 token** | `tests/room-key.test.ts`（BigInt 參考值＋變異：舊寫法 1 fail，已還原） |
+| 1.41 | 管理台 HTML 的禁言／封鎖分鐘上限 `5256000` 寫死三處（第十四輪） | 已實作：HTML 由 `MAX_ACCOUNT_RESTRICTION_MINUTES` 產生（原始碼無字面值） | `tests/limits.test.ts`（檢查原始碼字面值，而非渲染結果） |
 
 ## 2. 已實作、前幾輪完成（摘要）
 
@@ -140,6 +145,9 @@
 | 7.18 | `config.ts` 的 `MAX_TIMER_DELAY_MS = 2_147_483_647`、`MAX_TCP_SESSIONS = 65_535`；`session.ts` 的 `MAX_QUEUED_TCP_WRITE_BYTES_PER_SESSION` | 前兩者為平台限制與環境變數硬上限（`setTimeout` 2^31−1；對應的 `BNB_*` 預設值皆可設定）。第三者為預設值，實際值由 `BNB_*` 設定 |
 | 7.19 | 協定寬度與欄位上限群組：`game.ts` 的**遊戲座標（gx/gy）** `<64`（此為另一座標系，未證實）、批次 `cnt<=256`；`rooms.ts` 的圖格 `<=256`、`npcStates <256`；`shop.ts` 的 `rankFlag<=10`、`slot<=7`；`auth.ts` 的 `slen<=64`；`lobby.ts` 的標題 `<=120`、房間密碼有效前 `32` 字元（`normalizeRoomPassword` 統一，見 1.33；原文件寫 `<=64` 有誤）；`store.ts` 的帳號 `<=32`、密碼 `<=64` | 來自 wire 欄位寬度或客戶端欄位長度推定，超過即拒絕或忽略。**未證實**：逐項對照 CA.exe 的 UI 上限尚未完成（列為待查），因此不外部化，以免與客戶端不相容 **第十三輪負向查證**：客戶端 UI 輸入長度若由 `EM_SETLIMITTEXT`（`0x00C5`）設定，反編譯中無直接呼叫點（`SendMessageA` 共 44 處已列舉，皆為其他訊息），寬度來源仍未證實。|
 | 7.20 | 管理輸入上限（另含 `/api/notice_ids` 的 1024 筆與每筆 32 字元，見 1.34）：獎池 `1..100` 筆、獎品 slot `0..255`、獎品數量 `1..999`、獎品標籤 `<=64` 字、道具購買數量 `1..99`（`store.ts`、`shop.ts`）；等級 `MAX_CHARACTER_LEVEL = 255`（`/api/rank` 與 GM `/rank` 超界拒絕，不截斷）；`/api/grant` 單次 `|deltaLucci|`、`|deltaCash|` 上限 `BNB_ADMIN_MAX_GRANT_DELTA`（預設 100000000，1..4294967295）；`/api/coupons` 天數預設 90、上限 3650，`max_uses` 預設 100、上限 `MAX_U32`；禁言 `percent` 上限 `MAX_U8` | 管理端輸入驗證，不是官方規則。已具名或外部化者：`BNB_ADMIN_MAX_GRANT_DELTA`（第十二輪）、`DEFAULT_COUPON_DAYS`／`DEFAULT_COUPON_MAX_USES`（具名）、`MAX_CHARACTER_LEVEL`（具名）。管理台 `min`／`max` 已與伺服器對齊（`#cDays` 1..3650、`#cMax`、等級、道具 ID、售價、Cash）；`gLucci`、`gCash`、`cLucci` 為執行期上限，僅伺服器強制，頁面不標示。未外部化：獎池、獎品數量與等級上限若放寬，可能超出客戶端顯示或 wire 計數欄位的寬度，需先證實客戶端範圍。測試：`admin-limits`（12 pass）、`env-bounds`（39 pass） |
+| 7.21 | 第十四輪補充（續 7.4 交易欄位上限 20）：反編譯中，交易欄位的**序列化端無固定上限**（`sub_55CF70` 以 `(end-begin)/36` 決定筆數，每筆 36 bytes；`sub_5C7EAE` 寫 u32 sn 與 8-byte 時間）。接收端 `sub_55D805` 以容器容量 `this[6]` 判斷（`j > this[6]` 分支）。容量來源：`CStockContainerView` 建構為 4（**僅為顯示用**，不是交易側）；交易側容器的容量來源**仍未定位**。因此 20 仍為伺服器政策，不是客戶端證據 | 保留 20（`social.ts` `MAX_EXCHANGE_OFFER_ITEMS`），列為未證實 | 需追蹤 `CExchangeStage` 建構時交易側容器的容量參數 |
+| 7.22 | `equipBagGroup`（`store.ts`）的 slot_type → 裝備群組對照表（1,2,3…）未有客戶端來源證據，只是本地分組政策；影響裝備互斥（同群組換裝時卸下其他道具） | 保留；列為未證實 | 客戶端裝備群組表（slot 分類）之反編譯證據 |
+| 7.23 | S2C 185 `UserRestrict` 的天數欄位為 u8（wire 限制）：禁言超過 255 天時，通知只能送 255；實際禁言以伺服器記錄為準（`min(MAX_U8, ceil(minutes/1440))`） | 保留（協定限制，不是 bug） | 若客戶端有更長天數的顯示格式，需實機證據 |
 
 ## 8. 驗證缺口（誠實揭露）
 

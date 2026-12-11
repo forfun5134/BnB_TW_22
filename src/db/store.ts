@@ -7,6 +7,7 @@ import { COUPON_RESULT, ITEM_PART_SLOT, LOGIN_RESULT, PASSWORD_RECOVERY_RESULT }
 import { DEFAULT_ECONOMY_POLICY, DEFAULT_PASSWORD_HASH_COST, type EconomyPolicy } from "../config.ts";
 import { initSchema } from "./schema.ts";
 import { isSealedWith, openField, sealField } from "./fieldCrypto.ts";
+import { MAX_ACCOUNT_NAME_CHARS, MAX_PASSWORD_CHARS, MAX_REWARD_LABEL_CHARS } from "../limits";
 
 export const MAX_LUCCI = DEFAULT_ECONOMY_POLICY.maxLucci;
 export const MAX_U8 = 0xff;
@@ -515,9 +516,9 @@ export class GameStore {
       if (
         !autoRegister ||
         !cleanUser ||
-        cleanUser.length > 32 ||
+        cleanUser.length > MAX_ACCOUNT_NAME_CHARS ||
         password.length === 0 ||
-        password.length > 64 ||
+        password.length > MAX_PASSWORD_CHARS ||
         this.getCharacterByCharId(cleanUser) !== null
       ) {
         return { ok: false, code: LOGIN_RESULT.NOT_REGISTERED };
@@ -1866,7 +1867,7 @@ export class GameStore {
       if (!Number.isInteger(entry.weight) || entry.weight < 1 || entry.weight > 1_000_000) {
         throw new Error("Reward weight must be in 1..1000000");
       }
-      if (typeof entry.label !== "string" || entry.label.trim().length > 64) throw new Error("Reward label is too long");
+      if (typeof entry.label !== "string" || entry.label.trim().length > MAX_REWARD_LABEL_CHARS) throw new Error("Reward label is too long");
       if (entry.rare !== undefined && typeof entry.rare !== "boolean") throw new Error("Reward rare flag must be a boolean");
       slots.add(entry.slot);
     }
@@ -2128,7 +2129,7 @@ export class GameStore {
   }
 
   changePassword(accountId: number, oldPw: string, newPw: string): boolean {
-    if (!oldPw || oldPw.length > 64 || newPw.length === 0 || newPw.length > 64) return false;
+    if (!oldPw || oldPw.length > MAX_PASSWORD_CHARS || newPw.length === 0 || newPw.length > MAX_PASSWORD_CHARS) return false;
     const acc = this.getAccountById(accountId);
     if (!acc || !verifyPassword(oldPw, acc.password_hash)) return false;
     const update = this.db

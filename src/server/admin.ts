@@ -54,6 +54,7 @@ import type { RoomManager } from "./rooms.ts";
 import { toSessionAccount, type ClientSession } from "./session.ts";
 import { maskRemoteIpForAudit } from "./auditIp.ts";
 import type { UdpServerStats } from "./udp.ts";
+import { MAX_COUPON_CODE_CHARS } from "../limits";
 
 export interface AdminContext {
   config: ServerConfig;
@@ -882,7 +883,7 @@ export function startAdminServer(ctx: AdminContext): AdminServerHandle | null {
       case "/api/coupons": {
         const code = String(body.code ?? "").trim().toUpperCase();
         if (!code) return json({ error: "Missing coupon code" }, 400);
-        if (code.length > 64) return json({ error: "Coupon code must be at most 64 characters" }, 400);
+        if (code.length > MAX_COUPON_CODE_CHARS) return json({ error: `Coupon code must be at most ${MAX_COUPON_CODE_CHARS} characters` }, 400);
         const days = parseFiniteInt(body.days, DEFAULT_COUPON_DAYS, 1, MAX_SHOP_PERIOD_DAYS);
         const rewardItemId = parseFiniteInt(body.reward_item_id, 0, 0, MAX_U32);
         const rewardLucci = parseFiniteInt(body.reward_lucci, 0, 0, ctx.store.economy.maxLucci);

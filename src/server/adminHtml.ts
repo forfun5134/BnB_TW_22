@@ -1,3 +1,5 @@
+import { MAX_ACCOUNT_RESTRICTION_MINUTES } from "../db/store.ts";
+
 export const ADMIN_HTML = `<!doctype html>
 <html lang="zh-Hant">
 <head>
@@ -81,15 +83,15 @@ export const ADMIN_HTML = `<!doctype html>
     <input id="rkLevel" type="number" min="1" max="255" placeholder="等級 (選填)" />
     <button onclick="sendRank()">更新階級 (S2C 241)</button>
     <input id="hbTarget" placeholder="角色 ID / 帳號 (外掛處置)" />
-    <input id="hbMins" type="number" min="0" max="5256000" placeholder="封鎖分鐘 (0=僅踢除，最多 5256000)" />
+    <input id="hbMins" type="number" min="0" max="${MAX_ACCOUNT_RESTRICTION_MINUTES}" placeholder="封鎖分鐘 (0=僅踢除，最多 ${MAX_ACCOUNT_RESTRICTION_MINUTES})" />
     <button class="danger" onclick="sendHackban()">外掛偵測踢除 (S2C 191)</button>
   </div>
   <div class="row">
     <input id="mUser" placeholder="禁言帳號 Username" />
-    <input id="mMins" type="number" min="0" max="5256000" placeholder="禁言分鐘數 (0=解禁，最多 5256000)" />
+    <input id="mMins" type="number" min="0" max="${MAX_ACCOUNT_RESTRICTION_MINUTES}" placeholder="禁言分鐘數 (0=解禁，最多 ${MAX_ACCOUNT_RESTRICTION_MINUTES})" />
     <button class="warn" onclick="sendMute()">禁言 / 解禁</button>
     <input id="bUser" placeholder="封鎖帳號 Username" />
-    <input id="bMins" type="number" min="0" max="5256000" placeholder="封鎖分鐘數 (0=解鎖，最多 5256000)" />
+    <input id="bMins" type="number" min="0" max="${MAX_ACCOUNT_RESTRICTION_MINUTES}" placeholder="封鎖分鐘數 (0=解鎖，最多 ${MAX_ACCOUNT_RESTRICTION_MINUTES})" />
     <button class="danger" onclick="sendBan()">封鎖 / 解鎖帳號</button>
   </div>
   <div class="row">

@@ -432,6 +432,12 @@ export interface ChannelListSmartEntry {
   maxLevel?: number; // u16 (`sub_56AB7C`)
 }
 
+/**
+ * 頻道「不限制」的等級／階級上限。255 不小於角色等級上限（`MAX_CHARACTER_LEVEL` = 255），
+ * 因此不會擋住任何合法角色；舊值 250 會擋住 251..255 等級（客戶端比較語意未證實，採保守值）。
+ */
+export const CHANNEL_NO_LIMIT_MAX = 255;
+
 /** Builds `channel2_??.ssd` SmartStream sent inside `S2C 10` (`sub_5D3E91` -> `sub_5D3D3F` -> `sub_5D42CF`). */
 export function buildChannelListSmartStream(channels: ChannelListSmartEntry[], compress = true): Uint8Array {
   if (channels.length > MAX_SMART_STREAM_U16_COUNT) {
@@ -447,9 +453,9 @@ export function buildChannelListSmartStream(channels: ChannelListSmartEntry[], c
       .u8(ch.restrictionFlags ?? 0)
       .u8(ch.tabIndex ?? 0)
       .u8(ch.minGrade ?? 0)
-      .u8(ch.maxGrade ?? 250)
+      .u8(ch.maxGrade ?? CHANNEL_NO_LIMIT_MAX)
       .u16(ch.minLevel ?? 0)
-      .u16(ch.maxLevel ?? 250);
+      .u16(ch.maxLevel ?? CHANNEL_NO_LIMIT_MAX);
   }
   return w.toSmartStream(compress);
 }

@@ -20,6 +20,7 @@ import {
   buildSsi1File,
   MAX_SSI1_FILE_BYTES,
   parseSsi1File,
+  CHANNEL_NO_LIMIT_MAX,
 } from "../protocol/smartstream.ts";
 import { type AdminServerHandle, startAdminServer } from "./admin.ts";
 import { PacketRouter } from "./handlers.ts";
@@ -133,9 +134,9 @@ function buildChannelListBytes(config: ServerConfig): Uint8Array {
       restrictionFlags: 0,
       tabIndex: ch.tabIndex,
       minGrade: 0,
-      maxGrade: 250,
+      maxGrade: CHANNEL_NO_LIMIT_MAX,
       minLevel: 0,
-      maxLevel: 250,
+      maxLevel: CHANNEL_NO_LIMIT_MAX,
     })),
   );
 }

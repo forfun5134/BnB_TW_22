@@ -204,7 +204,7 @@ async function performFullLogin(
     expect(chEntries[0]!.channelKind).toBe(2);
     expect(chEntries[0]!.tabIndex).toBe(0);
     expect(chEntries[0]!.maxUsers).toBe(options.expectedMaxUsers ?? 500);
-    expect(chEntries[0]!.maxLevel).toBe(250);
+    expect(chEntries[0]!.maxLevel).toBe(255);
 
     const s12 = await login.waitForOpcode(S2C_OP.CHANNEL_POPULATION_LIST);
     const r12 = new PacketReader(s12.payload, 3);
