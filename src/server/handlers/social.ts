@@ -925,10 +925,18 @@ export function handleSocialPacket(rt: RouterRuntime, session: ClientSession, op
 
     case C2S_OP.REPORT_PLAYER: {
       if (!canUseCharacterSocialActions(session)) return true;
-      const targetId = r.remaining >= 2 ? r.str().trim().slice(0, 32) : "";
-      const actionCode = r.remaining >= 2 ? r.u16() : REPORT_ACTION_CODE.CHAT_MUTE;
-      const periodDays = r.remaining >= 1 ? r.u8() : 0;
-      const reason = r.remaining >= 2 ? r.str().trim().slice(0, 256) : "";
+      // CA.exe `sub_476AD6` writes exactly `str target, u16 action (1021..1024), u8 days, str reason`.
+      // A missing, extra, or out-of-range field is malformed and is ignored whole. No default is substituted:
+      // a defaulted CHAT_MUTE would apply a real mute to a GM's target.
+      if (r.remaining < 2) return true;
+      const targetId = r.str().trim().slice(0, 32);
+      if (r.remaining < 3) return true;
+      const actionCode = r.u16();
+      const periodDays = r.u8();
+      if (r.remaining < 2) return true;
+      const reason = r.str().trim().slice(0, 256);
+      if (r.remaining !== 0) return true;
+      if (actionCode < REPORT_ACTION_CODE.CHAT_MUTE || actionCode > REPORT_ACTION_CODE.ACCOUNT_BAN_1024) return true;
       if (!session.activeChar || !targetId) return true;
 
       const reportIpAllowed = rt.allowRateLimitedAction(

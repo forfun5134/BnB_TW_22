@@ -11116,6 +11116,52 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     }
   });
 
+  test("REPORT_PLAYER with a missing, extra, or out-of-range field is ignored; no default mute is applied", async () => {
+    const ports = server.ports;
+    const lG = await performFullLogin(ports.loginPort, "rpGm", "pwRp");
+    const lT = await performFullLogin(ports.loginPort, "rpTgt", "pwRp");
+    // The account row is created by the login above; the flag must be written after it exists.
+    server.store.setAccountAuthFlag("rpGm", AUTH_FLAG_MASK.NORMAL | AUTH_FLAG_MASK.GM);
+    let cG: SimClient | undefined;
+    let cT: SimClient | undefined;
+    try {
+      const eG = await enterChannelClient(ports.gamePort, [{ charId: "rpGm", charSn: lG.chars[0]!.charSn }]);
+      cG = eG.client;
+      await cG.waitForOpcode(S2C_OP.LOBBY_OR_SHOP_READY_SYNC);
+      const eT = await enterChannelClient(ports.gamePort, [{ charId: "rpTgt", charSn: lT.chars[0]!.charSn }]);
+      cT = eT.client;
+      await cT.waitForOpcode(S2C_OP.LOBBY_OR_SHOP_READY_SYNC);
+
+      const mutedUntil = () => server.store.getAccountByUsername("rpTgt")!.muted_until;
+      const reportCount = () => server.store.listPlayerReports(1000).length;
+      const mutedBefore = mutedUntil();
+      const reportsBefore = reportCount();
+      const send = (w: PacketWriter) => {
+        cG!.send(w);
+        return Bun.sleep(25);
+      };
+      // Each malformed form used to be completed with a default (CHAT_MUTE, 0 days, empty reason) or accepted out of range.
+      await send(PacketWriter.base(C2S_OP.REPORT_PLAYER, 2).str("rpTgt")); // missing action/days/reason
+      await send(PacketWriter.base(C2S_OP.REPORT_PLAYER, 2).str("rpTgt").u16(1021).u8(1)); // missing reason
+      await send(PacketWriter.base(C2S_OP.REPORT_PLAYER, 2).str("rpTgt").u16(1021).u8(1).str("r").u8(0)); // trailing byte
+      await send(PacketWriter.base(C2S_OP.REPORT_PLAYER, 2).str("rpTgt").u16(1025).u8(1).str("r")); // code past 1024
+      await send(PacketWriter.base(C2S_OP.REPORT_PLAYER, 2).str("rpTgt").u16(1020).u8(1).str("r")); // code below 1021
+      expect(mutedUntil()).toBe(mutedBefore);
+      expect(reportCount()).toBe(reportsBefore);
+      expect(cT.drainQueue().some((f) => f.opcode === S2C_OP.SYSTEM_CHAT_TEXT)).toBe(false);
+
+      // The complete native form is accepted, so the observables above are meaningful.
+      cT.drainQueue();
+      cG.send(PacketWriter.base(C2S_OP.REPORT_PLAYER, 2).str("rpTgt").u16(1021).u8(1).str("有效檢舉"));
+      await cT.waitForOpcode(S2C_OP.SYSTEM_CHAT_TEXT);
+      expect(mutedUntil()).toBeGreaterThan(mutedBefore);
+      expect(reportCount()).toBe(reportsBefore + 1);
+    } finally {
+      cG?.close();
+      cT?.close();
+    }
+  });
+
   test("C2S 113 ELIMINATE drops are all-or-nothing: a full 13x15 native count (195) is echoed; malformed drop sections are rejected whole", async () => {
     const ports = server.ports;
     const lA = await performFullLogin(ports.loginPort, "elimA", "pwEl");
