@@ -11099,6 +11099,23 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     }
   });
 
+  test("GuildIcon fetch for an unknown guild echoes the client's icon version (no 0 -> 1 rewrite)", async () => {
+    const iconSock = await SimClient.connectGuildIcon("127.0.0.1", server.ports.guildIconPort);
+    try {
+      for (const ver of [0, 7]) {
+        const unknownGuildId = 0x7ffffff0 + ver; // no guild row exists for this id
+        iconSock.send(PacketWriter.base(C2S_OP.FETCH_GUILD_ICON_VIA_ICON_SOCKET, 2).u32(unknownGuildId).u16(ver));
+        const r33 = new PacketReader((await iconSock.waitForOpcode(S2C_OP.GUILD_ICON_DATA)).payload, 3);
+        r33.u16();
+        expect([r33.u32(), r33.u16()]).toEqual([unknownGuildId, ver]);
+        r33.buffer(r33.u32());
+        expect(r33.remaining).toBe(0);
+      }
+    } finally {
+      iconSock.close();
+    }
+  });
+
   test("C2S 113 ELIMINATE drops are all-or-nothing: a full 13x15 native count (195) is echoed; malformed drop sections are rejected whole", async () => {
     const ports = server.ports;
     const lA = await performFullLogin(ports.loginPort, "elimA", "pwEl");

@@ -62,6 +62,7 @@
 | 1.44 | **模組預設與設定層預設不一致**（第十五輪）：`udp.ts` 的 `legacyIpPortRelay !== false` 讓直接呼叫 `startUdpServers` 的預設為開啟，但設定層（`BNB_UDP_LEGACY_IP_PORT_RELAY`）預設為 false，註解也寫「default true」。 | 已改：模組預設改為 opt-in（`=== true`），註解改為 default false。依賴舊格式的測試（`udp.test.ts` 2 處、`protocol.test.ts` 1 處）改為明確傳入 `legacyIpPortRelay: true`。第 2 處的 `[dst_ip][dst_port]` 負向測試（預設應拒絕）維持不變 | `tests/udp.test.ts`、`tests/protocol.test.ts`（130 pass）；`check` 373 pass |
 | 1.45 | **C2S 113 ELIMINATE 掉落區靜默截斷與界外略過**（第十六輪）：以 `Math.min(r.u8(), 64)` 把宣告的 65..255 筆截成前 64 筆並忽略尾端；界外掉落被略過；缺漏的 killer 或 count 位元組被預設為 0。違反第 7.14 節「拒絕，不截斷、不交付部分資料」。 | 已修正：`sub_4E1424` 每格至多寫一筆，掉落上限為 `TILE_BOARD_ROWS × TILE_BOARD_COLS`（195，`MAX_ELIMINATE_DROPS`）。超過上限、count 與剩餘長度不符、界外格、或缺 killer／count 時整包拒絕（死亡上報亦不套用）。線上順序依 `sub_4EE839`（tx, ty, killer=255, count, count×(row, col, kind)）；`sub_4E10A1` 以 `15*n0xC+n0xE` 定址，故 `n0xC` 為列，`sub_4E1424` 寫出的內層變數為列。 | e2e `C2S 113 ELIMINATE drops are all-or-nothing`：195 格原樣回送；5 種畸形封包無 S2C 144。變異（上限改回 64）→ 1 fail，已還原 |
 | 1.46 | **GM `/grant` 靜默改寫操作者輸入**（第十六輪）：`qty` 以夾值（`Math.min`、`Math.max`）並以 `or 1` 回退（0 或亂碼變 1、5000 變 999）；`days` 以 `Math.min(3650, …)` 夾值，負值或非數字回退預設；`itemId` 以 `parseInt` 接受 `12abc`。與 `/api/grant` 的 400 不一致，操作者無從察覺。 | 已修正：`parseOperatorDecimal`（只接受十進位數字）；超出範圍或格式錯誤即回傳格式說明且不發放；`days=0` 仍為永久；上下限與 `/api/grant` 共用 `MAX_SHOP_ITEM_QTY`、`MAX_SHOP_PERIOD_DAYS`、`MAX_U32`；README 已補說明。 | e2e `Pass 23`：6 種錯誤輸入各得一次格式說明，數量不變。變異（還原 `shop.ts`）→ 1 fail，已還原 |
+| 1.47 | **公會圖示請求對不存在的公會把客戶端版本改寫為 1**（第十六輪）：`reqVer || 1`。客戶端 `sub_59D0D4` 在收到的版本大於快取時會先送 C2S 28（`sub_59B5A2`）再寫入資料，所以原生客戶端會因此多一次往返與一次重複的徽章資料。 | 已修正：未知公會回傳原樣 `reqVer`（內建徽章由公會 ID 決定性產生，版本不需改寫）。C2S 27／28 的 `u32, u16` 與 S2C 33 的比較規則已由 `sub_695670`／`sub_695650` 與 `sub_59D0D4` 證實。 | e2e `GuildIcon fetch for an unknown guild echoes the client's icon version`：ver 0 與 7 各回傳同值；變異（還原 `or 1`）→ 1 fail，已還原 |
 
 ## 2. 已實作、前幾輪完成（摘要）
 
@@ -260,8 +261,9 @@
 | 10.2 | GM `/grant` 的夾值與回退 | `shop.ts` 1 組 | **已修正**（1.46） |
 | 10.3 | 寬鬆尾端讀取：`r.remaining >= N ? r.xxx() : default`（缺尾端時靜默使用預設） | 共 98 處：`auth.ts` 27、`social.ts` 21、`shop.ts` 20、`game.ts` 17、`lobby.ts` 12、`smartstream.ts` 1 | **未處理（需逐 opcode 證據）**。每處須以反編譯判定：(a) 客戶端固定長度 → 應改嚴格拒絕（同 1.45 的做法）；(b) 真實可選尾端 → 保留並註明來源。已知屬於 (b) 的類型：`C2S 113` 的 COUPLE_NEEDLE 有 9b／6b／1b／raw 四種尾端模式（客戶端版本分支）；`C2S 119` 兔子 STEER 的尾端；`C2S 113` 炸彈爆炸的 `delayMs`。未判定前不改，以免破壞版本相容。 |
 | 10.4 | 文字 `.slice(0, N)`（聊天、自介、備註、回報理由等） | 共 54 處 | **政策待定**。這是文字長度截斷，不是計數前綴截斷；與 7.15 的 memo 上限「超過即拒絕」政策不一致。需決定統一為拒絕或保留截斷，並以客戶端 UI 上限佐證。未處理。 |
-| 10.5 | 買物數量 `r.u16() or 1`（`shop.ts` 約 L425）：客戶端送 0 即靜默變 1 | 1 處 | **未證實**：需反編譯 C2S 買物的數量欄位，確認客戶端是否可能送 0。未處理。 |
-| 10.6 | 圖示版本 `reqVer or 1`（`auth.ts` 約 L1072） | 1 處 | **未證實**：需確認客戶端是否送 0 表示「無版本」。未處理。 |
-| 10.7 | 炸彈 ID `(nextBombId and 0xffff) or 1`（`game.ts` 3 處） | 3 處 | **設計選擇**：以 0 保留為「無 ID」，避免與客戶端的空值混淆；客戶端是否接受 0 未證實。未處理。 |
+| 10.5 | 買物 `r.u16() or 1`（`shop.ts` `handleShopBuy` 的 4-byte 分支）：客戶端送 0 即靜默變 1 | **已證實：此分支對原生客戶端不可達**。`sub_58B130`（C2S 270 寫出端，經 `sub_58EAEF`）寫出兩個 `u32`（`item_id`、`opt`）：虛擬表 `+40` → `sub_695670`（u32），其原語 `+72` → `sub_669030`（寫 4 bytes）；`+32`/`+36` 分別為 u8／u16 包裝（第十六輪以 PE 虛擬表解析證實，見 PROTOCOL_SPEC 270 列）。原生沒有 u16 數量欄。`sub_58EAEF` 依道具類型附尾端：類型 38 附 `u32 *(this+52)`，類型 36 附 `str title`。伺服器另有兩個非原生相容分支：9-byte `[u32, u8, u32]`，以及 8-byte 分支中 `opt≥2` 當數量。後者仍保留，因為既有 e2e（`u32(1001).u32(3)` 等）依賴它。**未改行為**；若要拒絕非原生分支，需先決定相容政策。 |
+| 10.6 | 圖示版本 `reqVer or 1`（`auth.ts`） | **已修正**，見 1.47。 |
+| 10.7 | 炸彈 ID `(nextBombId and 0xffff) or 1`（`game.ts` 3 處） | **保留，無客戶端證據**：ID 由伺服器配發（1..65535 循環，`nextBombId` 初值 1），`or 1` 只避免配發 0。客戶端是否把 0 當作空值未證實，因此不改。未來若證實 0 合法，可刪除這個保護。 |
+| 10.8 | C2S 270 的 `opt` 來源（`opt≥2` 當數量的前提）：原生 `opt` 由 `sub_58AF54` 查表取得，`sub_580E67` 以 12-byte 記錄的 `+4` 比對、取 `+8` 最小者，回傳該記錄首欄位 | **部分證實，推論未完全證實**：首欄位的語意推論為本地角色索引（0..1，與 C2S 73 的 `cnt` 上限 2 一致），但未追到寫入該表的程式碼，因此不能排除它在某些情況下是其他數值。若它實際是角色序號，伺服器的 `opt≥2` 分支會把購買誤判為數量。需要寫入該表的程式碼或實機封包佐證。未處理。 |
 
 **本輪刻意不做的事**：不對 98 處寬鬆讀取做批次嚴格化。若在沒有逐 opcode 證據的情況下改為嚴格，可能拒絕真實客戶端的合法封包，造成 CA.exe 互通失敗，這比目前的寬鬆讀取風險更高。

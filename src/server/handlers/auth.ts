@@ -1069,7 +1069,9 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
       const guildId = r.u32();
       const reqVer = r.u16();
       const guild = rt.ctx.store.getGuild(guildId);
-      const iconVer = guild ? guild.icon_ver : reqVer || 1;
+      // An unknown guild gets the deterministic built-in icon. Echo the client's version: CA.exe `sub_59D0D4`
+      // sends an extra C2S 28 only when the received version is newer than its cache, so a rewritten 0 -> 1 costs a round trip.
+      const iconVer = guild ? guild.icon_ver : reqVer;
       const blob = guild?.icon_blob && guild.icon_blob.length > 0 ? guild.icon_blob : buildGuildIconI16(guildId);
       session.sendPacket(buildS2C33GuildIconData(guildId, iconVer, blob));
       return true;

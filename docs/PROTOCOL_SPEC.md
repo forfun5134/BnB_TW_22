@@ -454,7 +454,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`10`** | `sub_5D42CF` | `sub_5D3E91`（`u8 has_data`, 若 `!=0`: `smart` -> 更新 `channel2_??.ssd`） |
 | **`12`** | `sub_5D4139` | `u16 cnt`, `cnt * [ u16 pop ]` |
 | **`13`** | `vtable[+192]` (`CStage::sub_4B96B1`) | 切換進入大廳 `CLobbyStage (11)`：`[feat 22: u8 flag]`（台版固定帶 `0`）-> `sub_5AAA5C(11)` |
-| **`33`** | `vtable[+228]` (`CGuildIconSocket`) | 公會徽章 `.i16` 原始資料 (`sub_59D0D4`)：`u32 guild_id, u16 icon_ver, u32 size, raw[size]` |
+| **`33`** | `vtable[+228]` (`CGuildIconSocket`) | 公會徽章 `.i16` 原始資料 (`sub_59D0D4`)：`u32 guild_id, u16 icon_ver, u32 size, raw[size]`。客戶端比較：`ver > 快取` 時先送 C2S 28（`sub_59B5A2`）再寫入資料；`ver < 快取` 標記為 0；相等直接寫入（第十六輪） |
 | **`14`** | `vtable[+200]` | 心跳 Ping 回應（`u32 timestamp` 或 `0` bytes）。**處理端未定位**：CA.exe 中 `case 14` 僅見於 `sub_538B12`（S2C 204 的結果碼 `WrongCouponNo` 分支，非 opcode 分派）；以 vtable 位址查證前不得視為已核對。第十五輪：`CSessionStage::sub_4B7DF2` 與 `CChatStage::sub_4B0A63` 的分派未見 14；vtable `+200` 為多物件共用的通用虛擬呼叫，仍未對應到具體處理端 |
 | **`16`** | `sub_4BB82A` | 進入現金商城 (`sub_5AAA5C(14)`)：`u8 local_slot, u8 level, u32 wp, u32 lucci, u32 fxstock_crc, u32 stringtable_crc, u32 packagemap_crc, str shop_notice`, `s32 emblem_cnt, emblem_cnt * [ u8 slot_idx, u32 emblem_id, str text ]` *(台版 `feat 23=0` 不寫尾端 `u8 has_qmark`)* |
 | **`17`** | `sub_4B96E5` | 強制返回登入 / 關閉連線 (`0` bytes) |
@@ -725,7 +725,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`20`** | Primary | `sub_4AD598` | 密語：`str target_nick, str msg` |
 | **`21`** | Primary | `CPrepare/Exchange/E9F86` | 房內邀請玩家（`u16 room_idx, u32 my_sn, str target_id[, u8 type]` -> `S2C 25`）或傳空字串離開房間 |
 | **`22`** | Primary | `CChat/Prepare/Game` | 場景聊天：`u8 slot_or_scope, str msg` |
-| **`27`** | **GuildIcon (`0x401`)** | `sub_59A700` | 請求公會圖示：`u32 guild_id, u16 ver` |
+| **`27`** | **GuildIcon (`0x401`)** | `sub_59A700` | 請求公會圖示：`u32 guild_id, u16 ver`（第十六輪證實：`sub_695670`＝u32、`sub_695650`＝u16）。伺服器對不存在的公會回傳原樣 `ver`（第十六輪起不再把 0 改為 1） |
 | **`28`** | Primary | `sub_59B5A2` | 主 TCP 請求/確認公會圖示：`u32 guild_id, u16 ver` |
 | **`29`** | Primary | `sub_46BABD` | 變更密碼 / 驗證：`str old_pw, str new_pw`。本專案拒絕空值／超過 64 字元的密碼，並按帳號+來源 IP 每 15 分鐘最多 10 次、每 IP 最多 100 次（成功與失敗皆計入）；成功變更後會撤銷此帳號持有或其角色可用的待處理 channel/shop tickets。這些是伺服器防暴力嘗試／ticket 政策，不是 CA.exe wire 限制。 |
 | **`31`** | Primary | `sub_5D8494` | 憑證封包建構器：`u8 cnt`, `cnt * [ enc_str(id, 0x11223344), enc_str(pw, 0x44332211) ]`；本版 `.text` 靜態掃描僅找到此一個 `(op=31, type=2)` 建構點，未找到其 direct caller、vtable 派送或可見函式指標引用。第十三輪第三回合續的 PE 掃描進一步確認：`.text` 中沒有 E8／E9 相對呼叫指向 `sub_5D8494`，`.rdata`／`.data` 中也沒有指向它的指標（對照組 `sub_693100` 的 5 個呼叫點已驗證掃描器有效），故該建構器在靜態二進位中不可達。實際觸發與是否用於頻道重認證尚未證實；目前伺服器僅在初始 `LOGIN` 階段的 login/channel socket 上共用 C2S 2 parser；已認證 socket 不可藉此換帳號。這不代表原生頻道重認證已獲證實，也不能據此視為 C2S 6 前置 |
@@ -836,7 +836,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | Op | 通道 | 呼叫來源函式 | 精確欄位順序（Wire Layout） |
 | :---: | :--- | :--- | :--- |
 | **`269`** | **ShopOrPri** | `CShopStageNew::sub_536555` | 商城開啟/換頁確認：`u8 mode(0\|1)` |
-| **`270`** | **ShopOrPri** | `sub_58B130` | **購買道具** (-> `S2C 199` + `198` + `194`)：`u32 item_id, u32 opt_or_slot[, str title | u32 target_item_id_or_sn]`；`opt_or_slot=0/1` 選擇商城 token 已授權的本地角色，必須有對應 `session.localChars`，無效 slot 回 `S2C 199(5)`／`S2C 198(error)` 且不扣款；角色 Lucci 與背包歸該角色帳號，Cash 仍由 token 的 primary 付款帳號扣除（支援已授權的跨帳號 2P）；`slot_type==38` 永久變更券於扣款**前**依限時持有道具解析目標 `item_id` 或 `sn`；無效或已永久道具回傳 `S2C 199(5)` 不扣款，有效則扣款後轉為永久並消耗該券 |
+| **`270`** | **ShopOrPri** | `sub_58B130` | **購買道具** (-> `S2C 199` + `198` + `194`)：`u32 item_id, u32 opt_or_slot[, str title | u32 target_item_id_or_sn]`（第十六輪證實：`sub_58B130` 以虛擬表 `+40` 寫兩個 `u32`，`+40` 指向 `CSendPacket::sub_695670`，其原語 `+72` 寫 4 bytes；**原生基本封包為 8 bytes，沒有 u16 數量欄**。`sub_58EAEF` 另依道具類型附加尾端：類型 38（永久變更券）附 `u32 *(this+52)`（與伺服器 `slot_type===38` 的 `u32 target` 一致），類型 36 附 `str title`。伺服器的 9-byte、4-byte（`u16,u16`）與 `opt≥2` 當數量的分支為非原生相容路徑，見 OPEN_ITEMS 10.5、10.8）；`opt_or_slot=0/1` 選擇商城 token 已授權的本地角色，必須有對應 `session.localChars`，無效 slot 回 `S2C 199(5)`／`S2C 198(error)` 且不扣款；角色 Lucci 與背包歸該角色帳號，Cash 仍由 token 的 primary 付款帳號扣除（支援已授權的跨帳號 2P）；`slot_type==38` 永久變更券於扣款**前**依限時持有道具解析目標 `item_id` 或 `sn`；無效或已永久道具回傳 `S2C 199(5)` 不扣款，有效則扣款後轉為永久並消耗該券 |
 | **`271`** | **ShopOrPri** | `sub_58013E` | 刪除背包道具 *(支援台版 `feat 26=0` 與選用密碼 `str sec_pass`)* (-> `S2C 194`)：`u32 item_id_or_sn[, str sec_pass], u32 bag_index_or_slot`（優先比對精確 DB `sn`，次依 `activeChar` 未裝備背包索引 `bag_index` 與 `item_id`，避免 2P 刪除格位 `1` 誤刪副角道具） |
 | **`273`** | Primary | `sub_5816F4` | 同步裝備清單 (-> `S2C 194`)：`u8 op(0\|1\|2\|4), u8 char_slot, u16 cnt, cnt * [ u8 part_slot(255=卸下), u32 item_id_or_sn ]` (`op=1\|4` 尾隨 `u8 local_player_count(1\|2), u8 shop_exit_flag`)；無效 `char_slot` 不回退到 active character；本專案最多解析 64 pairs，count 超限或 payload 不足時不套用任何 prefix pairs（安全上限，非協定 maxima） |
 | **`274`** | Primary/Shop | `sub_541682 / 594F84 / CShopStageNew` | **單件穿戴 / 卸下** (-> `S2C 194`)：`u8 slot, u8 equip_slot(255=卸下), u32 item_id_or_sn[, str item_meta]`（只接受 `session.localChars[slot]`；無效 slot 回目前背包同步但不回退／不改裝備；依 `CA.exe` `sub_598C89` 分類同類背包群組互斥替換，不誤卸不同類如水球 `slot_type=2` 與快速道具 `slot_type=1`；非空 `item_meta` 同步寫入背包道具欄）；或商城換角 (`u8 local_slot, u8 char_type`，同步主頻道快取) |
