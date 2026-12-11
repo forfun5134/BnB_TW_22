@@ -58,6 +58,7 @@
 | 1.40 | `roomKey = (roomSn * 2654435761) >>> 0` 在 roomSn 超過約 340 萬後超出 2^53，浮點失真（第十四輪，已實測 3500001 舊 2455579536／精確 2455579537） | 已實作：`deriveRoomKey` 以 `Math.imul` 做真 32 位元乘法；常數具名 `ROOM_KEY_HASH_MULTIPLIER`。roomKey 為伺服器本地產生、客戶端回傳，**不是秘密或認證 token** | `tests/room-key.test.ts`（BigInt 參考值＋變異：舊寫法 1 fail，已還原） |
 | 1.41 | 管理台 HTML 的禁言／封鎖分鐘上限 `5256000` 寫死三處（第十四輪） | 已實作：HTML 由 `MAX_ACCOUNT_RESTRICTION_MINUTES` 產生（原始碼無字面值） | `tests/limits.test.ts`（檢查原始碼字面值，而非渲染結果） |
 | 1.42 | **交易欄位上限 20 與客戶端容量 4 不一致，會造成封包錯位**（第十四輪，反編譯確認）：`CExchangeStage` 的交易側為 `CStockContainerView`，建構子以 4 建立 `CStockContainer`（`this[6] = 4`）。S2C 128 讀取端 `sub_55D805`：`count > 4` 時清空容器，**且不讀取後續條目**，後續封包錯位。伺服器原允許 20 筆並轉送給夥伴（`social.ts`）。 | 已實作：`EXCHANGE_SIDE_CAPACITY = 4`（`packets/social.ts`）；LOCK_OFFER 超過即 `RESET_ON_ERROR`；`buildS2C128ExchangeContainer` 超過即拋 `RangeError`；`PROTOCOL_SPEC` C2S 100 已更正 | `tests/exchange-capacity.test.ts`（容量、往返、拋錯、變異：容量改 20 → 2 fail，已還原） |
+| 1.43 | **handler 靜默截斷 wire 數量**（第十四輪）：`ROOM_QUICK_ACCESSORY_SYNC`（C2S 99）原以 `Math.min(u16, 32)` 截斷並忽略尾端，違反「不套用截斷前綴」原則。反編譯 `sub_4B24F6` 以 `(bytes/12)` 寫 `u16`，客戶端無 32 上限（32 為本地上限，未證實）。`SET_LOCAL_CHAR_TYPE`（C2S 那一項）以 `Math.min(u8, 2)` 截斷，2 = 本地角色槽數，客戶端語意未證實。 | 已改：`ROOM_QUICK_ACCESSORY_SYNC` 改 `MAX_QUICK_ACCESSORY_ENTRIES = 32`，超界或 `remaining !== cnt*12` 整包拒絕（`lobby.ts`）。`SET_LOCAL_CHAR_TYPE` 的 `min(u8,2)` 未改，列為未證實 | e2e `ROOM_QUICK_ACCESSORY_SYNC`（50 筆整包丟棄不轉送、32 筆照常轉送，`check` 驗證）；`SET_LOCAL_CHAR_TYPE` 尚無測試 |
 
 ## 2. 已實作、前幾輪完成（摘要）
 
@@ -189,7 +190,7 @@
 | `buildS2C205DynMapInfo` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | 動態地圖資料（fxdynmapinfo.ssd）：伺服器不提供此資產，無權威來源 |
 | `buildS2C206StageClearScriptSync` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | 關卡／怪物腳本：伺服器不執行關卡腳本，僅驗證範圍 |
 | `buildS2C249ChatNop` | 規格列為忽略／NOP | 規格：忽略 / NOP，不需送出 |
-| `buildS2C14PingReply` | 觸發條件未證實（不盲送） | 心跳 Ping 回應（規格）；伺服器回應 C2S 14 使用 S2C 18，S2C 14 的主動發送條件未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C14PingReply` | 觸發條件未證實（不盲送） | 心跳 Ping 回應（規格）；伺服器回應 C2S 14 使用 S2C 18，S2C 14 的主動發送條件未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 【第十四輪查證】處理端未定位：反編譯中 `case 14` 僅見於階段／狀態列舉（如 `sub_538B12` 的 S2C 204 結果碼），無 `sub_697510(...) == 14` 的 opcode 分派。builder 為 `u32 tick`，規格寫 `u32 timestamp 或 0 bytes`，兩者不一致；未解，不送。 |
 | `buildS2C15GuildUserOnly` | 觸發條件未證實（不盲送） | GuildUserOnly 警告對話框（0 bytes）：觸發條件未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
 | `buildS2C22ChannelNotice` | 觸發條件未證實（不盲送） | 密語／廣播結果（kind 0/1）：密語錯誤目前以 S2C 49 回應，本封包觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 【逐行核對】反編譯 `CStage::sub_4BB98F`：`kind==0` 讀字串；`kind==1` 讀 `u32`（斷線警示）；builder 相符。規格原文寫「`str msg` 於兩種 kind 皆有」已更正。觸發仍未證實。 |
 | `buildS2C27EventFlagNotice` | 觸發條件未證實（不盲送） | 活動旗標通知：無對應活動系統，觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
@@ -202,25 +203,25 @@
 | `buildS2C63DefaultItemTable` | 觸發條件未證實（不盲送） | 商城預設道具表：UI 頁面資料，觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
 | `buildS2C67RoomEnterCancel` | 觸發條件未證實（不盲送） | 取消或無法進入房間（0 bytes）：伺服器目前以其他錯誤路徑處理，本封包觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
 | `buildS2C75UserRefreshTrigger` | 觸發條件未證實（不盲送） | 觸發客戶端 CUser 刷新並回送 C2S 9/83：伺服器需要刷新的時機未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
-| `buildS2C76ChannelVersionCheck` | 觸發條件未證實（不盲送） | 頻道版本檢查（channel2 ssd）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C76ChannelVersionCheck` | 觸發條件未證實（不盲送） | 頻道版本檢查（channel2 ssd）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 【第十四輪查證】版型不符（✗）：`sub_4B945F` 先讀 `u32 check_val`，相符時經 `sub_5D42CF`→`sub_5D3E91` 再讀 `u8 flag`，flag≠0 才讀 SmartStream。builder 只寫 `u32`，不符，**不可送**，須先修正版型（PROTOCOL_SPEC 第 475 列已記錄）。 |
 | `buildS2C78PresetNameList` | 觸發條件未證實（不盲送） | 預設名稱列表：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
 | `buildS2C87GuildTeamScores` | 觸發條件未證實（不盲送） | 公會戰隊伍積分（CPrepareStageGuild）：未確認積分來源，觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
 | `buildS2C89VipPassHours` | 觸發條件未證實（不盲送） | 單一 slot 的 VIP 時數更新：VIP 時數已由 S2C 19 欄位承載，本封包觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
 | `buildS2C123StageSlotFlags` | 觸發條件未證實（不盲送） | 場內 slot 旗標表：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
 | `buildS2C124StartRestriction` | 觸發條件未證實（不盲送） | 開局資格錯誤（InvalidRoomMaster / InvalidGachapon / InvalidTMItem）：伺服器只檢查 S2C 117 與 S2C 112，gachapon／TM 資格規則未定義，見 OPEN_ITEMS 9 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
-| `buildS2C131Event2004Notice` | 觸發條件未證實（不盲送） | Event2004 通知：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C131Event2004Notice` | 觸發條件未證實（不盲送） | Event2004 通知：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 【第十四輪查證】讀取序列已確認：`CEvent2004Component::sub_4FF201` 以 `sub_697510 == 131` 過濾後呼叫 `sub_4FF169`，該函式以 `sub_698290` 讀一個字串（即 `str char_id`），與 builder 相符。接收後與 `j[153..160]`（8 個字串）比對，相符時設定 `this[26+k]=1`。這 8 個目標字串來源未追，觸發條件仍未證實。 |
 | `buildS2C133SessionSlotPairs` | 觸發條件未證實（不盲送） | 8 組 session slot 配對：伺服器以既有封包同步，本封包觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
-| `buildS2C134SessionState` | 觸發條件未證實（不盲送） | session 狀態（u8）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C134SessionState` | 觸發條件未證實（不盲送） | session 狀態（u8）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 【第十四輪查證】處理端未定位：反編譯中沒有 `case 134:` 標籤。`0x86` 只出現在 `sub_72D240` 的範圍分派（`0x6E..0x10D` 連續區段），該 switch 來源未確認為 opcode 分派，不能視為 S2C 134 處理端。規格 `CSessionStage` L165454 的 `u8 val` 未與 builder `u8 state` 的命名統一，未解。 |
 | `buildS2C186PermPair` | 觸發條件未證實（不盲送） | 權限 ID 同步（perm_a, perm_b）：GM 權限已由 S2C 4 / 19 / 50 送出，本封包觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
 | `buildS2C187SessionSlotActive` | 觸發條件未證實（不盲送） | session slot 啟用（u8）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
-| `buildS2C188ItemStatTable` | 觸發條件未證實（不盲送） | 道具狀態表：伺服器以 S2C 194 同步背包，本表觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C188ItemStatTable` | 觸發條件未證實（不盲送） | 道具狀態表：伺服器以 S2C 194 同步背包，本表觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 【第十四輪定論】版型一致：`sub_5953FE` 以 `sub_6974B0`（回傳 `char`，即 u8）讀外層人數 N，每人以 `sub_697580`（回傳 `unsigned int`，即 u32）讀項目數 M，再以 `sub_594ECF` 讀項目（`u32, u8, u32, STR, 8 raw FILETIME, u32, u8`）。builder `buildS2C188ItemStatTable` 的 `u8 players / u32 items / writeInventoryItem` 與之相符。分類仍為觸發未證實，不送。 |
 | `buildS2C196CharEquipLookup` | 觸發條件未證實（不盲送） | 角色／裝備同步表：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
-| `buildS2C201ShopPopupNotice` | 觸發條件未證實（不盲送） | 商城彈窗提示（op, a, b）：商城結果目前以 S2C 198 status 表達，op 語意未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C201ShopPopupNotice` | 觸發條件未證實（不盲送） | 商城彈窗提示（op, a, b）：商城結果目前以 S2C 198 status 表達，op 語意未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 【第十四輪查證】版型一致（前一輪已核對）；`case 201` 在 `sub_5954D2` 是結果碼分支，非獨立 opcode 分派，觸發條件仍未證實。 |
 | `buildS2C202ShopMyPageStatus` | 觸發條件未證實（不盲送） | 商城我的頁面狀態：UI 頁面資料，觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 【逐行核對】處理端為 `sub_547038`（非規格所寫的分派器 `sub_549E03`）：`kind==2` 讀兩個 `u32`，其餘無欄位；builder 相符。觸發仍未證實。 |
 | `buildS2C215RemoveCartItem` | 觸發條件未證實（不盲送） | 待結帳購物車移除：伺服器採單次結帳（C2S 288），未見待結帳購物車狀態 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
 | `buildS2C226ZzangNotice` | 觸發條件未證實（不盲送） | 聊天公告（zzang）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
-| `buildS2C227ZzangError` | 觸發條件未證實（不盲送） | 聊天錯誤（zzang）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
-| `buildS2C228ChatNotice` | 觸發條件未證實（不盲送） | 聊天公告：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C227ZzangError` | 觸發條件未證實（不盲送） | 聊天錯誤（zzang）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 【第十四輪查證】版型一致（前一輪已核對）；227 與 226、228 同屬分組列，獨立處理端未定位，觸發條件仍未證實。 |
+| `buildS2C228ChatNotice` | 觸發條件未證實（不盲送） | 聊天公告：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 【第十四輪查證】版型一致（前一輪已核對）；228 與 226、227 同屬分組列，獨立處理端未定位，觸發條件仍未證實。 |
 | `buildS2C232PermPair` | 觸發條件未證實（不盲送） | 權限 ID 同步（另一路徑）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
 | `buildS2C233SchoolZzangNotice` | 觸發條件未證實（不盲送） | 學校公告：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
 | `buildS2C234ChatStatus234` | 觸發條件未證實（不盲送） | 聊天狀態（nick, status）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |

@@ -480,7 +480,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`123`** | `sub_4B956B` | `u8 cnt`, `cnt * [ u8 slot, u8 val ]` |
 | **`185`** | `vtable[+296]` (`sub_4BC508`) | 帳號/發言限制通知：`u16 restrict_type, u8 days`（`days=0` -> `UserRestrictEternal%d`，非 0 -> `UserRestrict%d`） |
 | **`186`** | `sub_4B93FD` | 權限 ID 同步 (`sub_5ED36F`)：`u32 perm_a, u32 perm_b` |
-| **`188`** | `sub_4B9DAB` -> `sub_5953FE` | 道具狀態更新表：`u8 player_cnt`, `player_cnt * [ u32 item_cnt, item_cnt * InventoryItem(sub_594ECF) ]` |
+| **`188`** | `sub_4B9DAB` -> `sub_5953FE` | 道具狀態更新表：`u8 player_cnt`, `player_cnt * [ u32 item_cnt, item_cnt * InventoryItem(sub_594ECF) ]` | 第十四輪已核對：`sub_6974B0`（u8）、`sub_697580`（u32）與 builder 一致，版型定論相符。
 | **`189`** | `sub_49E093` | 動態圖片表：`u8 has_data`，若 `!=0`：`smart` -> 寫入 `fxdynimginfo.ssd` |
 | **`193`** | `sub_4B95B0` -> `sub_593FF6` | 商城目錄同步：`smart` -> `fxstock.ini`（每筆依 `sub_588ED2` 為 `u32 sn, u8 kind, str name, u16 tab, u16 subtab, u32 item_id, u32 qty_or_days, str desc, u32 lucci, u32 cash, u16 +176, u8 pay_type, u16*3, u32 stock_flag, u8 +248, u8 +260, u32 +272, u16 +284, u32 sale_flags(+296)`） |
 | **`194`** | `sub_4B963E` -> `sub_595272` | 道具欄同步：`u8 player_cnt`, `player_cnt * [ u32 item_cnt, item_cnt * InventoryItem(sub_594ECF) ]` |

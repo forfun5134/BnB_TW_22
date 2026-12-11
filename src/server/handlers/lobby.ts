@@ -44,6 +44,9 @@ import type { RoomState } from "../types.ts";
 import { type RouterRuntime, toStageId } from "./context.ts";
 import { executeGmCommand } from "./shop.ts";
 
+/** Local per-packet cap for ROOM_QUICK_ACCESSORY_SYNC entries (not a client-side maximum; see OPEN_ITEMS 1.43). */
+const MAX_QUICK_ACCESSORY_ENTRIES = 32;
+
 const LOBBY_ACTIVITY_OPS = new Set<number>([
   C2S_OP.GLOBAL_OR_COMMAND_CHAT,
   C2S_OP.STAGE_CHAT,
@@ -684,9 +687,12 @@ export function handleLobbyPacket(rt: RouterRuntime, session: ClientSession, op:
       const rm = rt.ctx.rooms.getRoomForSession(session, session.roomSn);
       if (!rm) return true;
       const localIdx = r.u8();
-      const cnt = Math.min(r.u16(), 32);
+      const cnt = r.u16();
+      // CA.exe sub_4B24F6 writes `u16 (bytes / 12)` with no fixed maximum; MAX_QUICK_ACCESSORY_ENTRIES is a
+      // local cap. An over-cap or length-mismatched packet is dropped whole, never applied as a truncated prefix.
+      if (cnt > MAX_QUICK_ACCESSORY_ENTRIES || r.remaining !== cnt * 12) return true;
       const items: Array<[number, number, number]> = [];
-      for (let i = 0; i < cnt && r.remaining >= 12; i++) {
+      for (let i = 0; i < cnt; i++) {
         items.push([r.u32(), r.u32(), r.u32()]);
       }
       const targetSlot = rt.resolveRoomSlot(rm, session, localIdx);

@@ -14533,7 +14533,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         expect(badGrant.status).toBe(400);
       }
 
-      // 4. SET_LOCAL_CHAR_TYPE bounds, ROOM_QUICK_ACCESSORY_SYNC 32-item cap, & busy-caller Exchange invite guard
+      // 4. SET_LOCAL_CHAR_TYPE bounds, ROOM_QUICK_ACCESSORY_SYNC 32-item cap (over-cap dropped whole), & busy-caller Exchange invite guard
       cHost = (await enterChannelClient(ports.gamePort, [{ charId: hostCh.char_id, charSn: hostCh.sn }])).client;
       cGuest = (await enterChannelClient(ports.gamePort, [{ charId: guestCh.char_id, charSn: guestCh.sn }])).client;
       await cHost.waitForOpcode(S2C_OP.LOBBY_OR_SHOP_READY_SYNC);
@@ -14559,10 +14559,17 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       cGuest.send(PacketWriter.base(C2S_OP.JOIN_ROOM, 2).u16(rmIdx).u32(rmSn).str(""));
       await cGuest.waitForOpcode(S2C_OP.JOIN_ROOM_RESULT);
 
+      // Over-cap (50 > 32) is dropped whole: no truncated prefix is relayed.
       const bigAcc = PacketWriter.base(C2S_OP.ROOM_QUICK_ACCESSORY_SYNC, 2).u8(0).u16(50);
       for (let i = 0; i < 50; i++) bigAcc.u32(i + 1).u32(0).u32(0);
       cGuest.drainQueue();
       cHost.send(bigAcc);
+      await Bun.sleep(100);
+      expect(cGuest.drainQueue().some((f) => f.opcode === S2C_OP.ROOM_QUICK_ACCESSORY_LIST)).toBe(false);
+      // Exactly 32 entries is relayed with count 32.
+      const acc32 = PacketWriter.base(C2S_OP.ROOM_QUICK_ACCESSORY_SYNC, 2).u8(0).u16(32);
+      for (let i = 0; i < 32; i++) acc32.u32(i + 1).u32(0).u32(0);
+      cHost.send(acc32);
       const r121 = new PacketReader((await cGuest.waitForOpcode(S2C_OP.ROOM_QUICK_ACCESSORY_LIST)).payload, 3);
       r121.u16(); r121.u8();
       expect(r121.u16()).toBe(32);
