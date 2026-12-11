@@ -1188,8 +1188,11 @@ export function handleGamePacket(
       if (!rm) return true;
       const localSlot = r.u8();
       const itemIdx = r.u8();
-      r.u8(); // gy
-      r.u8(); // gx
+      // CA.exe `sub_4E8A8A` (C2S 142) sends `gy` = row and `gx` = col from the client's 13x15 tile grid
+      // (`sub_4E154E` scans this+19133 rows × this+19130 cols). Off-board coordinates cannot come from a real client.
+      const gy = r.u8();
+      const gx = r.u8();
+      if (gy >= TILE_BOARD_ROWS || gx >= TILE_BOARD_COLS) return true;
       // A pickup must refer to an item registered from the Fx map table or an in-match spawn; do not
       // reinterpret an unrecognized client index as item kind 1 and rebroadcast a fabricated pickup.
       const itemKind = rm.itemKindByIdx?.get(itemIdx);

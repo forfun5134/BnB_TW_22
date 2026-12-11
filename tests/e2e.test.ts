@@ -4724,6 +4724,12 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       const r180 = new PacketReader(s180.payload, 3);
       expect([r180.u16(), r180.u8(), r180.u8(), r180.u8(), r180.u8()]).toEqual([180, 125, 5, 6, 7]);
 
+      // Off-board pickup coordinates (gy=13 is past the 13-row tile grid) are dropped without consuming the item.
+      cItem.drainQueue();
+      cItem.send(PacketWriter.base(C2S_OP.GAME_PICKUP_ITEM, 2).u8(0).u8(125).u8(13).u8(7));
+      await Bun.sleep(30);
+      expect(cItem.drainQueue().some((f) => f.opcode === S2C_OP.GAME_ITEM_PICKUP)).toBe(false);
+
       cItem.send(PacketWriter.base(C2S_OP.GAME_PICKUP_ITEM, 2).u8(0).u8(125).u8(6).u8(7));
       const s141Dyn = await cItem.waitForOpcode(S2C_OP.GAME_ITEM_PICKUP);
       const r141Dyn = new PacketReader(s141Dyn.payload, 3);
