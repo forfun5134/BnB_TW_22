@@ -14353,11 +14353,13 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       expect(oversizedBatchFrames.filter((frame) => dynamicSpawnOpcodes.has(frame.opcode)).map((frame) => frame.opcode)).toEqual([]);
       expect(Array.from(startedRoom.itemKindByIdx ?? [])).toEqual(itemTableBeforeTruncatedBatches);
 
-      // Out-of-bounds bomb (64,0) and item drops (70,70) are ignored while valid (2,3) broadcasts
+      // Out-of-bounds bomb (64,0), item drops (70,70), and mismatch sync (13,0) are ignored while valid (2,3) broadcasts
       c2.drainQueue();
       c1.send(PacketWriter.base(C2S_OP.GAME_PLACE_BOMB, 2).u8(0).u32(10).u8(64).u8(0).u8(1).u8(0));
       c1.send(PacketWriter.base(C2S_OP.GAME_SPAWN_DROPPED_ITEMS, 2).u8(1).u8(2).u8(70).u8(70));
       c1.send(PacketWriter.base(C2S_OP.GAME_ITEM_SYNC_MISMATCH, 2).u8(2).u8(70).u8(70));
+      // row 13 is one past the 13-row tile grid (CA.exe sub_58585E sends row, col from the 13x15 board).
+      c1.send(PacketWriter.base(C2S_OP.GAME_ITEM_SYNC_MISMATCH, 2).u8(2).u8(13).u8(0));
       c1.send(PacketWriter.base(C2S_OP.GAME_PLACE_BOMB, 2).u8(0).u32(11).u8(2).u8(3).u8(1).u8(0));
       const r138 = new PacketReader((await c2.waitForOpcode(S2C_OP.GAME_BOMB_PLACE)).payload, 3);
       expect([r138.u16(), r138.u8()]).toEqual([S2C_OP.GAME_BOMB_PLACE, 0]);

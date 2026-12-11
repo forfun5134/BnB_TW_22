@@ -155,7 +155,7 @@ export function buildS2C144Eliminate(
   killerSlot: number,
   tx = 0,
   ty = 0,
-  drops: Array<{ gx: number; gy: number; itemKind: number }> = [],
+  drops: Array<{ row: number; col: number; itemKind: number }> = [],
 ): PacketWriter {
   const w = PacketWriter.base(S2C_OP.GAME_PLAYER_EVENT)
     .u8((GAME_EVENT_SUB_OP.ELIMINATE << 4) | (victimSlot & 0x0f))
@@ -164,7 +164,8 @@ export function buildS2C144Eliminate(
     .u8(killerSlot & 0xff)
     .u8(wireCount(drops.length, 0xff, "drops.length"));
   for (const d of drops) {
-    w.u8(d.gx).u8(d.gy).u8(d.itemKind);
+    // CA.exe `sub_4E1424` writes each drop as (row, col, kind); the order must match the reader.
+    w.u8(d.row).u8(d.col).u8(d.itemKind);
   }
   return w;
 }

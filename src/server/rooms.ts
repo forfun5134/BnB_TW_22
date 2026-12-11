@@ -1593,7 +1593,7 @@ export class RoomManager {
     opts?: {
       tx?: number;
       ty?: number;
-      drops?: Array<{ gx: number; gy: number; itemKind: number }>;
+      drops?: Array<{ row: number; col: number; itemKind: number }>;
     },
   ): void {
     if (sess.roomSn === null) return;
@@ -1630,7 +1630,7 @@ export class RoomManager {
       killerSlot?: number;
       tx?: number;
       ty?: number;
-      drops?: Array<{ gx: number; gy: number; itemKind: number }>;
+      drops?: Array<{ row: number; col: number; itemKind: number }>;
     },
   ): void {
     const slot = rm.slots[victimSlot];

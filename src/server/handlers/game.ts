@@ -347,12 +347,13 @@ export function handleGamePacket(
         // Native `sub_4EE839` always writes 0xff here; ignore client-supplied kill credit.
         if (r.remaining >= 1) r.u8();
         const dropCnt = r.remaining >= 1 ? Math.min(r.u8(), 64) : 0;
-        const drops: Array<{ gx: number; gy: number; itemKind: number }> = [];
+        const drops: Array<{ row: number; col: number; itemKind: number }> = [];
         for (let i = 0; i < dropCnt && r.remaining >= 3; i++) {
-          const gx = r.u8();
-          const gy = r.u8();
+          // CA.exe `sub_4E1424` scans the 13x15 grid and writes (row, col, kind) per drop; a cell off the board is skipped.
+          const row = r.u8();
+          const col = r.u8();
           const itemKind = r.u8();
-          if (gx < 64 && gy < 64) drops.push({ gx, gy, itemKind });
+          if (row < TILE_BOARD_ROWS && col < TILE_BOARD_COLS) drops.push({ row, col, itemKind });
         }
         // The low nibble is the victim slot. Do not remap invalid or foreign targets to the sender.
         // RoomManager authorizes the target against this session (with the Practice AI exception).
@@ -805,20 +806,20 @@ export function handleGamePacket(
       if (r.remaining === 3) {
         // Real CA.exe `sub_58585E`: `{ u8 itemKind, u8 gy, u8 gx }` ("LucciPocketGold" drop on soul/NPC removal)
         const itemKind = r.u8();
-        const gy = r.u8();
-        const gx = r.u8();
+        const row = r.u8();
+        const col = r.u8();
         const rm = getActiveRoom(rt, session);
         if (
           rm &&
           itemKind !== 0xff &&
           isValidFxItemKind(rt, itemKind) &&
-          gy < 64 &&
-          gx < 64 &&
+          row < TILE_BOARD_ROWS &&
+          col < TILE_BOARD_COLS &&
           allowDynamicItemEvent(rt, session)
         ) {
           const itemIdx = rt.ctx.rooms.allocateDynamicItemIdx(rm, itemKind);
           if (itemIdx !== null) {
-            rt.ctx.rooms.broadcastRoom(rm, () => buildS2C180SpawnItem(itemIdx, itemKind, gy, gx));
+            rt.ctx.rooms.broadcastRoom(rm, () => buildS2C180SpawnItem(itemIdx, itemKind, row, col));
           }
         }
         return true;

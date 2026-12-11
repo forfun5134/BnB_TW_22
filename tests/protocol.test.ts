@@ -6003,7 +6003,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
 
     // 4. S2C 144 killerSlot=255 preserved intact alongside drop entries
     const r144 = new PacketReader(
-      packets.buildS2C144Eliminate(1, 255, 160, 200, [{ gx: 3, gy: 4, itemKind: 1 }]).toUint8Array(),
+      packets.buildS2C144Eliminate(1, 255, 160, 200, [{ row: 3, col: 4, itemKind: 1 }]).toUint8Array(),
       3,
     );
     expect([
