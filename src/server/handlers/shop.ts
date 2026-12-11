@@ -409,7 +409,8 @@ function handleShopBuy(rt: RouterRuntime, session: ClientSession, r: PacketReade
     targetChar = requestedChar;
     qtyOrPeriod = opt >= 2 ? opt : 1;
   } else if (r.remaining >= 8) {
-    // CA.exe sub_58B130 sends u32 itemId, u32 localSlot (0 or 1); synthetic clients may pass pack count >= 2
+    // CA.exe sub_58B130 writes two u32 values (item id, opt). Treating opt 0/1 as a local slot is server
+    // policy, not a verified native rule (OPEN_ITEMS 10.8); opt >= 2 is read as a quantity (10.5, 10.8).
     itemId = r.u32();
     const opt = r.u32();
     if (opt <= 1) {
