@@ -455,7 +455,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`12`** | `sub_5D4139` | `u16 cnt`, `cnt * [ u16 pop ]` |
 | **`13`** | `vtable[+192]` (`CStage::sub_4B96B1`) | 切換進入大廳 `CLobbyStage (11)`：`[feat 22: u8 flag]`（台版固定帶 `0`）-> `sub_5AAA5C(11)` |
 | **`33`** | `vtable[+228]` (`CGuildIconSocket`) | 公會徽章 `.i16` 原始資料 (`sub_59D0D4`)：`u32 guild_id, u16 icon_ver, u32 size, raw[size]` |
-| **`14`** | `vtable[+200]` | 心跳 Ping 回應（`u32 timestamp` 或 `0` bytes）。**處理端未定位**：CA.exe 中 `case 14` 僅見於 `sub_538B12`（S2C 204 的結果碼 `WrongCouponNo` 分支，非 opcode 分派）；以 vtable 位址查證前不得視為已核對 |
+| **`14`** | `vtable[+200]` | 心跳 Ping 回應（`u32 timestamp` 或 `0` bytes）。**處理端未定位**：CA.exe 中 `case 14` 僅見於 `sub_538B12`（S2C 204 的結果碼 `WrongCouponNo` 分支，非 opcode 分派）；以 vtable 位址查證前不得視為已核對。第十五輪：`CSessionStage::sub_4B7DF2` 與 `CChatStage::sub_4B0A63` 的分派未見 14；vtable `+200` 為多物件共用的通用虛擬呼叫，仍未對應到具體處理端 |
 | **`16`** | `sub_4BB82A` | 進入現金商城 (`sub_5AAA5C(14)`)：`u8 local_slot, u8 level, u32 wp, u32 lucci, u32 fxstock_crc, u32 stringtable_crc, u32 packagemap_crc, str shop_notice`, `s32 emblem_cnt, emblem_cnt * [ u8 slot_idx, u32 emblem_id, str text ]` *(台版 `feat 23=0` 不寫尾端 `u8 has_qmark`)* |
 | **`17`** | `sub_4B96E5` | 強制返回登入 / 關閉連線 (`0` bytes) |
 | **`18`** | `L171223` + `vtable[+196]` | 保活 Pong 回應（回應 `C2S 14`）：`u32 time_lo, u32 seq` |
@@ -472,7 +472,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`66`** | `sub_4A51B5` | 好友 / 公會成員分頁名單 (`CLobbyStage` `LB_Bt_Guild`，每頁上限 11 筆)：`u16 page_offset, u8 cnt`, `cnt * UserSimpleInfo(sub_4A4FBD)` |
 | **`69`** | `sub_4A5114` | 全部線上玩家分頁名單 (`CLobbyStage` `LB_Bt_All`，每頁上限 11 筆)：`u16 page_offset, u8 cnt`, `cnt * UserSimpleInfo(sub_4A4FBD)` |
 | **`75`** | `sub_4B94A6` | 觸發 `CUser` 刷新（`u32 cnt, cnt*[u32, str]`，並送 `C2S 9` & `83`） |
-| **`76`** | `sub_4B945F` | `u32 check_val`（驗證 `channel2_??.ssd` 版本同步）；**版本相符時**再讀 `u8 flag`（`sub_5D3E91`），flag≠0 才讀 SmartStream。`buildS2C76ChannelVersionCheck(v, matchedFlag?)` 於相符路徑需傳入 flag |
+| **`76`** | `sub_4B945F` | `u32 check_val`（驗證 `channel2_??.ssd` 版本同步）；**版本相符時**再讀 `u8 flag`（`sub_5D3E91`），flag≠0 才讀 SmartStream。`buildS2C76ChannelVersionCheck(v, matchedFlag?)`：不傳 flag = 不相符路徑（僅 u32）；`flag=0` = 相符路徑（u32 + u8 0）；`flag≠0` 需 SmartStream，builder 拒絕（`RangeError`）。由 `tests/s2c-76.test.ts` 守門 |
 | **`78`** | `sub_4B990D` -> `sub_5935DC` | `u32 cnt`, `cnt * [ u8 flag, u32 val, str name ]` |
 | **`89`** | `sub_4B992F` | `u8 local_slot, u32 vip_hours` (`sub_5ED327`) |
 | **`99`** | `sub_4B9D81` | `u16 code`（`11` -> 觸發 `C2S 78` 離開房間/程式） |
@@ -577,7 +577,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`121`** | `CChattingStage` / `Prepare` | `sub_4B4780` -> `sub_4B4722` | 房內快速欄位裝備表：`u8 slot, u16 cnt, cnt * [ u32 a, u32 b, u32 c ]` |
 | **`124`** | `CPrepareStage` | `sub_4D645F` | 開局資格檢核錯誤：`u8 code`（`0`=無, `1`=`InvalidRoomMaster`, `2`=`InvalidGachapon`, `3`=`InvalidTMItem`） |
 | **`133`** | `CSessionStage` | `sub_4B722D` | `8 * [ u8 a, u8 b ]` |
-| **`134`** | `CSessionStage` | `L165454` | `u8 val` |
+| **`134`** | `CSessionStage` | `sub_4B7DF2`（L165404 分派，`v3-134==0`） | `u8 val`，寫入共享旗標 `j[2014]`（非零時顯示字串 25／37 提示，L186487／L188695）。**第十五輪已定位接收端**；伺服器送出時機未證實，builder 不送 |
 | **`165`** | `CPrepareStage` | `sub_4D2C53` | 房內快速裝備同步：`u8 slot, u16 item_id, u16 qty` |
 | **`184`** | `Chatting`/`Prepare` | `sub_4B2BF3` / `sub_4D6E1B` | 房間管理員控制訊息：`u8 code` (`AdminControlRoom%d`) |
 | **`187`** | `CSessionStage` | `sub_4B72A9` | `u8 slot` |
@@ -752,7 +752,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`70`** | Primary | `sub_4ABBDE / 4AF840` | 1:1 交易邀請/接受/拒絕：`u8 action(0\|1\|2), str target_id` |
 | **`71`** | Primary | `sub_4A63C9` | 頻道聊天 / 密語開關切換：`u8 enabled`（`0`=拒收私訊 `S2C 24`、`1`=允許） |
 | **`72`** | Primary | `sub_4A3E36` | 發送大聲公 (`-> S2C 77`，客戶端隨後補送 `C2S 16` 回顯聊天室)：`u8 local_slot, u8 speaker_type, str text`。本伺服器要求 local slot 對應有效 `session.localChars`，且該角色持有可消耗的大聲公道具；無效 slot／消耗失敗均不廣播，這是本專案授權政策。 |
-| **`73`** | Primary | `sub_4BABFF / 547280` | 切換本地角色類型：`u8 cnt, cnt * u8 char_type`（若角色位於 `WAITING` 待機室內，同步更新格位並廣播 `S2C 106`） |
+| **`73`** | Primary | `sub_4BABFF / 547280` | 切換本地角色類型：`u8 cnt, cnt * u8 char_type`（若角色位於 `WAITING` 待機室內，同步更新格位並廣播 `S2C 106`）。**本專案**：`cnt` 須為 1..`MAX_LOCAL_CHARS_PER_SESSION`（2，雙開）且 payload 長度精確等於 `cnt`，否則整包拒絕（不截斷）；`char_type>12` 單筆略過。客戶端 `sub_4BABFF` 送出數量即本地角色數，值經 `& 7` 遮罩 |
 | **`74`** | Primary | `sub_5ED25A` | 同步 `"ReceivePremium"` 道具狀態：`u32 local_slot, u32 has_premium`（`sub_5ED25A` 寫兩個 dword；CA.exe `CStage::sub_4B9D05` 以兩次 `sub_697580` 讀取）。本伺服器只將 slot `0/1` 的 client claim 暫存於該連線並回送 `S2C 235`；不作伺服器 entitlement／購買授權，也不影響登入 premium 欄位。 |
 | **`75`** | Primary | `sub_4CAC9F / 4CB60D / 4CC28E / 4CD379` | **建立房間**：任務 (`sub_4CD379`) 送 `str title, str pw, u8 manner, u8 cnt, cnt*u8, u8 mode(0\|10..14), u32 rule_flags`（`manner` 持久化並透過 `S2C 153` 帶回待機室）；交換/階級 (`sub_4CB60D`) 送 `str title, str pw, u8 n2(0..3), u8 cnt, cnt*u8, u32 rule_flags`；一般 (`sub_4CAC9F`) 送 `u8 has_pw(0\|1), str title, [pw], u8 cnt, cnt*u8, [u8 item_opt]` |
 | **`76`** | Primary | `sub_4C4D93 / 4C7D37` | **加入房間**：`u16 room_id, u32 game_sn, (TW u8 has_pw: 1+str pw \| 0), u8 cnt, cnt * [ u8 flag ]` |

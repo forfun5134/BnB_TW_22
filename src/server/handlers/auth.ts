@@ -58,7 +58,13 @@ import {
 } from "../packets.ts";
 import { toSessionAccount, type ClientSession } from "../session.ts";
 import { type RouterRuntime, toStageId } from "./context.ts";
-import { MAX_ACCOUNT_NAME_CHARS, MAX_GI_TOKEN_CHARS, MAX_INTEGRITY_PROBE_STR_BYTES, MAX_PASSWORD_CHARS } from "../../limits";
+import {
+  MAX_ACCOUNT_NAME_CHARS,
+  MAX_GI_TOKEN_CHARS,
+  MAX_INTEGRITY_PROBE_STR_BYTES,
+  MAX_LOCAL_CHARS_PER_SESSION,
+  MAX_PASSWORD_CHARS,
+} from "../../limits";
 
 const PENDING_FORCE_LOGIN_HMAC_KEY = randomBytes(32);
 const MAX_CRASH_DUMP_ACK_OFFSET = 0xffff_ffff; // S2C 9 carries the cumulative next offset as u32.
@@ -415,7 +421,7 @@ function handleLoginAuth(rt: RouterRuntime, session: ClientSession, r: PacketRea
   }
 
   const cnt = r.u8();
-  if (cnt < 1 || cnt > 2) {
+  if (cnt < 1 || cnt > MAX_LOCAL_CHARS_PER_SESSION) {
     session.sendPacket(buildS2C4LoginFailure(LOGIN_RESULT.NOT_REGISTERED));
     return;
   }
@@ -611,7 +617,7 @@ function handleChannelEnter(rt: RouterRuntime, session: ClientSession, r: Packet
     return;
   }
   const cnt = r.u8();
-  if (cnt < 1 || cnt > 2) {
+  if (cnt < 1 || cnt > MAX_LOCAL_CHARS_PER_SESSION) {
     session.sendPacket(buildS2C32ChannelError("ErrChannelAuth"));
     return;
   }

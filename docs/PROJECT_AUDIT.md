@@ -338,3 +338,14 @@
 - **更正**：本節上方「交易側容量來源仍未定位，20 維持伺服器政策」不正確。`CExchangeStage` 的交易側為 2 個 `CStockContainerView`（`this+3719`，元素建構子以 4 建立容器），容量為 **4**。
 - **實際協定缺陷（已修正）**：伺服器允許每側 20 筆並轉送給夥伴；客戶端 `sub_55D805` 在數量超過 4 時清空容器且不讀取後續條目，造成封包錯位。修正：`EXCHANGE_SIDE_CAPACITY = 4`，超過即拒絕（OPEN_ITEMS 1.42，`tests/exchange-capacity.test.ts`）。
 - **未解**：道具座標 `gx/gy` 的座標空間仍未定位（OPEN_ITEMS 7.24）。S2C 142 的來源結構寫入點未追蹤，不可據此改動 `<64`。
+
+**第十五輪（交叉盤點與實作）**
+- **C2S 73 `SET_LOCAL_CHAR_TYPE`**：原以 `min(u8, 2)` 靜默截斷。客戶端 `sub_4BABFF` 寫 `u8 count`（本地角色數）加 `count` 個 `u8`；登入 `cnt` 只接受 1..2。改為 `MAX_LOCAL_CHARS_PER_SESSION = 2`，數量超界或長度不符整包拒絕（OPEN_ITEMS 1.43）。
+- **UDP `legacyIpPortRelay` 預設不一致**（OPEN_ITEMS 1.44）：模組預設為開啟，與設定層預設 false 矛盾。改為 opt-in，依賴舊格式的測試明確傳入 `true`。
+- **S2C 76 builder**：`flag≠0` 需要 SmartStream（`sub_697660`），builder 未實作，現改為拒絕（`RangeError`），`flag=0` 與不相符路徑版型已對齊。由 `tests/s2c-76.test.ts` 守門。
+- **S2C 134 接收端定位**：`CSessionStage::sub_4B7DF2` 讀 u8 寫入共享旗標 `j[2014]`，觸發條件仍未證實，不送。
+- **S2C 14**：分派未見 14，vtable +200 為通用槽，仍未定位。
+- **未具名的本地上限具名化**（OPEN_ITEMS 7.25）：完整性警告上限、同步物件 owner 表、建房標題與密碼解析上限、S2C 20 筆數上限、完整性警告道具名長度。行為不變。
+- **測試更正**：兩個 UDP 測試檔的舊格式中繼測試明確啟用旗標；e2e 的「超界整包丟棄」取代「截斷轉送」斷言。
+- **驗證**：`run check` 373 pass、0 fail、exit 0（另有一次 Pass 44 因依賴預設值而失敗，已修正並重跑通過）。
+- **仍未完成**：S2C 14、S2C 142 `gx/gy` 座標來源、S2C 20 客戶端陣列長度、建房標題客戶端上限、relay_mode 官方值、以及第 3 節所列外部證據。

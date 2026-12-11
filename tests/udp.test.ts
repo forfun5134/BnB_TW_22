@@ -610,6 +610,7 @@ describe("UDP ingress, endpoint ownership and listener lifecycle", () => {
         bindHost: "127.0.0.1",
         probePort: 0,
         relayPort: 0,
+        legacyIpPortRelay: true,
         getSessions: () => sessions.values(),
         rooms,
         protection: { endpointRebindIdleMs: 80 },
@@ -1200,6 +1201,7 @@ describe("UDP ingress, endpoint ownership and listener lifecycle", () => {
         bindHost: "127.0.0.1",
         probePort: 0,
         relayPort: 0,
+        legacyIpPortRelay: true,
         getSessions: () => sessions.values(),
         rooms,
       });

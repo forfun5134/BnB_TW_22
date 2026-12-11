@@ -44,6 +44,10 @@ export const FALLBACK_FX_ITEM_KIND_COUNT = 131;
 const MAX_DYNAMIC_ITEM_SPAWN_BATCH_CELLS = 64;
 // C2S 138 count is a u8; cap fan-out per request as a local resource policy.
 const MAX_GAME_TILE_DESTROY_BATCH_COUNT = 64;
+/** 每房間同步物件 owner 表上限（本地記憶體政策；超過即忽略新建立的同步物件）。 */
+const MAX_SYNC_OBJECT_OWNERS_PER_ROOM = 512;
+/** GAME_INTEGRITY_WARNING_LOG 的道具名稱字串上限（位元組，本地解析政策）。 */
+const MAX_INTEGRITY_ITEM_NAME_BYTES = 64;
 
 const GAME_RELAY_RATE_LIMITED_OPS = new Set<number>([
   C2S_OP.GAME_PLACE_BOMB,
@@ -852,7 +856,7 @@ export function handleGamePacket(
     case C2S_OP.GAME_INTEGRITY_WARNING_LOG: {
       if (r.remaining >= 4) {
         const strLen = r.peekU16At(0);
-        if (strLen > 0 && strLen <= 64 && 2 + strLen + 2 === r.remaining) {
+        if (strLen > 0 && strLen <= MAX_INTEGRITY_ITEM_NAME_BYTES && 2 + strLen + 2 === r.remaining) {
           // Real CA.exe `sub_587967`: `{ str itemName ("Item/ItemGoldFlag"), u8 itemIdx, u8 itemKind }`
           const itemName = r.str();
           const itemIdx = r.u8();
@@ -1096,7 +1100,7 @@ export function handleGamePacket(
         rt.ctx.config.rateLimitWindows.gameWindowMs,
       )) return true;
       if (!rm.syncObjOwners) rm.syncObjOwners = new Map();
-      if (rm.syncObjOwners.size >= 512) return true;
+      if (rm.syncObjOwners.size >= MAX_SYNC_OBJECT_OWNERS_PER_ROOM) return true;
       const ownerSlot = session.roomSlot;
       if (ownerSlot === null) return true;
       const owner = rm.slots[ownerSlot];

@@ -132,6 +132,11 @@ function syncAvatarFlags(slot: RoomSlotState, isHost: boolean, readyOrStateBit: 
  */
 export const ROOM_PASSWORD_MAX_CHARS = 32;
 
+/** 每房間保留的完整性警告筆數（本地記憶體政策，最新在前）。 */
+export const MAX_INTEGRITY_WARNINGS_PER_ROOM = 100;
+/** 管理端／查詢預設回傳筆數（本地政策）。 */
+export const DEFAULT_INTEGRITY_WARNING_LIST_LIMIT = 50;
+
 /** Knuth 乘法雜湊常數（2^32 / φ）。roomKey 由伺服器本地產生、客戶端回傳；不是秘密，也不是認證 token。 */
 export const ROOM_KEY_HASH_MULTIPLIER = 2654435761;
 
@@ -191,8 +196,8 @@ export class RoomManager {
 
   addIntegrityWarning(entry: IntegrityWarningEntry): void {
     this.integrityWarnings.unshift(entry);
-    if (this.integrityWarnings.length > 100) {
-      this.integrityWarnings.length = 100;
+    if (this.integrityWarnings.length > MAX_INTEGRITY_WARNINGS_PER_ROOM) {
+      this.integrityWarnings.length = MAX_INTEGRITY_WARNINGS_PER_ROOM;
     }
   }
 
@@ -229,7 +234,7 @@ export class RoomManager {
     return true;
   }
 
-  listIntegrityWarnings(limit = 50): IntegrityWarningEntry[] {
+  listIntegrityWarnings(limit = DEFAULT_INTEGRITY_WARNING_LIST_LIMIT): IntegrityWarningEntry[] {
     return this.integrityWarnings.slice(0, Math.max(0, limit));
   }
 

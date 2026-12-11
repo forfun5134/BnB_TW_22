@@ -222,7 +222,7 @@ export async function startUdpServers(opts: {
   getSessions: () => Iterable<ClientSession>;
   rooms: RoomManager;
   protection?: Partial<UdpServerProtection>;
-  /** Accept the unverified `[u32 dst_ip][u32 dst_port]` relay header (default true; see PROTOCOL_SPEC 3.8). */
+  /** Accept the unverified `[u32 dst_ip][u32 dst_port]` relay header (default false, opt-in; see PROTOCOL_SPEC 3.8). */
   legacyIpPortRelay?: boolean;
 }): Promise<UdpEndpoints> {
   const protection: UdpServerProtection = {
@@ -1059,7 +1059,7 @@ export async function startUdpServers(opts: {
                   continue;
                 }
                 if (
-                  opts.legacyIpPortRelay !== false &&
+                  opts.legacyIpPortRelay === true &&
                   frame[0] !== MTUDP_CONTROL.PEER_RELAY_PREFIX &&
                   field1 > 0 &&
                   field1 <= 65535 &&

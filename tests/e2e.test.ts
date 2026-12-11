@@ -637,6 +637,12 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       loginClient.send(PacketWriter.base(C2S_OP.SET_LOCAL_CHAR_TYPE, 2).u8(1).u8(originalLoginCharType));
       await Bun.sleep(15);
       expect(server.store.getCharacterBySn(otherChar.sn)!.char_type).toBe(originalLoginCharType);
+      // Malformed C2S 73 (count/length mismatch, or count above the 2 local slots) is dropped whole, not truncated.
+      loginClient.send(PacketWriter.base(C2S_OP.SET_LOCAL_CHAR_TYPE, 2).u8(1).u8(6).u8(7));
+      loginClient.send(PacketWriter.base(C2S_OP.SET_LOCAL_CHAR_TYPE, 2).u8(2).u8(6));
+      loginClient.send(PacketWriter.base(C2S_OP.SET_LOCAL_CHAR_TYPE, 2).u8(3).u8(6).u8(6).u8(6));
+      await Bun.sleep(15);
+      expect(server.store.getCharacterBySn(otherChar.sn)!.char_type).toBe(originalLoginCharType);
 
       // Even the login listener cannot replace an already-authenticated session in place.
       for (const opcode of [C2S_OP.LOGIN_REQUEST, C2S_OP.CHANNEL_REAUTH_CREDENTIALS]) {

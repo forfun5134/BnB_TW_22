@@ -21,6 +21,7 @@ import {
   ROOM_MODE,
   STAGE_ID,
 } from "../../protocol/opcodes.ts";
+import { MAX_LOCAL_CHARS_PER_SESSION } from "../../limits.ts";
 import { encodeCP950 } from "../../protocol/cp950.ts";
 import { type PacketReader, readSystemTime } from "../../protocol/packet.ts";
 import { smartStreamVersion } from "../../protocol/smartstream.ts";
@@ -889,15 +890,17 @@ export function handleSocialPacket(rt: RouterRuntime, session: ClientSession, op
 
     case C2S_OP.SET_LOCAL_CHAR_TYPE: {
       if (!canUpdateLocalCharTypes(session)) return true;
-      if (r.remaining >= 1) {
-        const cnt = Math.min(r.u8(), 2);
-        for (let i = 0; i < cnt && r.remaining >= 1; i++) {
-          const charType = r.u8();
-          if (charType > 12) continue;
-          const ch = session.localChars[i];
-          if (!ch) continue;
-          rt.updateCharTypeAndSyncRoom(session, ch.sn, charType);
-        }
+      if (r.remaining < 1) return true;
+      // CA.exe sub_4BABFF writes `u8 count` (the local character count, sent only when non-zero) then exactly `count`
+      // bytes. An out-of-range count or a length mismatch is dropped whole, never applied as a truncated prefix.
+      const cnt = r.u8();
+      if (cnt < 1 || cnt > MAX_LOCAL_CHARS_PER_SESSION || r.remaining !== cnt) return true;
+      for (let i = 0; i < cnt; i++) {
+        const charType = r.u8();
+        if (charType > 12) continue;
+        const ch = session.localChars[i];
+        if (!ch) continue;
+        rt.updateCharTypeAndSyncRoom(session, ch.sn, charType);
       }
       return true;
     }

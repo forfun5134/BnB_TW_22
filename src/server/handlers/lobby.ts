@@ -46,6 +46,9 @@ import { executeGmCommand } from "./shop.ts";
 
 /** Local per-packet cap for ROOM_QUICK_ACCESSORY_SYNC entries (not a client-side maximum; see OPEN_ITEMS 1.43). */
 const MAX_QUICK_ACCESSORY_ENTRIES = 32;
+/** 建房封包標題／密碼的位元組解析上限（本地政策；密碼有效前 32 字元另見 rooms.ts）。 */
+const MAX_ROOM_TITLE_PARSE_BYTES = 120;
+const MAX_ROOM_PASSWORD_PARSE_BYTES = 64;
 
 const LOBBY_ACTIVITY_OPS = new Set<number>([
   C2S_OP.GLOBAL_OR_COMMAND_CHAT,
@@ -164,9 +167,9 @@ function handleCreateRoom(rt: RouterRuntime, session: ClientSession, r: PacketRe
   let isTitleFirst = false;
   if (rem >= 10) {
     const titleLenA = r.peekU16At(0);
-    if (titleLenA <= 120 && rem >= 4 + titleLenA + 2) {
+    if (titleLenA <= MAX_ROOM_TITLE_PARSE_BYTES && rem >= 4 + titleLenA + 2) {
       const pwLenA = r.peekU16At(2 + titleLenA);
-      if (pwLenA <= 64 && rem >= 4 + titleLenA + pwLenA + 2) {
+      if (pwLenA <= MAX_ROOM_PASSWORD_PARSE_BYTES && rem >= 4 + titleLenA + pwLenA + 2) {
         const subFlagA = r.peekU8At(4 + titleLenA + pwLenA);
         const cntA = r.peekU8At(4 + titleLenA + pwLenA + 1);
         const baseLen = 4 + titleLenA + pwLenA + 2 + cntA;

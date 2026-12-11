@@ -204,9 +204,12 @@ export function buildS2C19EnterSuccess(chars: CharacterRow[], account?: Pick<Acc
   return w;
 }
 
+/** S2C 20 的伺服器筆數上限（本地政策；客戶端固定陣列長度未證實，見 OPEN_ITEMS 7.25）。 */
+export const MAX_GUILD_ICON_SERVERS = 10;
+
 /** S2C 20 — Guild Icon Server Endpoints (`sub_4B9D2B`, raw network-order sin_addr IP + host-order port) */
 export function buildS2C20GuildIconServers(servers: Array<{ ipNet: number; port: number }>): PacketWriter {
-  const count = Math.min(10, servers.length);
+  const count = Math.min(MAX_GUILD_ICON_SERVERS, servers.length);
   const w = PacketWriter.base(S2C_OP.GUILD_ICON_SERVERS).u8(count);
   for (let i = 0; i < count; i++) {
     w.u32(servers[i]!.ipNet).u16(servers[i]!.port);
@@ -618,10 +621,18 @@ export function buildS2C75UserRefreshTrigger(entries: Array<{ id: number; val: s
  * 客戶端只在版本與本機相符時（`sub_4B945F` → `sub_5D42CF` → `sub_5D3E91`）再讀一個 u8 旗標；
  * 旗標非 0 才接著讀 SmartStream。`matchedFlag` 未提供時維持版本不符路徑的原格式（僅 u32）。
  */
+/**
+ * CA.exe `sub_4B945F`: `u32 version`; only when it equals the client's table value does the client read `u8 flag`
+ * (`sub_5D3E91`), and a non-zero flag is followed by a SmartStream (`sub_697660`). This builder does not encode that
+ * SmartStream, so a non-zero flag is refused instead of emitting a packet the client would misparse.
+ */
 export function buildS2C76ChannelVersionCheck(version: number, matchedFlag?: number): PacketWriter {
+  if (matchedFlag !== undefined && matchedFlag !== 0) {
+    throw new RangeError("S2C 76 matchedFlag != 0 requires a SmartStream payload (not implemented)");
+  }
   const w = PacketWriter.base(S2C_OP.CHANNEL_VERSION_CHECK).u32(version >>> 0);
   if (matchedFlag !== undefined) {
-    w.u8(matchedFlag & 0xff);
+    w.u8(0);
   }
   return w;
 }

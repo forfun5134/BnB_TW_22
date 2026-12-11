@@ -7376,6 +7376,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
         bindHost: "127.0.0.1",
         probePort: 0,
         relayPort: 0,
+        legacyIpPortRelay: true,
         getSessions: () => sessions.values(),
         rooms,
       });
