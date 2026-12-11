@@ -11,6 +11,7 @@ import {
 } from "../src/db/store.ts";
 import { GameServer } from "../src/server/app.ts";
 import { ADMIN_HTML } from "../src/server/adminHtml.ts";
+import { MAX_NOTICE_ID_CHARS, MAX_NOTICE_ID_LIST_ENTRIES } from "../src/server/packets/auth.ts";
 import { DEFAULT_COUPON_DAYS, DEFAULT_COUPON_MAX_USES } from "../src/server/admin.ts";
 
 // Admin API ceilings and the admin page: each limit is either a setting (BNB_ADMIN_MAX_GRANT_DELTA) or a named constant
@@ -118,6 +119,15 @@ describe("admin limits: settings and HTTP behavior", () => {
   test("/api/grant qty uses the shop quantity ceiling", async () => {
     const { post, charId } = await startAdmin();
     expect((await post("/api/grant", { charId, itemId: 5001, qty: MAX_SHOP_ITEM_QTY + 1 })).status).toBe(400);
+  });
+
+  test("notice_ids rejects over-limit lists and over-long ids instead of silently truncating them", async () => {
+    const { post } = await startAdmin();
+    const over = Array.from({ length: MAX_NOTICE_ID_LIST_ENTRIES + 1 }, (_, i) => `u${i}`);
+    expect((await post("/api/notice_ids", { title: "t", ids: over })).status).toBe(400);
+    expect((await post("/api/notice_ids", { title: "t", ids: ["a".repeat(MAX_NOTICE_ID_CHARS + 1)] })).status).toBe(400);
+    expect((await post("/api/notice_ids", { title: "t", ids: over.slice(0, MAX_NOTICE_ID_LIST_ENTRIES) })).status).toBe(200);
+    expect((await post("/api/notice_ids", { title: "t", ids: ["a".repeat(MAX_NOTICE_ID_CHARS)] })).status).toBe(200);
   });
 
   test("numeric strings must be plain decimal digits; JSON numbers still work", async () => {

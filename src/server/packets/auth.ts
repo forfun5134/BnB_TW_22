@@ -417,8 +417,13 @@ export function buildS2C264SlotPercent(
 }
 
 /** S2C 267 — Game ID List Dialog (`sub_465521`: u8 found; if 1 -> u32 count, str title, count * str gameId) */
+/** 名單公告的條目上限（伺服器政策；S2C 267 計數為 u32，協定本身不限制）。管理 API 超限即拒絕，不截斷。 */
+export const MAX_NOTICE_ID_LIST_ENTRIES = 1024;
+/** 名單公告單一 ID 的字元上限（與角色 ID／暱稱上限 32 一致）。 */
+export const MAX_NOTICE_ID_CHARS = 32;
+
 export function buildS2C267NoticeIdList(title: string, ids: string[]): PacketWriter {
-  const capped = ids.slice(0, 1024);
+  const capped = ids.slice(0, MAX_NOTICE_ID_LIST_ENTRIES);
   if (capped.length === 0) {
     return PacketWriter.base(S2C_OP.NOTICE_STRING_LIST_267).u8(0);
   }

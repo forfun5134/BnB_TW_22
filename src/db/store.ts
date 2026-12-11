@@ -154,6 +154,9 @@ export interface CharacterRow {
   profile_public?: number;
 }
 
+/** 大聲公類型 1..5 額外消耗一個基礎大聲公（客戶端 `sub_4A3E36` 第 51 行）。 */
+export const MAX_SPEAKER_TYPE_WITH_BASE_TOKEN = 5;
+
 export interface InventoryRow {
   sn: number;
   char_sn: number;
@@ -2198,6 +2201,8 @@ export class GameStore {
   }
 
   consumeSpeakerItem(charSn: number, speakerType: number): boolean {
+    // 此處的 speaker_type 範圍與客戶端一致：CA.exe `sub_4A3E36` 第 51 行為 `(unsigned)(speaker_type - 1) <= 4`，
+    // 即 1..5 會在消耗指定大聲公之後，再消耗一個基礎大聲公（part_slot 0）。原先寫成 1..4，使類型 5 的道具數與客戶端不同步。
     const nowMs = Date.now();
     const tx = this.db.transaction(() => {
       const decRow = (row: InventoryRow) => {
@@ -2217,7 +2222,7 @@ export class GameStore {
         .get(charSn, nowMs, speakerType);
       if (typed) {
         decRow(typed);
-        if (speakerType >= 1 && speakerType <= 4) {
+        if (speakerType >= 1 && speakerType <= MAX_SPEAKER_TYPE_WITH_BASE_TOKEN) {
           const baseSpeaker = this.db
             .query<InventoryRow, [number, number]>(
               `SELECT inv.* FROM inventory inv

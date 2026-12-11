@@ -122,6 +122,17 @@ function syncAvatarFlags(slot: RoomSlotState, isHost: boolean, readyOrStateBit: 
  * relay socket (public IP + relay port) so relayed frames arrive from that source; the member's own TCP
  * address is never a relay destination. Returns the host-order IPv4 used by the S2C 135 peer table.
  */
+/**
+ * 房間密碼的唯一正規化規則（建立、更新、加入三處共用）。
+ * 上限維持歷史行為 32 字元（既有 "Pass 45" 測試鎖定）。客戶端實際輸入上限未證實（見 OPEN_ITEMS 7.19），
+ * 因此不改成其他數字。過去的缺陷是：建立與更新截為 32，但加入以未截斷輸入比對，超過 32 字元的密碼無法進房。
+ * 現在三處一律先截斷再比較，故只有前 32 字元有效。
+ */
+export const ROOM_PASSWORD_MAX_CHARS = 32;
+export function normalizeRoomPassword(password: string): string {
+  return password.slice(0, ROOM_PASSWORD_MAX_CHARS);
+}
+
 export function fallbackSlotEndpoint(
   serverIpHostOrder: number,
   relayPort: number,
@@ -533,7 +544,7 @@ export class RoomManager {
         ? rawMapId
         : DEFAULT_TW_MAP_ID;
     const cleanTitle = (opts.title || `${host.activeChar.nick}'s Room`).slice(0, 120);
-    const cleanPassword = opts.password.slice(0, 32);
+    const cleanPassword = normalizeRoomPassword(opts.password);
     const rm: RoomState = {
       roomSn,
       roomIdx,
@@ -614,7 +625,7 @@ export class RoomManager {
     if (!guest.activeChar || guest.roomSn !== null || !this.roomBelongsToSessionChannel(rm, guest)) {
       return { ok: false, err: 2 };
     }
-    if (rm.password.length > 0 && rm.password !== password) return { ok: false, err: 1 };
+    if (rm.password.length > 0 && rm.password !== normalizeRoomPassword(password)) return { ok: false, err: 1 };
     if (rm.stateFlag !== ROOM_STATE_FLAG.WAITING) return { ok: false, err: 2 };
 
     const joinChars = guest.activeChars;
@@ -1059,7 +1070,7 @@ export class RoomManager {
     if (!rm || rm.stateFlag !== ROOM_STATE_FLAG.WAITING || rm.hostSlot !== sess.roomSlot) return;
     const prevMode = rm.mode;
     if (opts.title.length > 0) rm.title = opts.title.slice(0, 120);
-    rm.password = opts.password.slice(0, 32);
+    rm.password = normalizeRoomPassword(opts.password);
     if (
       opts.mode !== undefined &&
       Number.isInteger(opts.mode) &&

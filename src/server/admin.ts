@@ -19,6 +19,7 @@ import {
 } from "../db/store.ts";
 import { STAGE_ID } from "../protocol/opcodes.ts";
 import { ADMIN_HTML } from "./adminHtml.ts";
+import { MAX_NOTICE_ID_CHARS, MAX_NOTICE_ID_LIST_ENTRIES } from "./packets/auth.ts";
 import { buildCatalogItemTemplates, buildShopCatalogBytes } from "./handlers/context.ts";
 import {
   buildS2C17ForceDisconnect,
@@ -404,9 +405,14 @@ export function startAdminServer(ctx: AdminContext): AdminServerHandle | null {
       case "/api/notice_ids": {
         const target = String(body.target ?? "").trim();
         const title = (String(body.title ?? "名單公告").trim() || "名單公告").slice(0, 120);
-        const ids = Array.isArray(body.ids)
-          ? body.ids.map((x) => String(x).trim().slice(0, 32)).filter(Boolean).slice(0, 1024)
-          : [];
+        const rawIds = Array.isArray(body.ids) ? body.ids.map((x) => String(x).trim()) : [];
+        if (rawIds.length > MAX_NOTICE_ID_LIST_ENTRIES) {
+          return json({ error: `ids must contain at most ${MAX_NOTICE_ID_LIST_ENTRIES} entries` }, 400);
+        }
+        if (rawIds.some((x) => x.length > MAX_NOTICE_ID_CHARS)) {
+          return json({ error: `each id must be at most ${MAX_NOTICE_ID_CHARS} characters` }, 400);
+        }
+        const ids = rawIds.filter(Boolean);
         let delivered = 0;
         for (const s of ctx.getAllSessions()) {
           if (s.closed || s.role !== "channel" || !s.activeChar) continue;

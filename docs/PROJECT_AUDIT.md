@@ -288,3 +288,15 @@
 - `tests/e2e.test.ts`：SimClient 對本地伺服器；不能替代 CA.exe 實機測試。
 - wire vectors：由本地反編譯推導，不是官方抓包。
 - 已有證據不能解決的項目應留在本文件，不用「全部完成／無疑慮」覆蓋。
+
+## 第十三輪第四回合：交叉盤點發現的缺陷（機械掃描＋反編譯核對）
+
+本輪以 `src/` 的數字字面值掃描（排除常數宣告、協定位移與註解；932 筆，其中 `fxidx`、`guildicon`、`smartstream`、`packet` 為二進位格式位移，不屬政策硬編碼）對照政策性檔案，逐一核對，發現並修正下列缺陷：
+
+1. **房間密碼截斷不一致**（`src/server/rooms.ts`）：建立與更新截為 32 字元，加入以未截斷輸入比對，超過 32 字元的密碼建房後無法進房。修正：`normalizeRoomPassword`（維持 32，既有測試鎖定；客戶端上限未證實）為三處唯一規則，先截斷再比較，只有前 32 字元有效。測試 `tests/room-password.test.ts`（4 pass；變異 2 fail）。原 OPEN_ITEMS 7.19 寫「密碼 ≤64」為誤記，已更正。
+2. **管理 `/api/notice_ids` 靜默截斷**（`src/server/admin.ts`）：超過 1024 筆或單筆超過 32 字元時靜默丟棄。修正：超限即 400，上限與封包建構器共用 `MAX_NOTICE_ID_LIST_ENTRIES`／`MAX_NOTICE_ID_CHARS`（`src/server/packets/auth.ts`）。測試補在 `tests/admin-limits.test.ts`（13 pass）。
+3. **大聲公類型範圍與客戶端不一致**（`src/db/store.ts`）：客戶端 `CStage` 的 `sub_4A3E36` 第 51 行為 `(unsigned)(speaker_type - 1) <= 4`，即 speaker_type 1..5 會額外扣基礎大聲公；伺服器原為 1..4，類型 5 的道具數與客戶端不同步。修正：`MAX_SPEAKER_TYPE_WITH_BASE_TOKEN = 5`。測試 `tests/speaker-consume.test.ts`（2 pass；變異 2 fail）。
+
+經核對**無誤**的項目：7.19 所列之 `game.ts` 座標 `<64`、批次 `cnt<=256`、`auth.ts` 帳號 `slen<=64`、`shop.ts` `rankFlag<=10`、`slot<=7`、`store.ts` 帳號 `<=32`／密碼 `<=64`、`lobby.ts` 標題 `<=120`（均與程式一致）；`charType > 12` 與規格 S2C 19 的 `char_type(12=隨機)` 一致。
+
+**仍未解**：本輪只覆蓋 `src/` 的數字字面值與 7 個政策檔案；`game.ts`、`handlers/*.ts` 中其餘的 wire 解析上限（大量 `r.remaining` 判斷）未逐一與反編譯讀取順序核對；第 9 節 35 個 builder 的處理端讀取順序仍未核對（見 OPEN_ITEMS 第 9 節）；第 3 節的外部證據阻擋項不因本輪而改變。

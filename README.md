@@ -296,7 +296,7 @@ UDP 的 ICMP 拒絕（目的埠已關閉）以 socket 錯誤回報，伺服器�
   - `/api/broadcast` — 發送全頻道系統黃字、大聲公、橫幅、官方廣播或聊天區通知（`style: "system" | "speaker" | "banner" | "admin122" | "slot120"`）
   - `/api/event_notice` — 發送大廳活動彈窗通知與預覽道具清單（`S2C 29`: `title`, `body`, `itemIds`）
   - `/api/slot_percent` — 推播格位活動/網咖加成百分比與聊天框公告（`S2C 264`: `slot`, `percent`, `message`）；`slot` 與 `percent` 必填，明確 `0` 分別代表第一欄與 0%。
-  - `/api/notice_ids` — 推播大廳得獎/通知角色 ID 清單彈窗（`S2C 267`: `title`, `ids`）
+  - `/api/notice_ids` — 推播大廳得獎/通知角色 ID 清單彈窗（`S2C 267`: `title`, `ids`）；`ids` 最多 1024 筆、每筆最多 32 字元，超過即回 400（不截斷）
   - `/api/rank` — 設定角色階級/等級並推送天梯升降階通知（`S2C 241`: `charId`, `rankFlag`, `level`）；`rankFlag` 為 `0..10`，`level` 可省略、若提供須為 `1..255`（超出即 400，不再靜默截斷）。GM 聊天指令 `/rank <charId> <0..10> [level]` 採相同上限
   - `/api/grant` — 發放 Lucci、Cash 或道具給指定角色（會即時同步至線上 1P/2P 玩家；含道具時一併推送 `S2C 203` 增量通知）。單次 `|deltaLucci|`、`|deltaCash|` 上限為 `BNB_ADMIN_MAX_GRANT_DELTA`（預設 `100000000`，範圍 `1..4294967295`）；道具數量上限為 `MAX_SHOP_ITEM_QTY`；背包滿時回 `409` 且不扣款
   - `/api/kick` — 發送乾淨離線通知（`S2C 17`）並強制中斷指定玩家連線
