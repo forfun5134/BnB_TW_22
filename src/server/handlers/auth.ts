@@ -1,0 +1,1186 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { ipv4ToUint32, ipv4ToUint32Net, normalizeC2S5ChannelType, resolveChannelEntries } from "../../config.ts";
+import type { AccountRow, CharacterRow } from "../../db/store.ts";
+import { SOCKET_CONSTANTS } from "../../protocol/cipher.ts";
+import { buildGuildIconI16 } from "../../protocol/guildicon.ts";
+import {
+  AUTH_FLAG_MASK,
+  C2S_OP,
+  CHANNEL_TYPE,
+  CHECK_ID_RESULT,
+  EXCHANGE_ACTION,
+  LOGIN_RESULT,
+  PASSWORD_CHANGE_RESULT,
+  PASSWORD_RECOVERY_RESULT,
+  REDIRECT_STATUS,
+  REGISTER_CHECK_SLOT,
+  REGISTER_RESULT,
+  S2C_OP,
+  SLOT_LEAVE_REASON,
+  SSN_CHECK_RESULT,
+  STAGE_ID,
+  STAGE_TRANSITION_TARGET,
+} from "../../protocol/opcodes.ts";
+import { type PacketReader, PacketWriter } from "../../protocol/packet.ts";
+import { smartStreamVersion } from "../../protocol/smartstream.ts";
+import {
+  buildS2C1MultiSvr,
+  buildS2C2SysStrings,
+  buildS2C4LoginFailure,
+  buildS2C4LoginSuccess,
+  buildS2C7Redirect,
+  buildS2C9CrashDumpAck,
+  buildS2C10ChannelList,
+  buildS2C11LoginNotice,
+  buildS2C12ChannelUsers,
+  buildS2C13EnterLobby,
+  buildS2C17ForceDisconnect,
+  buildS2C18Keepalive,
+  buildS2C19EnterSuccess,
+  buildS2C20GuildIconServers,
+  buildS2C32ChannelError,
+  buildS2C33GuildIconData,
+  buildS2C34PasswordChange,
+  buildS2C48ShopRedirect,
+  buildS2C50PermissionTable,
+  buildS2C53CurseFilter,
+  buildS2C61PasswordRecovery,
+  buildS2C62SsnResult,
+  buildS2C189DynImg,
+  buildS2C194Inventory,
+  buildS2C207ChannelMode,
+  buildS2C231RoomPasswordChanged,
+  buildS2C237CharStatMod,
+  buildS2C246NewMailFlag,
+  buildS2C248QuestSync,
+  buildS2C261LobbySync,
+  buildS2C263ShopMode,
+} from "../packets.ts";
+import { toSessionAccount, type ClientSession } from "../session.ts";
+import { type RouterRuntime, toStageId } from "./context.ts";
+
+const PENDING_FORCE_LOGIN_HMAC_KEY = randomBytes(32);
+const MAX_CRASH_DUMP_ACK_OFFSET = 0xffff_ffff; // S2C 9 carries the cumulative next offset as u32.
+
+function authenticateLoginCredentials(
+  rt: RouterRuntime,
+  session: ClientSession,
+  username: string,
+  password: string,
+  autoRegister: boolean,
+) {
+  const cleanUsername = username.trim();
+  const account =
+    rt.ctx.store.getAccountByUsername(username) ??
+    (cleanUsername !== username ? rt.ctx.store.getAccountByUsername(cleanUsername) : null);
+  const ipKey = `login-failure:ip:${session.remoteIp}`;
+  const accountIpKey = account ? `login-failure:account-ip:${account.id}:${session.remoteIp}` : null;
+  const registrationKey = `registration:ip:${session.remoteIp}`;
+  const now = Date.now();
+  if (
+    rt.isRateLimitedAction(ipKey, rt.ctx.config.rateLimits.loginFailurePerIp, rt.ctx.config.rateLimitWindows.authWindowMs, now) ||
+    (accountIpKey !== null &&
+      rt.isRateLimitedAction(accountIpKey, rt.ctx.config.rateLimits.loginFailurePerAccountIp, rt.ctx.config.rateLimitWindows.authWindowMs, now)) ||
+    (!account &&
+      autoRegister &&
+      rt.isRateLimitedAction(registrationKey, rt.ctx.config.rateLimits.registrationPerIp, rt.ctx.config.rateLimitWindows.authWindowMs, now))
+  ) {
+    return { ok: false as const, code: LOGIN_RESULT.NOT_REGISTERED };
+  }
+
+  const result = rt.ctx.store.authenticateOrRegister(username, password, autoRegister);
+  if (result.ok) {
+    if (accountIpKey !== null) rt.clearRateLimitedAction(accountIpKey);
+    if (!account && autoRegister) {
+      rt.allowRateLimitedAction(registrationKey, rt.ctx.config.rateLimits.registrationPerIp, rt.ctx.config.rateLimitWindows.authWindowMs, now);
+    }
+  } else {
+    rt.allowRateLimitedAction(ipKey, rt.ctx.config.rateLimits.loginFailurePerIp, rt.ctx.config.rateLimitWindows.authWindowMs, now);
+    if (accountIpKey !== null) {
+      rt.allowRateLimitedAction(accountIpKey, rt.ctx.config.rateLimits.loginFailurePerAccountIp, rt.ctx.config.rateLimitWindows.authWindowMs, now);
+    }
+  }
+  return result;
+}
+
+type SuccessfulLoginAuth = Extract<ReturnType<typeof authenticateLoginCredentials>, { ok: true }>;
+type PendingForceLoginState = NonNullable<ClientSession["pendingForceLogin"]>;
+type PendingForceLoginAuthCheck =
+  | { ok: true; value: SuccessfulLoginAuth }
+  | {
+      ok: false;
+      code: typeof LOGIN_RESULT.NOT_REGISTERED | typeof LOGIN_RESULT.BANNED_UNTIL;
+      bannedUntil?: number;
+    };
+type PendingForceLoginResolution =
+  | { ok: true; primary: SuccessfulLoginAuth; secondary: SuccessfulLoginAuth | null }
+  | {
+      ok: false;
+      code: typeof LOGIN_RESULT.NOT_REGISTERED | typeof LOGIN_RESULT.BANNED_UNTIL;
+      bannedUntil?: number;
+    };
+
+function credentialTag(account: AccountRow): string {
+  return createHmac("sha256", PENDING_FORCE_LOGIN_HMAC_KEY)
+    .update(String(account.id))
+    .update(":")
+    .update(account.password_hash)
+    .digest("hex");
+}
+
+function matchesCredentialTag(account: AccountRow, tag: string): boolean {
+  const expected = Buffer.from(credentialTag(account), "hex");
+  const supplied = Buffer.from(tag, "hex");
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+}
+
+function makePendingForceLoginState(
+  rt: RouterRuntime,
+  primary: SuccessfulLoginAuth,
+  cnt: number,
+  secondary: SuccessfulLoginAuth | null,
+): PendingForceLoginState | null {
+  // Keep only an HMAC tag of the current password hash, never the submitted password or
+  // password hash itself. A changed/reset credential invalidates this one-shot grant.
+  const primaryAccount = rt.ctx.store.getAccountById(primary.account.id);
+  const secondaryAccount = secondary ? rt.ctx.store.getAccountById(secondary.account.id) : null;
+  if (!primaryAccount || (secondary && !secondaryAccount)) return null;
+
+  return {
+    primaryAccountId: primaryAccount.id,
+    primaryUsername: primary.account.username,
+    primaryCredentialTag: credentialTag(primaryAccount),
+    cnt,
+    ...(secondaryAccount
+      ? { secondaryAccountId: secondaryAccount.id, secondaryCredentialTag: credentialTag(secondaryAccount) }
+      : {}),
+    expiresAtMs: Date.now() + rt.ctx.config.pendingForceLoginTtlMs,
+  };
+}
+
+function resolvePendingForceLoginAccount(
+  rt: RouterRuntime,
+  accountId: number,
+  tag: string,
+  now: number,
+): PendingForceLoginAuthCheck {
+  const account = rt.ctx.store.getAccountById(accountId);
+  if (!account) return { ok: false, code: LOGIN_RESULT.NOT_REGISTERED };
+  if (account.banned_until > now) {
+    return { ok: false, code: LOGIN_RESULT.BANNED_UNTIL, bannedUntil: account.banned_until };
+  }
+  if (!matchesCredentialTag(account, tag)) return { ok: false, code: LOGIN_RESULT.NOT_REGISTERED };
+  return {
+    ok: true,
+    value: { ok: true, account, characters: rt.ctx.store.getCharactersByAccount(account.id) },
+  };
+}
+
+function resolvePendingForceLogin(
+  rt: RouterRuntime,
+  pending: PendingForceLoginState,
+  now = Date.now(),
+): PendingForceLoginResolution {
+  if (
+    pending.expiresAtMs <= now ||
+    (pending.cnt !== 1 && pending.cnt !== 2) ||
+    ((pending.secondaryAccountId === undefined) !== (pending.secondaryCredentialTag === undefined))
+  ) {
+    return { ok: false, code: LOGIN_RESULT.NOT_REGISTERED };
+  }
+
+  const primary = resolvePendingForceLoginAccount(
+    rt,
+    pending.primaryAccountId,
+    pending.primaryCredentialTag,
+    now,
+  );
+  if (!primary.ok) return primary;
+
+  let secondary: SuccessfulLoginAuth | null = null;
+  if (pending.secondaryAccountId !== undefined && pending.secondaryCredentialTag !== undefined) {
+    const secondaryResult = resolvePendingForceLoginAccount(
+      rt,
+      pending.secondaryAccountId,
+      pending.secondaryCredentialTag,
+      now,
+    );
+    if (!secondaryResult.ok) return secondaryResult;
+    secondary = secondaryResult.value;
+  }
+
+  return { ok: true, primary: primary.value, secondary };
+}
+
+function registerAccount(
+  rt: RouterRuntime,
+  session: ClientSession,
+  loginId: string,
+  password: string,
+  nick: string,
+  gender = 0,
+  recovery?: { ssn?: string; email?: string },
+): void {
+  if (!rt.ctx.config.registrationEnabled) {
+    session.sendPacket(PacketWriter.base(S2C_OP.REGISTER_RESULT).u8(REGISTER_RESULT.ERROR));
+    return;
+  }
+  const cleanId = loginId.trim();
+  if (!cleanId || cleanId.length > 32 || !password || password.length > 64) {
+    session.sendPacket(PacketWriter.base(S2C_OP.REGISTER_RESULT).u8(REGISTER_RESULT.ERROR));
+    return;
+  }
+  const cleanNick = (nick.trim() || cleanId).slice(0, 32);
+  const cleanRecovery = recovery
+    ? {
+        ssn: recovery.ssn?.slice(0, 64),
+        email: recovery.email?.slice(0, 64),
+      }
+    : undefined;
+  if (
+    rt.ctx.store.getAccountByUsername(cleanId) !== null ||
+    rt.ctx.store.getCharacterByCharId(cleanId) !== null
+  ) {
+    session.sendPacket(PacketWriter.base(S2C_OP.REGISTER_RESULT).u8(REGISTER_RESULT.ALREADY_EXISTS));
+    return;
+  }
+  const registrationKey = `registration:ip:${session.remoteIp}`;
+  const now = Date.now();
+  if (rt.isRateLimitedAction(registrationKey, rt.ctx.config.rateLimits.registrationPerIp, rt.ctx.config.rateLimitWindows.authWindowMs, now)) {
+    session.sendPacket(PacketWriter.base(S2C_OP.REGISTER_RESULT).u8(REGISTER_RESULT.ERROR));
+    return;
+  }
+  try {
+    rt.ctx.store.createAccountWithCharacter(cleanId, password, cleanNick, 1, 1, gender, cleanRecovery);
+    rt.allowRateLimitedAction(registrationKey, rt.ctx.config.rateLimits.registrationPerIp, rt.ctx.config.rateLimitWindows.authWindowMs, now);
+    session.sendPacket(PacketWriter.base(S2C_OP.REGISTER_RESULT).u8(REGISTER_RESULT.OK));
+  } catch {
+    session.sendPacket(PacketWriter.base(S2C_OP.REGISTER_RESULT).u8(REGISTER_RESULT.ERROR));
+  }
+}
+
+function findDuplicateSessions(
+  rt: RouterRuntime,
+  accountIds: Set<number>,
+  excludeId: number,
+  fallbackUsername?: string,
+): ClientSession[] {
+  const out: ClientSession[] = [];
+  for (const s of rt.ctx.getAllSessions()) {
+    if (s.id === excludeId || s.closed) continue;
+    const matchesId =
+      (s.account !== null && accountIds.has(s.account.id)) ||
+      s.localChars.some((c) => accountIds.has(c.account_id));
+    const matchesUsername = fallbackUsername !== undefined && s.account?.username === fallbackUsername;
+    if (matchesId || matchesUsername) {
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+function forceLogoutAccountSessions(rt: RouterRuntime, accountId: number, username: string): void {
+  for (const duplicate of findDuplicateSessions(rt, new Set([accountId]), -1, username)) {
+    duplicate.sendPacket(buildS2C17ForceDisconnect());
+    duplicate.close();
+  }
+}
+
+function resolveSecondaryAuth(
+  rt: RouterRuntime,
+  session: ClientSession,
+  primaryAccId: number,
+  primaryUsername: string,
+  secondary?: { username: string; password: string },
+) {
+  if (
+    !secondary ||
+    !secondary.username ||
+    secondary.username === primaryUsername ||
+    secondary.username === `${primaryUsername}_2P`
+  ) {
+    return null;
+  }
+  const secAcc = rt.ctx.store.getAccountByUsername(secondary.username);
+  if (!secAcc || secAcc.id === primaryAccId) return null;
+  return authenticateLoginCredentials(rt, session, secondary.username, secondary.password, false);
+}
+
+function finishAuthenticatedLogin(
+  rt: RouterRuntime,
+  session: ClientSession,
+  auth: SuccessfulLoginAuth,
+  cnt: number,
+  secAuth: SuccessfulLoginAuth | null,
+): void {
+  let chars = auth.characters;
+  let localChars: typeof chars;
+
+  if (cnt === 2 && secAuth && secAuth.characters.length > 0 && chars.length > 0) {
+    localChars = [chars[0]!, secAuth.characters[0]!];
+    const seenSn = new Set(chars.map((c) => c.sn));
+    chars = [...chars, ...secAuth.characters.filter((c) => !seenSn.has(c.sn))];
+  } else {
+    if (cnt === 2 && chars.length < 2) {
+      rt.ctx.store.ensureSecondaryChar(auth.account.id);
+      chars = rt.ctx.store.getCharactersByAccount(auth.account.id);
+    }
+    localChars = chars.slice(0, cnt);
+  }
+
+  session.pendingForceLogin = null;
+  session.account = toSessionAccount(auth.account);
+  session.characters = chars;
+  session.localChars = localChars;
+  session.activeChar = localChars[0] ?? chars[0] ?? null;
+  session.channelEntryRevoked = session.role === "channel";
+  session.channelResumeAllowed = false;
+  session.stage = STAGE_ID.SELECT_SERVER;
+
+  session.sendPacket(buildS2C4LoginSuccess(auth.account, session.localChars));
+}
+
+function completeLogin(
+  rt: RouterRuntime,
+  session: ClientSession,
+  username: string,
+  password: string,
+  cnt: number,
+  secondUsername?: string,
+  secondPassword?: string,
+): void {
+  const auth = authenticateLoginCredentials(rt, session, username, password, rt.ctx.config.autoRegister);
+  if (!auth.ok) {
+    session.sendPacket(buildS2C4LoginFailure(auth.code, auth.bannedUntil ?? 0));
+    return;
+  }
+
+  const secAuth =
+    cnt === 2 && secondUsername !== undefined
+      ? resolveSecondaryAuth(rt, session, auth.account.id, username, {
+          username: secondUsername,
+          password: secondPassword ?? "",
+        })
+      : null;
+  if (secAuth && !secAuth.ok) {
+    session.sendPacket(buildS2C4LoginFailure(secAuth.code, secAuth.bannedUntil ?? 0));
+    return;
+  }
+
+  finishAuthenticatedLogin(rt, session, auth, cnt, secAuth?.ok ? secAuth : null);
+}
+
+function handleBootSync(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  const dynImgCrc = r.u32();
+  const sysStrCrc = r.u32();
+  const multiSvrCrc = r.u32();
+  const filterStrCrc = r.u32();
+
+  const dynVer = smartStreamVersion(rt.ctx.smartData.dynimg);
+  const sysStrVer = smartStreamVersion(rt.ctx.smartData.csysstr);
+  const multiVer = smartStreamVersion(rt.ctx.smartData.multisvr);
+  const filterVer = smartStreamVersion(rt.ctx.smartData.filterstr);
+
+  session.sendPacket(buildS2C189DynImg(dynVer !== 0 && dynImgCrc !== dynVer, rt.ctx.smartData.dynimg));
+  session.sendPacket(buildS2C2SysStrings(sysStrVer !== 0 && sysStrCrc !== sysStrVer, rt.ctx.smartData.csysstr));
+  session.sendPacket(buildS2C1MultiSvr(multiVer !== 0 && multiSvrCrc !== multiVer, rt.ctx.smartData.multisvr));
+  session.sendPacket(
+    buildS2C53CurseFilter(filterVer !== 0 && filterStrCrc !== filterVer, rt.ctx.smartData.filterstr),
+  );
+}
+
+function canStartCredentialAuth(session: ClientSession): boolean {
+  // Credential auth is limited to fresh login-stage sockets. Never let an authenticated session
+  // replace its account while retaining character, room, or shop state.
+  return (
+    (session.role === "login" || session.role === "channel") &&
+    session.stage === STAGE_ID.LOGIN &&
+    session.account === null
+  );
+}
+
+function canUseRegistrationFlow(session: ClientSession): boolean {
+  // Account creation and registration checks belong only to a fresh primary login connection.
+  return session.role === "login" && session.stage === STAGE_ID.LOGIN && session.account === null;
+}
+
+function handleLoginAuth(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  // A new credential attempt supersedes any outstanding duplicate-login authorization.
+  session.pendingForceLogin = null;
+  // Shop and GuildIcon listeners are not primary credential-auth endpoints.
+  if (!canStartCredentialAuth(session)) {
+    session.sendPacket(buildS2C4LoginFailure(LOGIN_RESULT.NOT_REGISTERED));
+    return;
+  }
+
+  const cnt = r.u8();
+  if (cnt < 1 || cnt > 2) {
+    session.sendPacket(buildS2C4LoginFailure(LOGIN_RESULT.NOT_REGISTERED));
+    return;
+  }
+
+  const credentials: Array<{ username: string; password: string }> = [];
+  for (let i = 0; i < cnt; i++) {
+    const username = r.encStr(SOCKET_CONSTANTS.ENC_STR_KEY_ID);
+    const password = r.encStr(SOCKET_CONSTANTS.ENC_STR_KEY_PW);
+    credentials.push({ username, password });
+  }
+  if (r.remaining >= 16) r.skip(16); // HWID
+  if (r.remaining >= 4) r.u32(); // pcbang tag
+
+  const primary = credentials[0]!;
+  const auth = authenticateLoginCredentials(rt, session, primary.username, primary.password, rt.ctx.config.autoRegister);
+  if (!auth.ok) {
+    session.sendPacket(buildS2C4LoginFailure(auth.code, auth.bannedUntil ?? 0));
+    return;
+  }
+
+  const secondary = cnt === 2 ? credentials[1] : undefined;
+  const secAuth = resolveSecondaryAuth(rt, session, auth.account.id, primary.username, secondary);
+  if (secAuth && !secAuth.ok) {
+    session.sendPacket(buildS2C4LoginFailure(secAuth.code, secAuth.bannedUntil ?? 0));
+    return;
+  }
+
+  const accountIds = new Set<number>([auth.account.id]);
+  if (secAuth?.ok) accountIds.add(secAuth.account.id);
+  const existing = findDuplicateSessions(rt, accountIds, session.id, auth.account.username);
+  if (existing.length > 0) {
+    const pending = makePendingForceLoginState(rt, auth, cnt, secAuth?.ok ? secAuth : null);
+    if (!pending) {
+      session.sendPacket(buildS2C4LoginFailure(LOGIN_RESULT.NOT_REGISTERED));
+      return;
+    }
+    session.pendingForceLogin = pending;
+    session.sendPacket(buildS2C4LoginFailure(LOGIN_RESULT.REQUIRE_DISCONNECT_EXISTING));
+    return;
+  }
+
+  completeLogin(
+    rt,
+    session,
+    primary.username,
+    primary.password,
+    cnt,
+    secAuth?.ok ? secondary?.username : undefined,
+    secAuth?.ok ? secondary?.password : undefined,
+  );
+}
+
+function handleWebTokenLogin(_rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  session.pendingForceLogin = null;
+  // The C2S 11 wire layout carries a `GI=` value, but this project has no verified
+  // issuer, signature check, expiry/replay contract, or trusted service-side validation.
+  // Parse the known fields for bounded framing only; never reinterpret a bearer token as
+  // a local account password or allow it to create an account via auto-registration.
+  const username = (r.remaining >= 2 ? r.encStr(SOCKET_CONSTANTS.ENC_STR_KEY_ID) : "").trim();
+  const giToken = (r.remaining >= 2 ? r.encStr(SOCKET_CONSTANTS.ENC_STR_KEY_GI) : "").trim();
+  if (r.remaining >= 16) r.skip(16); // HWID
+  if (r.remaining >= 4) r.u32(); // pcbang tag
+  if (!username || username.length > 32 || !giToken || giToken.length > 64) {
+    session.sendPacket(buildS2C4LoginFailure(LOGIN_RESULT.NOT_REGISTERED));
+    return;
+  }
+  session.sendPacket(buildS2C4LoginFailure(LOGIN_RESULT.NOT_REGISTERED));
+}
+
+function getChannelCounts(rt: RouterRuntime): number[] {
+  const entries = resolveChannelEntries(rt.ctx.config);
+  if (entries.length <= 1) return [rt.getOnlineCharSessions().length];
+  const counts = entries.map(() => 0);
+  for (const s of rt.getOnlineCharSessions()) {
+    // The shared resolver accepts a missing/stale index only when the channel type is unique;
+    // duplicated types are never guessed or counted against an arbitrary entry.
+    const idx = rt.resolveSessionChannelEntryIndex(s, entries);
+    if (idx === null) continue;
+    counts[idx] = (counts[idx] ?? 0) + 1;
+  }
+  return counts;
+}
+
+function c2s5ChannelType(chType: number): number {
+  return normalizeC2S5ChannelType(chType);
+}
+
+function resolveC2s5Channel(
+  channels: ReturnType<typeof resolveChannelEntries>,
+  requestedType: number,
+  requestedIndex: number,
+) {
+  const globalEntry = channels[requestedIndex];
+  if (requestedType === 0) return globalEntry; // Legacy zero-type clients used a global index.
+
+  if (requestedType === CHANNEL_TYPE.NORMAL) {
+    // Compatibility for non-native clients that send raw type 18 instead of sub_5D4071's 10.
+    const exactTypeEntry = channels.filter((channel) => channel.chType === requestedType)[requestedIndex];
+    if (exactTypeEntry) return exactTypeEntry;
+  }
+
+  // Native C2S 5 carries a zero-based ordinal among entries with the same normalized type.
+  const wireType = c2s5ChannelType(requestedType);
+  const entriesOfType = channels.filter((channel) => c2s5ChannelType(channel.chType) === wireType);
+  const nativeEntry = entriesOfType[requestedIndex];
+  if (nativeEntry) return nativeEntry;
+
+  // Preserve the prior global-index form only when that entry is actually in the requested type group.
+  return globalEntry && c2s5ChannelType(globalEntry.chType) === wireType ? globalEntry : undefined;
+}
+
+function getChannelReplacementSessionIds(
+  rt: RouterRuntime,
+  channelEntryIndex: number,
+  enteringCharSns: ReadonlySet<number>,
+  currentSessionId: number,
+): Set<number> {
+  const replacing = new Set<number>([currentSessionId]);
+  if (enteringCharSns.size === 0) return replacing;
+  for (const peer of rt.ctx.getAllSessions()) {
+    if (
+      peer.closed ||
+      peer.id === currentSessionId ||
+      peer.role !== "channel" ||
+      peer.channelEntryRevoked ||
+      peer.activeChar === null ||
+      peer.channelEntryIndex !== channelEntryIndex
+    ) {
+      continue;
+    }
+    if (
+      enteringCharSns.has(peer.activeChar.sn) ||
+      peer.localChars.some((character) => enteringCharSns.has(character.sn))
+    ) {
+      // A successful duplicate-character channel entry will evict this session below.
+      replacing.add(peer.id);
+    }
+  }
+  return replacing;
+}
+
+function handleSelectChannel(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  const chType = r.remaining >= 1 ? r.u8() : CHANNEL_TYPE.LADDER_SOLO;
+  const channelIdx = r.remaining >= 4 ? r.u32() : 0;
+  const channels = resolveChannelEntries(rt.ctx.config);
+  // Only authenticated login/channel sessions at the server-selection stage may mint channel tickets.
+  const canSelectChannel =
+    (session.role === "login" || session.role === "channel") && session.stage === STAGE_ID.SELECT_SERVER;
+  if (!canSelectChannel || !session.account || !session.activeChar) {
+    session.sendPacket(buildS2C7Redirect(false, chType, channelIdx, 0, 0, REDIRECT_STATUS.FAIL));
+    return;
+  }
+  const selectedChannel = resolveC2s5Channel(channels, chType, channelIdx);
+  if (!selectedChannel) {
+    session.sendPacket(buildS2C32ChannelError("ErrChannelNotFound"));
+    session.sendPacket(buildS2C7Redirect(false, chType, channelIdx, 0, 0, REDIRECT_STATUS.FAIL));
+    return;
+  }
+  if (session.role === "channel") {
+    session.channelEntryRevoked = true;
+    session.channelResumeAllowed = false;
+  }
+  const resolvedChType = selectedChannel.chType;
+  const channelEntryIndex = channels.indexOf(selectedChannel);
+  const enteringCharSns = new Set(session.activeChars.map((character) => character.sn));
+  const excludedSessions = getChannelReplacementSessionIds(rt, channelEntryIndex, enteringCharSns, session.id);
+  if (rt.ctx.getActiveChannelCount(channelEntryIndex, excludedSessions) >= selectedChannel.maxUsers) {
+    // S2C 7 status=FAIL is a known native redirect failure; avoid inventing an unverified "full" error key.
+    session.sendPacket(buildS2C7Redirect(false, chType, channelIdx, 0, 0, REDIRECT_STATUS.FAIL));
+    return;
+  }
+  session.channelType = resolvedChType;
+  session.channelEntryIndex = channelEntryIndex;
+  rt.issueToken(
+    session.account.id,
+    session.activeChar.sn,
+    "channel",
+    session.remoteIp,
+    session.localChars.map((c) => c.sn),
+    resolvedChType,
+    channelEntryIndex,
+  );
+  const ports = rt.ctx.getPortInfo();
+  session.sendPacket(
+    buildS2C7Redirect(true, chType || resolvedChType, channelIdx, ipv4ToUint32(rt.ctx.config.publicIp), ports.gamePort),
+  );
+}
+
+function handleChannelEnter(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  rt.pruneExpiredTokens();
+  if (session.role !== "channel") {
+    session.sendPacket(buildS2C32ChannelError("ErrChannelAuth"));
+    return;
+  }
+  const cnt = r.u8();
+  if (cnt < 1 || cnt > 2) {
+    session.sendPacket(buildS2C32ChannelError("ErrChannelAuth"));
+    return;
+  }
+
+  // Native C2S 6 layouts: `sub_5D893D` uses [str charId, u32 charSn, u32 field7] per entry
+  // plus [u8 state, u32 file checksum, u32 memory checksum]; `sub_5D8A3F` uses the shorter
+  // [str, u32] entries plus one u8, while `sub_5D8879` has no footer. The exact 9B remainder
+  // distinguishes `sub_5D893D`'s per-entry field without misreading long 2P charIds.
+  let hasField7 = false;
+  let cursor = 0;
+  let validWithField7 = true;
+  for (let i = 0; i < cnt; i++) {
+    if (cursor + 2 > r.remaining) {
+      validWithField7 = false;
+      break;
+    }
+    const slen = r.peekU16At(cursor);
+    if (slen > 64 || cursor + 10 + slen > r.remaining) {
+      validWithField7 = false;
+      break;
+    }
+    cursor += 10 + slen;
+  }
+  if (validWithField7 && r.remaining - cursor === 9) {
+    hasField7 = true;
+  }
+
+  const entries: Array<{ charId: string; charSn: number; field7: number }> = [];
+  for (let i = 0; i < cnt; i++) {
+    const charId = r.str();
+    const charSn = r.remaining >= 4 ? r.u32() : 0;
+    const field7 = hasField7 && r.remaining >= 4 ? r.u32() : 0;
+    entries.push({ charId, charSn, field7 });
+  }
+
+  // The C2S 6 footer is state/integrity metadata, not an auth token. Preserve the parser's
+  // permissive handling of other tails, but never consume a token from these footer words.
+  if (r.remaining === 1) {
+    r.u8();
+  } else if (r.remaining === 9) {
+    r.u8();
+    r.u32();
+    r.u32();
+  } else if (r.remaining > 0) {
+    r.skip(r.remaining);
+  }
+
+  const primaryEntry = entries[0]!;
+  const primaryBySn = primaryEntry.charSn > 0 ? rt.ctx.store.getCharacterBySn(primaryEntry.charSn) : null;
+  const primaryById = primaryEntry.charId ? rt.ctx.store.getCharacterByCharId(primaryEntry.charId) : null;
+  if (!primaryBySn || !primaryById || primaryBySn.sn !== primaryById.sn) {
+    session.sendPacket(buildS2C32ChannelError("ErrChannelAuth"));
+    return;
+  }
+
+  // No value in the examined C2S 6 layouts has been verified as an auth ticket.
+  // A new socket requires a recent one-use C2S 5 ticket for this SN/IP. A channel session
+  // that already completed channel entry may only re-enter with its own active character(s).
+  const priorAccount = session.account;
+  const priorLocalSns = new Set(session.localChars.map((c) => c.sn));
+  const isSameSessionReentry =
+    priorAccount !== null &&
+    !session.channelEntryRevoked &&
+    session.stage !== STAGE_ID.SELECT_SERVER &&
+    session.activeChar?.sn === primaryBySn.sn &&
+    primaryBySn.account_id === priorAccount.id &&
+    priorLocalSns.has(primaryBySn.sn) &&
+    entries.every((entry) => {
+      const bySn = entry.charSn > 0 ? rt.ctx.store.getCharacterBySn(entry.charSn) : null;
+      const byId = entry.charId ? rt.ctx.store.getCharacterByCharId(entry.charId) : null;
+      return bySn !== null && byId !== null && bySn.sn === byId.sn && priorLocalSns.has(bySn.sn);
+    });
+  const tok = rt.consumePendingChannelToken(primaryBySn.sn, session.remoteIp);
+  const useExistingSession = tok === undefined && isSameSessionReentry;
+  const authAccountId = tok?.accountId ?? (useExistingSession ? priorAccount?.id : undefined);
+  const authorizedSn = tok?.charSn ?? (useExistingSession ? primaryBySn.sn : undefined);
+  const ch = authorizedSn !== undefined ? rt.ctx.store.getCharacterBySn(authorizedSn) : null;
+  const acc = authAccountId !== undefined ? rt.ctx.store.getAccountById(authAccountId) : null;
+  const tokAllowedSns = tok
+    ? new Set(tok.authorizedCharSns ?? [tok.charSn])
+    : useExistingSession
+      ? priorLocalSns
+      : new Set<number>();
+
+  if (
+    (!tok && !useExistingSession) ||
+    (tok !== undefined && tok.charSn !== primaryBySn.sn) ||
+    !tokAllowedSns.has(primaryBySn.sn) ||
+    !ch ||
+    ch.sn !== primaryBySn.sn ||
+    (tok !== undefined && ch.account_id !== tok.accountId) ||
+    !acc ||
+    acc.banned_until > Date.now()
+  ) {
+    session.sendPacket(buildS2C32ChannelError("ErrChannelAuth"));
+    return;
+  }
+
+  const nextAccount = toSessionAccount(acc);
+  const nextCharacters = rt.ctx.store.getCharactersByAccount(acc.id);
+  const nextChannelType = tok?.channelType ?? (useExistingSession ? session.channelType : rt.ctx.config.channelType);
+  const configuredChannels = resolveChannelEntries(rt.ctx.config);
+  const ticketChannelEntryIndex = tok?.channelEntryIndex;
+  const fallbackChannelEntryIndex = configuredChannels.findIndex((entry) => entry.chType === nextChannelType);
+  let nextChannelEntryIndex: number | null = null;
+  if (
+    ticketChannelEntryIndex !== undefined &&
+    configuredChannels[ticketChannelEntryIndex]?.chType === nextChannelType
+  ) {
+    nextChannelEntryIndex = ticketChannelEntryIndex;
+  } else if (useExistingSession && session.channelEntryIndex !== null) {
+    nextChannelEntryIndex = session.channelEntryIndex;
+  } else if (fallbackChannelEntryIndex >= 0) {
+    nextChannelEntryIndex = fallbackChannelEntryIndex;
+  }
+
+  const nowMs = Date.now();
+  const localList = entries
+    .map((e) => {
+      const bySn = e.charSn > 0 ? rt.ctx.store.getCharacterBySn(e.charSn) : null;
+      const byId = e.charId ? rt.ctx.store.getCharacterByCharId(e.charId) : null;
+      if (!bySn || !byId || bySn.sn !== byId.sn || !tokAllowedSns.has(bySn.sn)) return null;
+      const crossAcc = rt.ctx.store.getAccountById(bySn.account_id);
+      if (!crossAcc || crossAcc.banned_until > nowMs) return null;
+      return bySn;
+    })
+    .filter((c): c is NonNullable<typeof c> => c !== null);
+  const seenCharSn = new Set(nextCharacters.map((c) => c.sn));
+  const uniqueLocalList: CharacterRow[] = [];
+  const seenLocalSn = new Set<number>();
+  for (const lc of localList) {
+    if (!seenLocalSn.has(lc.sn)) {
+      seenLocalSn.add(lc.sn);
+      uniqueLocalList.push(lc);
+    }
+    if (!seenCharSn.has(lc.sn)) {
+      seenCharSn.add(lc.sn);
+      nextCharacters.push(lc);
+    }
+  }
+  const nextLocalChars = uniqueLocalList.length > 0 ? uniqueLocalList : [ch];
+  if (nextChannelEntryIndex !== null) {
+    const channel = configuredChannels[nextChannelEntryIndex];
+    if (channel) {
+      const enteringCharSns = new Set(nextLocalChars.map((character) => character.sn));
+      const excludedSessions = getChannelReplacementSessionIds(rt, nextChannelEntryIndex, enteringCharSns, session.id);
+      if (rt.ctx.getActiveChannelCount(nextChannelEntryIndex, excludedSessions) >= channel.maxUsers) {
+        // C2S 5 checked before redirect; this second check closes the concurrent-ticket race without changing socket state.
+        session.sendPacket(buildS2C32ChannelError("ErrChannelAuth"));
+        return;
+      }
+    }
+  }
+
+  session.account = nextAccount;
+  session.characters = nextCharacters;
+  session.channelType = nextChannelType;
+  session.channelEntryIndex = nextChannelEntryIndex;
+  rt.clearPendingSocialRequests(session);
+  if (session.exchange) rt.cleanupExchange(session, EXCHANGE_ACTION.LEAVE_11);
+  if (session.roomSn !== null) rt.ctx.rooms.leaveRoom(session, SLOT_LEAVE_REASON.LEFT);
+  session.localChars = nextLocalChars;
+  session.activeChar = session.localChars[0]!;
+  session.channelEntryRevoked = false;
+  session.channelResumeAllowed = true;
+  session.stage = STAGE_ID.LOBBY;
+
+  // Evict stale channel sessions already holding any of the entering characters
+  const enteringCharSns = new Set(session.localChars.map((c) => c.sn));
+  for (const peer of Array.from(rt.ctx.getAllSessions())) {
+    if (peer.closed || peer.id === session.id || peer.role !== "channel") continue;
+    const overlaps =
+      (peer.activeChar !== null && enteringCharSns.has(peer.activeChar.sn)) ||
+      peer.localChars.some((c) => enteringCharSns.has(c.sn));
+    if (!overlaps) continue;
+    if (peer.exchange) rt.cleanupExchange(peer, EXCHANGE_ACTION.LEAVE_11);
+    if (peer.roomSn !== null) rt.ctx.rooms.leaveRoom(peer, SLOT_LEAVE_REASON.LEFT);
+    peer.sendPacket(buildS2C17ForceDisconnect());
+    peer.close();
+  }
+
+  session.sendPacket(buildS2C19EnterSuccess(session.localChars, acc));
+  if ((acc.auth_flag & AUTH_FLAG_MASK.GM) !== 0) {
+    session.sendPacket(buildS2C50PermissionTable());
+  }
+  session.sendPacket(buildS2C13EnterLobby(0));
+  session.sendPacket(buildS2C207ChannelMode(0));
+  // Populate `CUserItemMan` (`dword_929C70`) BEFORE `S2C 194` (`sub_595272`) and `S2C 263`/`193` (`sub_593FF6`)
+  rt.sendItemTemplates(session);
+  session.sendPacket(buildS2C194Inventory(session.localChars.map((c) => rt.ctx.store.getInventory(c.sn))));
+
+  const stockCrc = smartStreamVersion(rt.ctx.smartData.fxstock);
+  session.sendPacket(buildS2C263ShopMode(rt.ctx.config.singleServerShopMode, stockCrc));
+  session.sendPacket(buildS2C261LobbySync(1));
+  session.sendPacket(buildS2C237CharStatMod([]));
+  rt.pushCoupleSync(session);
+  rt.pushGuildSync(session);
+  const ports = rt.ctx.getPortInfo();
+  session.sendPacket(
+    buildS2C20GuildIconServers([{ ipNet: ipv4ToUint32Net(rt.ctx.config.publicIp), port: ports.guildIconPort }]),
+  );
+  for (let slotIdx = 0; slotIdx < session.localChars.length; slotIdx++) {
+    const quests = rt.ctx.store.getQuests(session.localChars[slotIdx]!.sn, 0);
+    session.sendPacket(buildS2C248QuestSync(slotIdx, quests[0]?.quest_id ?? 1, quests));
+  }
+  if (session.localChars.some((c) => rt.ctx.store.getMemos(c.char_id).some((m) => m.is_read === 0))) {
+    session.sendPacket(buildS2C246NewMailFlag(true));
+  }
+  rt.ctx.rooms.syncLobbyListTo(session);
+}
+
+export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: number, r: PacketReader): boolean {
+  switch (op) {
+    case C2S_OP.BOOT_RESOURCE_CRC_CHECK:
+      handleBootSync(rt, session, r);
+      return true;
+
+    case C2S_OP.LOGIN_REQUEST:
+    case C2S_OP.CHANNEL_REAUTH_CREDENTIALS:
+      // C2S 31's known builder has the same count + encrypted-credential prefix as C2S 2,
+      // but no recovered caller; keep sharing the parser and its optional C2S 2 HWID/pcbang tail.
+      handleLoginAuth(rt, session, r);
+      return true;
+
+    case C2S_OP.WEB_TOKEN_LOGIN:
+      handleWebTokenLogin(rt, session, r);
+      return true;
+
+    case C2S_OP.CHECK_CHAR_ID_AVAILABILITY: {
+      if (!canUseRegistrationFlow(session)) return true;
+      if (r.remaining >= 2) {
+        const nick = r.str().trim();
+        const slotIdx = r.remaining >= 1 ? r.u8() : 0;
+        if (!rt.ctx.config.registrationEnabled || !nick) {
+          session.sendPacket(
+            PacketWriter.base(S2C_OP.CHECK_ID_RESULT).u8(CHECK_ID_RESULT.IN_CHECKING).u8(slotIdx),
+          );
+          return true;
+        }
+        const exists =
+          rt.ctx.store.getAccountByUsername(nick) !== null ||
+          rt.ctx.store.getCharacterByCharId(nick) !== null;
+        session.sendPacket(
+          PacketWriter.base(S2C_OP.CHECK_ID_RESULT)
+            .u8(exists ? CHECK_ID_RESULT.ALREADY_EXISTS : CHECK_ID_RESULT.AVAILABLE)
+            .u8(slotIdx),
+        );
+      }
+      return true;
+    }
+
+    case C2S_OP.CREATE_ACCOUNT_REQUEST: {
+      if (!canUseRegistrationFlow(session) || r.remaining < 4) return true;
+      const loginId = r.str().trim();
+      const password = r.str();
+      const f3 = r.remaining >= 2 ? r.str() : "";
+      const f4 = r.remaining >= 2 ? r.str() : "";
+      const f5 = r.remaining >= 2 ? r.str() : "";
+      const gender = r.remaining >= 1 ? r.u8() : 0;
+      const nick = f3.trim() || f4.trim() || f5.trim() || loginId;
+      registerAccount(rt, session, loginId, password, nick, gender, { ssn: f4, email: f5 });
+      return true;
+    }
+
+    case C2S_OP.CHECK_REGISTER_ID_OR_PT_ID: {
+      if (!canUseRegistrationFlow(session) || r.remaining < 3) return true;
+      const slotIdx = r.u8();
+      const nick = r.str().trim();
+      if (!rt.ctx.config.registrationEnabled || !nick) {
+        session.sendPacket(
+          PacketWriter.base(S2C_OP.CHECK_ID_RESULT).u8(CHECK_ID_RESULT.IN_CHECKING).u8(slotIdx),
+        );
+        return true;
+      }
+      const exists =
+        (slotIdx === REGISTER_CHECK_SLOT.CHAR_ID || slotIdx === REGISTER_CHECK_SLOT.PT_ID) &&
+        (rt.ctx.store.getAccountByUsername(nick) !== null || rt.ctx.store.getCharacterByCharId(nick) !== null);
+      session.sendPacket(
+        PacketWriter.base(S2C_OP.CHECK_ID_RESULT)
+          .u8(exists ? CHECK_ID_RESULT.ALREADY_EXISTS : CHECK_ID_RESULT.AVAILABLE)
+          .u8(slotIdx),
+      );
+      return true;
+    }
+
+    case C2S_OP.REGISTER_ACCOUNT_AND_PT_ID: {
+      if (!canUseRegistrationFlow(session) || r.remaining < 4) return true;
+      const loginId = r.str().trim();
+      const password = r.str();
+      const ptId = r.remaining >= 2 ? r.str().trim() : "";
+      const f4 = r.remaining >= 2 ? r.str() : "";
+      const f5 = r.remaining >= 2 ? r.str() : "";
+      const gender = r.remaining >= 1 ? r.u8() : 0;
+      const nick = ptId || f4.trim() || f5.trim() || loginId;
+      registerAccount(rt, session, loginId, password, nick, gender, { ssn: f4, email: f5 });
+      return true;
+    }
+
+    case C2S_OP.REGISTER_PT_ID: {
+      if (!canUseRegistrationFlow(session) || r.remaining < 4) return true;
+      const password = r.str();
+      const ptId = r.str().trim();
+      const gender = r.remaining >= 1 ? r.u8() : 0;
+      registerAccount(rt, session, ptId, password, ptId, gender);
+      return true;
+    }
+
+    case C2S_OP.SELECT_CHANNEL_SERVER:
+      handleSelectChannel(rt, session, r);
+      return true;
+
+    case C2S_OP.ENTER_CHANNEL_AUTH:
+      handleChannelEnter(rt, session, r);
+      return true;
+
+    case C2S_OP.CLIENT_DIAGNOSTIC_LOG: {
+      const severity = r.remaining >= 1 ? r.u8() : 0;
+      const msg = (r.remaining >= 2 ? r.str() : "").slice(0, 256);
+      rt.ctx.rooms.addIntegrityWarning({
+        atMs: Date.now(),
+        username: session.account?.username ?? "",
+        charId: session.activeChar?.char_id ?? "",
+        severity,
+        message: msg || `CLIENT_DIAG:${severity}`,
+      });
+      return true;
+    }
+
+    case C2S_OP.CRASH_DUMP_CHUNK_UPLOAD: {
+      const chunkLen = r.remaining;
+      const nextOffset = session.crashDumpBytes + chunkLen;
+      if (!Number.isSafeInteger(nextOffset) || nextOffset > MAX_CRASH_DUMP_ACK_OFFSET) {
+        // S2C 9 cannot represent a wrapped offset; close instead of acknowledging an ambiguous position.
+        session.close();
+        return true;
+      }
+      if (chunkLen > 0) r.skip(chunkLen);
+      session.crashDumpBytes = nextOffset;
+      session.sendPacket(buildS2C9CrashDumpAck(session.crashDumpBytes));
+      return true;
+    }
+
+    case C2S_OP.ACCOUNT_DATA_ACK:
+      session.accountAckReceived = true;
+      return true;
+
+    case C2S_OP.CLIENT_SETTINGS_SYNC:
+      if (r.remaining >= 4) session.clientSettingsMask = r.u32();
+      else if (r.remaining >= 1) session.clientSettingsMask = r.u8();
+      return true;
+
+    case C2S_OP.RECOVER_PASSWORD_QUERY: {
+      session.pendingForceLogin = null;
+      const canRecover =
+        rt.ctx.config.passwordRecoveryEnabled &&
+        session.role === "login" && session.stage === STAGE_ID.LOGIN && session.account === null;
+      const loginId = r.remaining >= 2 ? r.str() : "";
+      const ssn = r.remaining >= 2 ? r.str() : "";
+      const email = r.remaining >= 2 ? r.str() : "";
+      const now = Date.now();
+      const ipAllowed = rt.allowRateLimitedAction(
+        `password-recovery:ip:${session.remoteIp}`,
+        rt.ctx.config.rateLimits.passwordRecoveryPerIp,
+        rt.ctx.config.rateLimitWindows.authWindowMs,
+        now,
+      );
+      const userKey = loginId.trim().toLowerCase().slice(0, 64);
+      // Once the source IP is blocked, do not allocate a fresh bucket for each attacker-chosen username.
+      const userAllowed = ipAllowed && rt.allowRateLimitedAction(
+        `password-recovery:user:${userKey}`,
+        rt.ctx.config.rateLimits.passwordRecoveryPerUser,
+        rt.ctx.config.rateLimitWindows.authWindowMs,
+        now,
+      );
+      const res =
+        canRecover && ipAllowed && userAllowed
+          ? rt.ctx.store.recoverAccountPassword(loginId, ssn, email)
+          : { status: PASSWORD_RECOVERY_RESULT.FAILED };
+      if (res.status === PASSWORD_RECOVERY_RESULT.OK) {
+        rt.revokeTokensForAccount(res.accountId);
+        forceLogoutAccountSessions(rt, res.accountId, res.username);
+      }
+      session.sendPacket(
+        res.status === PASSWORD_RECOVERY_RESULT.OK
+          ? buildS2C61PasswordRecovery(res.status, res.username, res.password)
+          : buildS2C61PasswordRecovery(res.status),
+      );
+      return true;
+    }
+
+    case C2S_OP.LEAVE_CHANNEL_TO_SELECT_SERVER: {
+      rt.clearPendingSocialRequests(session);
+      if (session.exchange !== null) rt.cleanupExchange(session);
+      if (session.roomSn !== null) rt.ctx.rooms.leaveRoom(session, 0);
+      if (session.role === "channel") {
+        session.channelEntryRevoked = true;
+        session.stage = STAGE_ID.SELECT_SERVER;
+      }
+      return true;
+    }
+
+    case C2S_OP.CLIENT_CHECKSUM_REPORT: {
+      const clientCrc = r.remaining >= 4 ? r.u32() : 0;
+      const serverCrc = smartStreamVersion(rt.ctx.smartData.channelList);
+      const changed = serverCrc !== 0 && clientCrc !== serverCrc;
+      session.sendPacket(buildS2C10ChannelList(changed, rt.ctx.smartData.channelList));
+      session.sendPacket(buildS2C12ChannelUsers(getChannelCounts(rt)));
+      session.sendPacket(buildS2C11LoginNotice("", 0, 0, 0));
+      return true;
+    }
+
+    case C2S_OP.FORCE_KICK_DUPLICATE_LOGIN: {
+      if (!canStartCredentialAuth(session)) return true;
+      const pending = session.pendingForceLogin;
+      if (!pending) return true;
+      // Consume first, including on expiry/revalidation failure, so this grant can never be replayed.
+      session.pendingForceLogin = null;
+      const auth = resolvePendingForceLogin(rt, pending);
+      if (!auth.ok) {
+        session.sendPacket(buildS2C4LoginFailure(auth.code, auth.bannedUntil ?? 0));
+        return true;
+      }
+
+      const dupAccountIds = new Set<number>([auth.primary.account.id]);
+      if (auth.secondary) dupAccountIds.add(auth.secondary.account.id);
+      for (const dup of findDuplicateSessions(rt, dupAccountIds, session.id, pending.primaryUsername)) {
+        dup.sendPacket(buildS2C17ForceDisconnect());
+        dup.close();
+      }
+      finishAuthenticatedLogin(rt, session, auth.primary, pending.cnt, auth.secondary);
+      return true;
+    }
+
+    case C2S_OP.KEEPALIVE_PING: {
+      session.lastKeepaliveAtMs = Date.now();
+      const t = r.remaining >= 4 ? r.u32() : 0;
+      const seq = r.remaining >= 4 ? r.u32() : 0;
+      session.sendPacket(buildS2C18Keepalive(t, seq));
+      return true;
+    }
+
+    case C2S_OP.REFRESH_CHANNEL_POPULATION:
+      session.sendPacket(buildS2C12ChannelUsers(getChannelCounts(rt)));
+      return true;
+
+    case C2S_OP.FETCH_GUILD_ICON_VIA_ICON_SOCKET:
+    case C2S_OP.FETCH_GUILD_ICON_PRIMARY: {
+      if (r.remaining < 6) return true;
+      const guildId = r.u32();
+      const reqVer = r.u16();
+      const guild = rt.ctx.store.getGuild(guildId);
+      const iconVer = guild ? guild.icon_ver : reqVer || 1;
+      const blob = guild?.icon_blob && guild.icon_blob.length > 0 ? guild.icon_blob : buildGuildIconI16(guildId);
+      session.sendPacket(buildS2C33GuildIconData(guildId, iconVer, blob));
+      return true;
+    }
+
+    case C2S_OP.CHANGE_PASSWORD: {
+      if (!session.account) {
+        session.sendPacket(buildS2C34PasswordChange(PASSWORD_CHANGE_RESULT.FAIL));
+        return true;
+      }
+      const oldPw = r.str();
+      const newPw = r.str();
+      const accountId = session.account.id;
+      const now = Date.now();
+      const ipAllowed = rt.allowRateLimitedAction(
+        `password-change:ip:${session.remoteIp}`,
+        rt.ctx.config.rateLimits.passwordChangePerIp,
+        rt.ctx.config.rateLimitWindows.authWindowMs,
+        now,
+      );
+      const accountAllowed =
+        ipAllowed &&
+        rt.allowRateLimitedAction(
+          `password-change:account-ip:${accountId}:${session.remoteIp}`,
+          rt.ctx.config.rateLimits.passwordChangePerAccountIp,
+          rt.ctx.config.rateLimitWindows.authWindowMs,
+          now,
+        );
+      const ok =
+        ipAllowed &&
+        accountAllowed &&
+        oldPw.length <= 64 &&
+        newPw.length > 0 &&
+        newPw.length <= 64 &&
+        rt.ctx.store.changePassword(accountId, oldPw, newPw);
+      if (ok) {
+        const freshAccount = rt.ctx.store.getAccountById(accountId);
+        if (freshAccount) session.account = toSessionAccount(freshAccount);
+        rt.revokeTokensForAccount(accountId);
+      }
+      session.sendPacket(buildS2C34PasswordChange(ok ? PASSWORD_CHANGE_RESULT.OK : PASSWORD_CHANGE_RESULT.FAIL));
+      if (session.roomSn !== null) {
+        session.sendPacket(buildS2C231RoomPasswordChanged(ok));
+      }
+      return true;
+    }
+
+    case C2S_OP.STAGE_TRANSITION_REQUEST: {
+      const arg = r.remaining >= 1 ? r.u8() : STAGE_TRANSITION_TARGET.DEDICATED_SHOP_DEFAULT;
+      if (r.remaining >= 4) r.u32();
+      if (arg === STAGE_TRANSITION_TARGET.DEDICATED_SHOP_DEFAULT || arg === STAGE_TRANSITION_TARGET.SHOP) {
+        session.pendingShopExit = false;
+        if (!session.account || !session.activeChar || !rt.canEnterShop(session)) {
+          session.sendPacket(buildS2C48ShopRedirect(false, 0, 0, 0));
+          return true;
+        }
+        if (rt.ctx.config.singleServerShopMode) {
+          session.sendPacket(buildS2C261LobbySync(1));
+        } else {
+          const shopToken = rt.issueToken(
+            session.account.id,
+            session.activeChar.sn,
+            "shop",
+            session.remoteIp,
+            session.localChars.map((c) => c.sn),
+            session.channelType,
+            session.channelEntryIndex ?? undefined,
+          );
+          const ports = rt.ctx.getPortInfo();
+          session.sendPacket(
+            buildS2C48ShopRedirect(true, shopToken, ipv4ToUint32(rt.ctx.config.publicIp), ports.shopPort),
+          );
+        }
+        return true;
+      }
+      rt.redirectToStage(session, toStageId(arg));
+      return true;
+    }
+
+    case C2S_OP.REQUEST_PERMISSION_TABLE:
+      session.sendPacket(buildS2C50PermissionTable());
+      return true;
+
+    case C2S_OP.CHECK_SSN: {
+      const realName = r.remaining >= 2 ? r.str().trim() : "";
+      const ssn = r.remaining >= 2 ? r.str().trim() : "";
+      const account = session.account;
+      const storedSsn = account ? (rt.ctx.store.getAccountSsn(account.id) ?? "").trim() : "";
+      const now = Date.now();
+      const ipAllowed = rt.allowRateLimitedAction(
+        `ssn-check:ip:${session.remoteIp}`,
+        rt.ctx.config.rateLimits.ssnCheckPerIp,
+        rt.ctx.config.rateLimitWindows.authWindowMs,
+        now,
+      );
+      const accountAllowed = account
+        ? rt.allowRateLimitedAction(
+            `ssn-check:account:${account.id}`,
+            rt.ctx.config.rateLimits.ssnCheckPerAccount,
+            rt.ctx.config.rateLimitWindows.authWindowMs,
+            now,
+          )
+        : false;
+      // Account data has no trusted, verified legal-name field: this only confirms the exact
+      // registered SSN and requires a non-empty name for wire completeness; it does not verify that name.
+      // Accounts without a registered SSN fail closed. Charge failed as well as successful attempts.
+      const ok =
+        ipAllowed &&
+        accountAllowed &&
+        realName.length > 0 &&
+        ssn.length > 0 &&
+        storedSsn.length > 0 &&
+        storedSsn === ssn;
+      session.sendPacket(buildS2C62SsnResult(ok ? SSN_CHECK_RESULT.OK : SSN_CHECK_RESULT.ERROR_CHECK_SSN));
+      return true;
+    }
+
+    default:
+      return false;
+  }
+}

@@ -1,0 +1,222 @@
+# 未知、疑慮、硬編碼與缺口總表（第十一輪整理）
+
+本表是 `docs/PROJECT_AUDIT.md` 各段落的統一索引，只做分類與處置，不重複論證。每一列都標註**處置方式**與**解除條件**。
+狀態定義：
+
+- **已實作**：本輪或前幾輪已有程式與測試。
+- **已解決（反編譯）**：以 `references/decompilation/CA.exe.c` 或 PE 唯讀解析證實。
+- **外部證據阻擋**：需要實機、官方伺服器或 Windows 環境才能解決，本地無法取得。
+- **平台／協定限制**：現有 Bun 1.4.5 或 wire 格式無法在應用層解決。
+- **刻意設計**：有理由不做，理由見列。
+- **營運決策**：需要使用者或營運者決定，程式無法替代。
+
+## 1. 本輪（第十一輪）實作與更正
+
+| # | 項目 | 處置 | 證據／測試 |
+|---|---|---|---|
+| 1.1 | C2S 119 兔子追蹤 ID 上限 512 寫死 | 已實作：`BNB_MAX_UNVERIFIED_RABBIT_IDS_PER_ROOM`（16..4096，預設 512），`RoomManager` 公開欄位由 `app.ts` 注入 | `hardening` 4 pass（含運行中 RoomManager 讀到設定值） |
+| 1.2 | 「未在目錄的道具」預設有效天數 30 寫死（禮物券、`/grant`、後台省略天數、商城回應） | 已實作：`BNB_DEFAULT_ITEM_PERIOD_DAYS`（1..3650，預設 30） | `economy-policy` 8 pass（含禮物券與 `grantItemToChar` 實際到期時間） |
+| 1.3 | 新角色起始道具 1001 有效 365 天寫死 | 已實作：`BNB_STARTER_ITEM_PERIOD_DAYS`（1..3650，預設 365） | `economy-policy` |
+| 1.4 | seed 起始券到期 365 天寫死 | 已實作：`BNB_STARTER_COUPON_EXPIRY_DAYS`（1..3650，預設 365），僅影響新建資料庫 | `economy-policy` |
+| 1.5 | 帳號刪除後，`admin_audit.target` 仍保留 username 或 char_id（個資殘留） | 已實作：與帳號 username 或角色 ID 完全相符者改為 `(deleted)`，其餘稽核欄位保留；**後續修正**：稽核列寫於刪除之後，故 `/api/account/delete` 在帳號已不存在時（200、404）記 `(deleted)` | `hardening` `deleting an account replaces admin-audit targets…`：無關帳號的列保留、2 列改為 `(deleted)`；e2e `Admin account deletion…`：200 與 404 列皆為 `(deleted)`，整份稽核 JSON 不含 username（變異：停用新規則 → 1 fail，已還原） |
+| 1.6 | 自由文字／JSON 欄位是否都有刪除策略，無人工覆核 | 已實作守門測試：列舉 schema 每個 TEXT／BLOB 欄位，未分類即失敗（新欄位必須審查） | `hardening`：發現 `guilds.notice` 未分類，已補分類 |
+| 1.7 | UDP 送出失敗 `ECONNRESET`（Windows）分支沒有測試 | 已實作：抽出 `sendDatagramWithRetry`／`recordUdpError` 為模組函式，6 項假 socket 測試 | `udp` 6 pass。**僅驗證分支邏輯，Windows 實際行為仍未驗證（見 3.1）** |
+| 1.8 | **更正**：先前文件寫 `word_923B94 = 0xFFFF`，實際為 `0x0000`（`0xFFFF` 在 `0x923B98`） | 已更正 `PROJECT_AUDIT.md` | 唯讀 PE 解析；反編譯全檔無直接寫入 |
+| 1.9 | UDP 未知：`dword_923B90`／`word_923B94` 語意 | 已解決（反編譯）：未設定端點哨兵 `(0.0.0.0, 0)`；`sub_5ECCEF` 將其存入 `this+1884`，與「`+1884 != 0` 表示 relay IP 已知」一致 | `PROJECT_AUDIT.md` UDP B 節 |
+| 1.10 | 已記錄的 UDP 數值交叉核對（抽查 5 項：50 ms、500 ms、6000 ms、`1000×relay_mode`、`this+1900` 寫入點） | 5 項與反編譯一致，無需更正。其餘 UDP 數值未逐一重核，列為待查 | `sub_5EC0B6`、`sub_5EC0A2`、`sub_4F2065` 讀取核對 |
+| 1.11 | e2e Pass 40 偶發逾時（前幾輪） | **已定位並修正（第十一輪續二）**：測試寫死 item 索引 42，但該索引是否存在取決於房間的地圖與 roomSn（全部 319 張地圖 × 40 個 roomKey 中，只有 3584／12760 組合出現索引 42，約 28%；其中 180 張地圖從未出現）。以 `nextRoomSn=1003` 重現：原測試逾時於 `S2C GAME_ITEM_PICKUP`；修正後通過，對照組 1001 通過。Full Flow 的 `u8(7)` 同類寫死已一併修正。**殘餘**：全檔執行中，哪一個前置測試使 roomSn 變動未定位（房間計數來自共用伺服器） | `tests/e2e.test.ts` Full Flow 與 Pass 40；全檔 75/75 |
+| 1.12 | Survival 初始命數 3 寫死（`SURVIVAL_DEFAULT_LIVES`，`opcodes.ts`） | 已實作：`BNB_SURVIVAL_DEFAULT_LIVES`（1..99，預設 3）。預設值為伺服器政策，**客戶端來源未驗證**（`CSurvivalComponent` 只讀兩個 u8，未見命數來源） | `hardening` 23 pass（含 admin HTTP 測試） |
+| 1.13 | 管理 API `/api/grant` 的背包檢查、扣款、發道具分屬三個呼叫，不在同一 transaction（同步執行下實際無競態，但不符合「同一 transaction 內檢查」的要求） | 已實作：`GameStore.grantCurrencyAndItem`，檢查、扣款與發道具在單一 transaction；滿箱回 409 且不扣款 | `inventory-cap` 1 新測試（滿箱不扣款、有空間兩者皆成功）；`hardening` 1 新 HTTP 測試（409、Lucci 不變）；變異：移除 transaction 內檢查 → 1 fail，已還原 |
+| 1.14 | `sub_5EC595` 是否為 `[04]` 發送者（第十一輪查證） | 已排除：3 個直接呼叫點分別位於 `sub_5EC4E0`（狀態 2→3 的遞迴）與 `sub_5EC943`（收包），`sub_5EC595` 本體沒有送出呼叫，只做 peer 狀態驗證與寫入端點 | 反編譯 L443940、L444270、L444290；PE E8/E9 掃描一致 |
+| 1.15 | 清理 cutoff 的 `86_400_000`（`store.ts`） | 已修正為既有的 `MS_PER_DAY`（單位換算，不是政策，不外部化） | `hardening` 23 pass |
+| 1.16 | 未被呼叫的 `buildS2C*`（58 個）是否遺漏 | 已逐一判定並記於第 9 節；`tests/unsent-builders.test.ts` 守門（新增 builder 未判定即失敗）。刪除 2 個從未使用的空 SmartStream 包裝（`buildEmptyShopCatalogSmartStream`、`buildEmptyMultiSvrSmartStream`；對應檔案由其他路徑產生） | `unsent-builders` 3 pass；變異（新增未使用 builder）exit 1，還原後 `cmp` 一致 |
+| 1.17 | e2e 併行穩定性 | 第十一輪查證：三個 e2e 檔案併行各 75/75 通過，未觀察到併行造成的額外失敗；其偶發失敗的機制已併入 1.11 | 見 1.11 |
+| 1.18 | `PROJECT_AUDIT.md` UDP 段落的 a／d／e／f 待修項（過期引用） | **第十三輪第三回合續：已解決（文件引用過期）**。現行 PROJECT_AUDIT 的 UDP 段落只有 A–D 節與編號 1–23，不存在 a／d／e／f 標記，因此沒有待修清單可對照。先前「已逐項核對」只是 grep 確認文字存在，已撤回（第十三輪）。UDP 的未解項目以 C 節的「未知」與 3.x 列為準。| 重新列舉 PROJECT_AUDIT 的 UDP 標記，確認無 a／d／e／f |
+| 1.19 | 公會公告無作者，帳號刪除無法定位（6.10） | 已實作：`guilds.notice_author_char_id`（遷移欄位）；建立公會時記錄建立者角色；帳號刪除時清空由被刪角色撰寫的公告；管理 API 寫入與既有資料不設作者 | `hardening` 新增 2 測試（清除被刪角色公告、保留營運公告與他人公告）；變異（移除清除語句）→ 1 fail，還原 `cmp` 一致 |
+| 1.20 | 稽核列的操作者 IP 為完整個資（5.5） | 已實作（選項）：`BNB_ADMIN_AUDIT_IP_MODE=full\|masked`，預設 `full`（與原行為一致）；`masked` 保留 IPv4 `/24`、IPv6 `/48`，無法解析的位址記為空字串 | `audit-ip` 6 pass；`hardening` HTTP 測試（masked 下稽核列為 `127.0.0.0`）；變異（停用遮罩）→ 1 fail，還原 `cmp` 一致 |
+| 1.21 | 新 `BNB_*` 設定未文件化 | 已實作守門：src 中每個 `BNB_*` 字面值必須出現在 README 與 `.env.example`。掃描發現 `BNB_ADMIN_AUDIT_IP_MODE` 未文件化，已補 | `env-docs` 3 pass |
+| 1.22 | `BNB_*` 整數解析規則不一致：埠號、非負整數、道具 ID、`BNB_KART_FINISH_LAP` 用 `Number()`，接受 `1e3`、`0x10` | 已修正：統一為 `parseDecimalInteger`（只接受十進位，允許前後空白與負號）；與 `resolveBoundedIntEnv` 一致 | `env-bounds` 39 pass；變異（還原舊版）→ 4 fail，還原 `cmp` 一致 |
+| 1.23 | 未被測試名稱引用的 `BNB_*` 變數（原 36 個） | 已補參數化覆蓋（`tests/env-bounds.test.ts`），現在 125 個字面值全部被測試引用。`BNB_MATCH_INIT_DELAY_MS` 上界已改為匯出的 `MAX_TIMER_DELAY_MS` 並於 `env-bounds` 檢查 | `env-bounds` |
+| 1.24 | `FX` 名稱回退（`Item/CoinGold`、`Item/ItemNeedle_Bazzi`）無資產證據 | 已具名為 `FX_FALLBACK_NAMES` 並於註解標記。`Basket00`、`Set_defaulticon`、`Slot000` 在 `CA.exe` 中有證據。`CoinGold`、`ItemNeedle_Bazzi` 在 CA.exe、反編譯與資源中皆無命中，保留為既有行為，不自行改名。**殘餘**：需客戶端或資產證據才能確認正確名稱 | `item-fx-names`（守門：二進位未命中的名稱必須與明列清單完全相等） |
+| 1.25 | 稀有獎品廣播（S2C 58）為死碼：`drawGachapon` 寫死 `isRare: false` | 已實作：`reward_pool_items.rare`（預設 0，遷移）；`/api/reward-pools` 接受可選 `rare` 布林值；抽中標記項目時回報 `isRare` 並由既有路徑發 S2C 58。**不由道具 ID 推論稀有度**；官方稀有度規則未知，預設全部不播報。管理台載入獎池時保留 `rare`（否則載入後再儲存會把稀有標記清為 0；此回歸已由 `admin-limits` 的 HTTP 往返測試捕捉，變異 1 fail）。第十三輪補上確定性 e2e：單一 `rare=true` 項目、權重 1，以 3001 代幣轉蛋（C2S 307），斷言收到 S2C 255 與 S2C 58（box 3001、prize 2001），非稀有對照不播報，測試結束還原獎池（變異 `isRare: false` → 1 fail，已以 `cmp` 還原）。舊的條件式斷言（魔力籃路徑）仍保留，僅在隨機命中時執行 | `rare-prize`（4 pass，變異 2 fail）；`admin-limits`；e2e `a gachapon prize the operator marks rare…`（1 pass） |
+| 1.26 | 管理 API 的寫死上限（grant delta、grant qty、coupon 預設與上限、禁言 percent、`86_400_000`） | 已外部化或具名：`BNB_ADMIN_MAX_GRANT_DELTA`（預設 100000000，1..4294967295）；`DEFAULT_COUPON_DAYS = 90`、`DEFAULT_COUPON_MAX_USES = 100`；數量改用 `MAX_SHOP_ITEM_QTY`；禁言 `percent` 改 `MAX_U8`；天數換算改 `MS_PER_DAY`。`parseFiniteInt` 字串僅接受十進位 | `admin-limits`（7 pass，變異 exit 1） |
+| 1.27 | `BNB_*` 字串設定空白值行為不一致（`BIND_HOST`、`DB_PATH`、`GROUP_NAME` 得空字串；`PUBLIC_IP`、`CHANNEL_NAME` 拋錯） | 已統一為 `envText`：空白視同未設定，與 README 表格的內建預設一致 | `env-defaults`（3 pass，變異 1 fail）、`env-bounds` 39 pass |
+| 1.28 | gachapon `boxItemId` 隱含預設 3001；`3001`／`3002` 以字面值散落於 `shop.ts`、`context.ts` | 已移除預設值，`boxItemId` 改為必填。`3001`（轉蛋箱）與 `3002`（魔力籃箱）為 `S2C 58` 的**客戶端協定識別碼**，已具名為 `GACHAPON_BOX_ITEM_ID`／`BASKET_BOX_ITEM_ID`（`opcodes.ts`），`shop.ts` 與 `context.ts` 皆引用。**更正前一版說法**：它們與 `BNB_GACHAPON_TOKEN_ITEM_ID`（消耗的代幣，由營運者設定）無關，兩者是不同概念。`3001` 同時是魔力籃的鑰匙幣（`S2C 257`）。殘餘：`3001`／`3002` 的客戶端定義仍只由規格與 CA.exe 位元組推得，未在實機上核對 | `item-fx-names`（4 pass，含常數值與 itemType 19 映射）；全套 `run check` 341 pass（第十二輪最終，`/tmp/r17/check_r18b.log`；第十三輪重跑為 342 pass，見 `/tmp/r18/check_r18c.log`，新增 1 個稀有獎品 e2e；含 e2e 的 C2S 307 轉蛋與 S2C 58 條件斷言） |
+| 1.29 | 管理台數字輸入缺 min/max，且等級超過 255 會被伺服器靜默截斷（`setCharacterRank` 的 `Math.min(255, …)`，GM 聊天 `/rank` 亦同） | 已統一：`MAX_CHARACTER_LEVEL = 255`（具名，經驗曲線與 rank 寫入共用）；`/api/rank` 與 `/rank` 超出即拒絕；`rkLevel` 補 `1..255`；道具 ID、售價、Cash 欄位補 `MAX_U32`／`MAX_CASH`；`cDays` 欄位取代寫死的 `days: 90`；`cMax` 補 `1..4294967295`。**殘餘**：`gLucci`、`gCash`（`BNB_ADMIN_MAX_GRANT_DELTA`）與 `cLucci`（`economy.maxLucci`）的上限為執行期設定，頁面無法靜態標示，僅伺服器強制 | `admin-limits`（12 pass；變異 level 上限移除 → 1 fail，已還原 `cmp`） |
+| 1.30 | 文件與程式的交叉引用缺乏機械守門（編號重複、引用路徑不存在、引用的 `BNB_*` 變數不在程式中、第 9 節 builder 不存在） | 已實作：`tests/docs-consistency.test.ts`（4 pass）。第 3 節 3.5、3.6 編號重複已修正（舊項目順延為 3.7 至 3.16），6.6 交叉引用同步。**限制**：此測試只驗證存在性，不驗證敘述為真 | `docs-consistency` 4 pass；首次執行 32 筆為誤報（`process.env.NAME` 形式），已改比對方式 |
+| 1.31 | UDP ladder 回覆的消費端（第十三輪續） | 已解決（反編譯）：客戶端接受的 gamePort+1 回覆為 `00 02`（`sub_5B206F`），伺服器現行行為與之一致，不改。`05 00` 回聲無已找到的消費端，殘餘見 PROJECT_AUDIT C.21 | `PROJECT_AUDIT` UDP C.21 |
+| 1.32 | 文件交叉引用缺乏守門（`C.n` 指向 UDP 盤點 C 節、OPEN_ITEMS 內的 `見 N.N`） | 已實作：`tests/docs-consistency.test.ts` 新增 2 項測試（共 6 pass）；`C.n` 解析範圍限定於 PROJECT_AUDIT「## UDP 盤點」段落的 C 節（同名 C 節在硬編碼分類中也存在，避免誤判）。首次執行無斷鏈 | `docs-consistency` 6 pass |
+
+## 2. 已實作、前幾輪完成（摘要）
+
+背包上限（wire 400、可調 1..400）、meta 128 bytes clamp、TCP 連線與佇列上限、每 IP 連線上限、管理 API HTTPS 與明文警告、管理稽核、記錄保留、帳號刪除、SQLite 備份與還原（測試層級）、欄位加密（AES-256-GCM，未設 key 維持明文，`BNB_FIELD_ENCRYPTION_REQUIRED` 可強制）、經濟與房間計時器、全部限流數量與 6 個時間窗、admin 401 每 IP 限流（超限回 429）、legacy 中繼預設關閉、密碼找回開關、UDP endpoint sweep 上下界、UDP 各項防護與統計。詳見 `docs/PROJECT_AUDIT.md`。
+
+## 3. 外部證據阻擋（本地無法解決）
+
+| # | 未知 | 需要的證據 |
+|---|---|---|
+| 3.1 | Windows 下 UDP `ECONNRESET` 與整體 socket 行為 | Windows 實機執行 UDP relay 與 flood 測試 |
+| 3.2 | CA.exe 與台版伺服器互通（全部封包、UDP 流程） | 真實 CA.exe 連線與伺服器端封包／日誌比對 |
+| 3.3 | `[04]` keepalive 的客戶端發送者 | 找到呼叫者（反編譯負向結果見 PROJECT_AUDIT C.17，不重試同一 pattern；第十一輪已排除 `sub_5EC595`，見 1.14） |
+| 3.4 | `this+1900`（本地 slot）語意，`sub_43827E` 解碼整數的意義 | 執行期觀察或更多 `::j` 物件型別證據 |
+| 3.5 | Ladder UDP 探測的 `05 00` 回聲（第十三輪）：探測線上為 `00 05`（已反編譯確定）；客戶端接受的回覆為 `00 02`（`sub_5B206F`，已確定，與伺服器現行行為一致）。未解：`CStage::sub_4B9743`（`u16 == 5`）未找到 UDP 可達呼叫點，故 `05 00` 回聲無已知消費端 | 實機抓包：客戶端 ladder 探測的實際位元組、發往的埠（`gamePort+1`？）、以及收到 `00 02` 或 `00 05` 時的行為。已確定：探測為 `00 05`、目的 `gamePort+1`、S2C 289 觸發；客戶端接受的回覆為 `00 02`（`sub_5B206F`），伺服器現行行為正確。**行為未改**。殘餘見 3.5，詳見 PROJECT_AUDIT C.21 |
+| 3.6 | 登入 NAT 探測（`00 05`→`00 02`）的送出端（第十三輪）：`CLoginStage::sub_567B0F` 只設定狀態，不送出；`sub_693100` 的呼叫者僅有 ladder、`CUDPPeerServer::sub_5EC26A`、`CUDPPeer::sub_5EC374` | 找到送出端（可能為狀態機 vtable 呼叫），或實機確認 NAT 探測的目的埠與觸發時機。勿再沿 `sub_567B0F` 追查（見 PROJECT_AUDIT C.22） |
+| 3.7 | `sub_5EC943` 的 hole-punch 索引與目標 slot 對應（byte2） | 實機封包或更深的候選表追蹤 |
+| 3.8 | `relay_mode` 客戶端用途與官方實際值 | 實機比對 S2C 135 後的通知行為 |
+| 3.9 | legacy `[dst_ip][dst_port]` 中繼格式是否存在 | 實機或其他客戶端版本證據（目前預設關閉） |
+| 3.10 | C2S 31 憑證封包的 caller 與語意 | **第十三輪第三回合續（靜態證據）**：`sub_5D8494` 在 `CA.exe` 中**沒有 E8／E9 直接呼叫，也沒有任何資料或虛擬表指標指向它**（PE 掃描；對照組 `sub_693100` 找到 5 個呼叫點，與反編譯一致，驗證掃描器有效）。結論：該建構器在靜態二進位中不可達。語意（`u8 cnt` + 加密 id／pw）與 C2S 2 相同，伺服器僅在登入階段共用 parser。仍未知：動態產生的間接呼叫（未見證據）。實機封包 | 實機封包確認 C2S 31 從未送出；若已確認不可達，本項可降為「刻意不做」 |
+| 3.11 | `SendMessageA` 通知的接收端 | 客戶端 UI 追蹤 |
+| 3.12 | 官方伺服器經濟規則（發獎、轉蛋成本、Cash/Lucci 轉換、賣價、UserMarket 權限） | 官方規則文件；目前全部為本地營運政策 |
+| 3.13 | C2S 11 Web／GI token 的 issuer | 官方 token 規格；目前 fail-closed |
+| 3.14 | C2S 284／322 Nexon Club 的 discriminator | 原生憑證提交樣本 |
+| 3.15 | C2S 47／65 法定姓名欄位的服務端語意 | 可信的已驗證法定姓名來源 |
+| 3.16 | 遊戲內 StageClear、NPC、Kart 進度的服務端權威 | 伺服器擁有的地圖物件與事件證明（目前只驗範圍與所有權，見 PROJECT_AUDIT 信任模型） |
+
+## 4. 平台或協定限制（應用層無法解決）
+
+| # | 限制 | 說明 |
+|---|---|---|
+| 4.1 | TCP accept backlog 無應用層上限 | Bun 1.4.5 `Bun.listen` 型別未提供 backlog 參數，只能由 OS（如 `somaxconn`）設定 |
+| 4.2 | 每 peer 獨立已連接 UDP socket（死端點抑制，C.2） | 目前 Bun 的 socket error 不含目的位址。改為每 peer 獨立 socket 會改變對外來源埠，客戶端預期來源為中繼埠；需要「多個 socket 共用同一來源埠」的能力，本專案未驗證 Bun 1.4.5 可做到，因此不實作 |
+| 4.3 | DB 靜態加密（encryption at rest） | `bun:sqlite` 沒有內建加密頁面層。本專案只做欄位加密；磁碟加密需由部署環境提供 |
+| 4.4 | 遊戲 TCP 的 TLS | CA.exe 的 cipher（固定 S-Box、CRC）不是現代認證加密，客戶端無法改為 TLS；管理 API 可用 HTTPS |
+| 4.5 | IPv6 peer | CA.exe 的 endpoint 欄位為 IPv4（wire 格式），刻意拒絕 |
+
+## 5. 刻意設計（不做，附理由）
+
+| # | 項目 | 理由 |
+|---|---|---|
+| 5.1 | 對局中重送 S2C 135 以更新端點 | S2C 135 是完整初始化流程，沒有證據可安全局部更新；PLAYING 後端點釘住 |
+| 5.2 | 同 host 端點遷移的身份認證 | 需要客戶端協定支援 per-session token；目前為殘餘風險（見 C.12） |
+| 5.3 | 釘住端點不因租約到期移除 | S2C 135 表為該局快照，移除會破壞對局中的對應 |
+| 5.4 | `callbackErrors` 不記錄訊息或堆疊 | 避免把內部細節或個資寫進統計 |
+| 5.5 | 稽核紀錄不整列刪除，只把 target 中與被刪帳號 username 或角色 ID 完全相符的值替換為 `(deleted)` | 保留路由、狀態、時間與操作者 IP，維持問責可追溯；每列 target 只記第一個識別欄位，故不會留下多個識別值。**殘餘風險**：操作者 IP 預設仍完整保留（個資）；可設 `BNB_ADMIN_AUDIT_IP_MODE=masked` 改為只留網段（見 6.12） |
+| 5.6 | 客戶端 P2P 直連來源驗證缺口 | 客戶端行為，伺服器無法修正；中繼路徑仍由所有權與房間檢查保護 |
+
+## 6. 營運決策（程式無法替代）
+
+| # | 決策 | 目前預設 | 說明 |
+|---|---|---|---|
+| 6.1 | 背包 wire 上限 400 列、meta 128 bytes | 400／128 | **已由使用者確認接受（第十三輪第三回合續）**。400 是 S2C 194 單一 frame 的安全上限，128 是 meta 推導上限；營運者仍可經 `BNB_*` 設定調整 |
+| 6.2 | 經濟參數（Lucci、Cash、賣價、獎勵、道具天數） | 與舊行為一致 | 本地營運政策，不是官方規則 |
+| 6.3 | legacy `[dst_ip][dst_port]` 中繼 | 關閉 | 實機確認前維持關閉；依賴舊格式的客戶端需設 `BNB_UDP_LEGACY_IP_PORT_RELAY=true` |
+| 6.4 | 密碼找回回傳臨時密碼 | 開啟（相容） | 已知風險；可設 `BNB_PASSWORD_RECOVERY_ENABLED=false` |
+| 6.5 | 記錄保留期限 | 永久 | 營運者依法規設定 |
+| 6.6 | `relay_mode` 預設 | 0 | 官方值未知（3.8） |
+| 6.7 | `BNB_PUBLIC_IP` | 預設 `127.0.0.1` | 部署必須設定為公開 IP，否則客戶端收到錯誤端點 |
+| 6.8 | 加密金鑰管理與保管 | 未設定（明文） | 遺失金鑰會 fail-closed，需營運端保管 |
+| 6.9 | 備份保管與清除 | 不自動清除 | 已備份資料不受帳號刪除影響；需營運端制定保留與清除政策 |
+| 6.10 | 公會公告的個資殘留 | 部分處理（第十一輪續二） | 玩家於建立公會時寫入的公告，現在記錄作者角色（`guilds.notice_author_char_id`），帳號刪除時清空。**殘餘**：管理 API 寫入的公告（無作者，屬營運端）與升級前已存在的公告無法歸屬，維持原樣 |
+| 6.11 | 法律合規（個資、刪除要求） | — | 需營運端與法務決定 |
+| 6.12 | 管理稽核的來源 IP 寫法 | `full` | **已由使用者確認維持 `full`（第十三輪第三回合續）**。完整位址利於問責；若法規要求最小化個資，設 `BNB_ADMIN_AUDIT_IP_MODE=masked`（代價：無法區分同網段的操作者） |
+
+## 7. 刻意保留的硬編碼（協定、安全或結構）
+
+| # | 常數 | 理由 |
+|---|---|---|
+| 7.1 | `MTUDP_MAX_SUBFRAME_BYTES = 256`、`ROOM_SLOT_COUNT = 8`、`MAX_CA_QUEST_SELECTOR = 19` 等 | 協定或 wire 格式固定 |
+| 7.2 | `UDP_PROTECTION_VALUE_MAX = 1e9`、`MIN_PUBLIC_ADMIN_TOKEN_LENGTH = 32`、`RECOVERY_TEMP_PASSWORD_RANDOM_BYTES = 16` | 安全底線或防整數溢位，不應由營運者放寬 |
+| 7.3 | `MAX_SHOP_ITEM_QTY = 999`、`MAX_SHOP_PERIOD_DAYS = 3650`、`MAX_RECORD_RETENTION_DAYS = 3650` | 資料結構或 wire 寬度上限。後台與 store 的道具天數上限已統一引用 `MAX_SHOP_PERIOD_DAYS`（第十一輪後續），`config.ts` 的 1..3650 範圍由 `hardening` 測試鎖定與 store 一致 |
+| 7.4 | `MAX_EXCHANGE_OFFER_ITEMS = 20`、各種 batch 上限（64） | 協定或客戶端介面相容上限；**來源未證實**：交易欄位的格數常數在反編譯中未找到（`CExchangeStage` 以 `this + 7*side + 3719` 索引，stride 7，格數未定位），列為待查 **第十三輪第三回合續（反編譯）**：交易側以 `this + 7*side + 3719` 索引的每格結構（`sub_55D805`）其容量欄 `+6` 來自 wire 讀入，並非寫死常數；交易格數上限 20 的來源仍未定位。|
+| 7.5 | `RATE_LIMIT_BUCKET_SWEEP_INTERVAL_MS = 1000`、清掃門檻 4096 | 內部清理節奏，不改變限流結果 |
+| 7.6 | DDL 的 `DEFAULT 30`（`shop_catalog`、`item_coupon_rules`） | 只在 INSERT 省略欄位時生效；所有應用程式寫入路徑都明確傳值（已查證） |
+| 7.7 | 首次建立資料庫的 seed 目錄、獎池、起始券 | 第一次建庫的示範資料，之後以後台管理 |
+| 7.8 | 後台 HTML 表單預填 30 天 | 只是 UI 預設值，送出時為明確值 |
+| 7.9 | `PERMANENT_RESTRICTION_UNTIL_MS`、`DELETED_CHAR_ID_MARKER`、`RESERVED_PRIVILEGE_META_RE`、`KNOWN_GM_CHAT_VERBS` | 政策字串或語意標記，調整需同步文件與測試 |
+| 7.10 | `fxidx.ts` 的 `MAX_FX_IDX_FILE_BYTES`、`MAX_FX_IDD_ENTRY_BYTES`、`MAX_FX_IDX_ENTRIES`、`MAX_FX_BMD_*`（尺寸、規則數、快取） | 本地資源檔解析器的防護上限（防止損毀或惡意資源耗盡記憶體）；正常 TW v22 資源遠低於上限，不外部化 |
+| 7.11 | `FALLBACK_FX_ITEM_KIND_COUNT = 131`（`handlers/game.ts`） | 只在 Fx.idd 未載入時使用；載入後以檔案實際項目數為準。**已核對（第十一輪續二）**：倉庫內的 TW v22 `Fx.idd` 解出 131 個道具，kinds 為連續 0..130（`tests/fx-assets.test.ts`） |
+| 7.12 | `rooms.ts` 七個 `setTimeout` 的延遲（warn、grace、vote kick、init、round、fuse、return） | 盤點結果：皆由 `roomTimers`、`matchInitDelayMs`、`matchReturnDelayMs`、`voteKickTimeoutMs`、`roundTimeSec` 等設定控制；`max(10, …)`、`max(50, …)` 為內部最小值保護，防止 0 毫秒忙迴圈 |
+| 7.13 | `crc.ts` 的 Adler-32 `MOD = 65521`；`packet.ts` 的 `OLE_EPOCH_OFFSET_DAYS = 25569` 與 `MS_PER_DAY` | 演算法與日期格式常數（RFC 1950、Windows OLE 日期），不應由營運者調整 |
+| 7.14 | 解析防護上限：`shop.ts` 的 `MAX_SHOP_AUTH_CHARS = 8`、`MAX_SHOP_CART_ENTRIES = 64`、`MAX_EQUIP_SYNC_PAIRS = 64`、`MAX_CUSTOM_META_UPDATES = 64`；`auth.ts` 的 `MAX_CLIENT_INTEGRITY_PROBE_ENTRIES = 100` | 客戶端宣告的 count 超過上限即**拒絕**（不截斷、不交付部分資料），用來防止超大 count 耗盡記憶體。客戶端實際最大值未證實（同 7.4） |
+| 7.15 | `store.ts` 的 `MAX_MEMO_BODY_CP950_BYTES = 200` | memo 內文的 CP950 位元組上限，伺服器政策；客戶端 UI 上限未證實，超過即拒絕 |
+| 7.16 | `store.ts` 的 `MAX_ACCOUNT_RESTRICTION_DAYS = 3650` | 禁言／封鎖天數上限（0 = 永久）。與 `MAX_RECORD_RETENTION_DAYS` 同為 10 年，管理 API 與 store 共用同一常數。**決定**：不外部化，超過 10 年的限制以永久（0）表示 |
+| 7.17 | `fxidx.ts` 的 `DEFAULT_TW_MAP_ID = 302`；`opcodes.ts` 的 `GM_PERMISSION_PROFILE_ID = 1` | `DEFAULT_TW_MAP_ID` 同時是房間預設地圖，也是 `rooms.ts`（L674）與 `lobby.ts`（L334）判斷「預設房」的依據，改動會改變既有房間判斷。`GM_PERMISSION_PROFILE_ID` 為 S2C 50 權限表的 GM 配置（規格列明 `perm_id=1`） |
+| 7.18 | `config.ts` 的 `MAX_TIMER_DELAY_MS = 2_147_483_647`、`MAX_TCP_SESSIONS = 65_535`；`session.ts` 的 `MAX_QUEUED_TCP_WRITE_BYTES_PER_SESSION` | 前兩者為平台限制與環境變數硬上限（`setTimeout` 2^31−1；對應的 `BNB_*` 預設值皆可設定）。第三者為預設值，實際值由 `BNB_*` 設定 |
+| 7.19 | 協定寬度與欄位上限群組：`game.ts` 的座標 `<64`、批次 `cnt<=256`；`rooms.ts` 的圖格 `<=256`、`npcStates <256`；`shop.ts` 的 `rankFlag<=10`、`slot<=7`；`auth.ts` 的 `slen<=64`；`lobby.ts` 的標題 `<=120`、密碼 `<=64`；`store.ts` 的帳號 `<=32`、密碼 `<=64` | 來自 wire 欄位寬度或客戶端欄位長度推定，超過即拒絕或忽略。**未證實**：逐項對照 CA.exe 的 UI 上限尚未完成（列為待查），因此不外部化，以免與客戶端不相容 **第十三輪負向查證**：客戶端 UI 輸入長度若由 `EM_SETLIMITTEXT`（`0x00C5`）設定，反編譯中無直接呼叫點（`SendMessageA` 共 44 處已列舉，皆為其他訊息），寬度來源仍未證實。|
+| 7.20 | 管理輸入上限：獎池 `1..100` 筆、獎品 slot `0..255`、獎品數量 `1..999`、獎品標籤 `<=64` 字、道具購買數量 `1..99`（`store.ts`、`shop.ts`）；等級 `MAX_CHARACTER_LEVEL = 255`（`/api/rank` 與 GM `/rank` 超界拒絕，不截斷）；`/api/grant` 單次 `|deltaLucci|`、`|deltaCash|` 上限 `BNB_ADMIN_MAX_GRANT_DELTA`（預設 100000000，1..4294967295）；`/api/coupons` 天數預設 90、上限 3650，`max_uses` 預設 100、上限 `MAX_U32`；禁言 `percent` 上限 `MAX_U8` | 管理端輸入驗證，不是官方規則。已具名或外部化者：`BNB_ADMIN_MAX_GRANT_DELTA`（第十二輪）、`DEFAULT_COUPON_DAYS`／`DEFAULT_COUPON_MAX_USES`（具名）、`MAX_CHARACTER_LEVEL`（具名）。管理台 `min`／`max` 已與伺服器對齊（`#cDays` 1..3650、`#cMax`、等級、道具 ID、售價、Cash）；`gLucci`、`gCash`、`cLucci` 為執行期上限，僅伺服器強制，頁面不標示。未外部化：獎池、獎品數量與等級上限若放寬，可能超出客戶端顯示或 wire 計數欄位的寬度，需先證實客戶端範圍。測試：`admin-limits`（12 pass）、`env-bounds`（39 pass） |
+
+## 8. 驗證缺口（誠實揭露）
+
+- 所有 UDP 與協定測試都在本機 loopback 與 Bun 內完成，**未與真實 CA.exe 互通**。
+- Windows 未測（3.1）。
+- e2e Pass 40 偶發逾時的機制已重現並修正（見 1.11）。第十三輪第三回合續：e2e 全檔連續 3 次 76/76 通過（45–92 秒），未再觀察到偶發失敗；但仍未定位使 roomSn 變動的前置測試，「未再觀察到」不等於「已證明無競態」。
+- 備份還原為測試層級（臨時目錄與 CLI 子行程），**未在正式資料或正式主機演練**。
+- 限流計數與時間窗在行程記憶體中，重啟清零，多行程不共享；NAT 共用 IP 可能耗盡 per-IP 額度。
+- 本表與文件只代表本地程式與測試的狀態，不代表官方或生產環境的證明。
+
+## 9. 未被 production 程式呼叫的 `buildS2C*`（逐一判定）
+
+`src/` 中共有 58 個匯出的 `buildS2C*` 未被呼叫。以下每一個都有分類與依據，並由 `tests/unsent-builders.test.ts` 守門：新增未使用的 builder 而未判定、或判定中的 builder 已被移除，測試都會失敗。
+
+分類原則：只有在規格或反編譯能證明「客戶端會因此封包正常運作，且伺服器確有對應狀態」時才送出；否則不盲送，因為多送一個客戶端不預期的 S2C 可能讓真實 CA.exe 失去同步。
+
+分類統計：台版停用（規格或 feat 旗標） 8 個；伺服器不擁有該狀態（客戶端回報或客戶端本地） 9 個；規格列為忽略／NOP 1 個；觸發條件未證實（不盲送） 40 個。
+
+| builder | 分類 | 依據 |
+|---|---|---|
+| `buildS2C72InteractionInvite` | 台版停用（規格或 feat 旗標） | 玩家互動邀請：規格標示台版未使用 |
+| `buildS2C118LadderWait` | 台版停用（規格或 feat 旗標） | 天梯排隊：TW 天梯停用（feat 32=false），伺服器無排隊狀態 |
+| `buildS2C119LadderCancel` | 台版停用（規格或 feat 旗標） | 天梯排隊取消：同上 |
+| `buildS2C213NxClubChange` | 台版停用（規格或 feat 旗標） | Nexon Club：C2S 284/322 消耗且不回應，無已驗證的發送條件 |
+| `buildS2C278UmExpiredNotice` | 台版停用（規格或 feat 旗標） | UserMarket：台版停用 |
+| `buildS2C279UmSoldNotice` | 台版停用（規格或 feat 旗標） | UserMarket：台版停用 |
+| `buildS2C286NexonClubPrompt` | 台版停用（規格或 feat 旗標） | Nexon Club 提示：同上 |
+| `buildS2C287NexonClubDlg` | 台版停用（規格或 feat 旗標） | Nexon Club 對話框：同上 |
+| `buildS2C167BonusStage` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | 獎勵關卡觸發：關卡進度由客戶端回報，伺服器不擁有關卡狀態 |
+| `buildS2C168TimingSync` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | 延遲凍結通知：場內時序由客戶端推進 |
+| `buildS2C169BatchMove` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | 批次移動物件：場內物件位置由客戶端回報，非伺服器權威 |
+| `buildS2C173RleTileUpdate` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | RLE 圖格更新：地圖格狀態由客戶端持有，非伺服器權威 |
+| `buildS2C174GameWordValue` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | 遊戲內數值（u16）：來源為客戶端遊戲狀態 |
+| `buildS2C181SpawnItem` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | 場內放置既有道具：道具生成由伺服器以 S2C 180 承載 |
+| `buildS2C190BadNetworkWarn` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | 網路不良警示：伺服器無法判定客戶端網路狀態 |
+| `buildS2C205DynMapInfo` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | 動態地圖資料（fxdynmapinfo.ssd）：伺服器不提供此資產，無權威來源 |
+| `buildS2C206StageClearScriptSync` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | 關卡／怪物腳本：伺服器不執行關卡腳本，僅驗證範圍 |
+| `buildS2C249ChatNop` | 規格列為忽略／NOP | 規格：忽略 / NOP，不需送出 |
+| `buildS2C14PingReply` | 觸發條件未證實（不盲送） | 心跳 Ping 回應（規格）；伺服器回應 C2S 14 使用 S2C 18，S2C 14 的主動發送條件未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C15GuildUserOnly` | 觸發條件未證實（不盲送） | GuildUserOnly 警告對話框（0 bytes）：觸發條件未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C22ChannelNotice` | 觸發條件未證實（不盲送） | 密語／廣播結果（kind 0/1）：密語錯誤目前以 S2C 49 回應，本封包觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C27EventFlagNotice` | 觸發條件未證實（不盲送） | 活動旗標通知：無對應活動系統，觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C28ChatPopupNotice` | 觸發條件未證實（不盲送） | 聊天彈窗通知：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C31ChatEventList` | 觸發條件未證實（不盲送） | 聊天活動列表：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C52ServerParamSync` | 觸發條件未證實（不盲送） | 伺服器參數同步：觸發與欄位語意未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C57EventSchedule` | 觸發條件未證實（不盲送） | 網咖／活動時程表（14 * u32）：無此設定來源，觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C59LoginAlert` | 觸發條件未證實（不盲送） | 登入提示（code, msg）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C60ConfigKvSync` | 觸發條件未證實（不盲送） | 設定 KV 同步：來源與觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C63DefaultItemTable` | 觸發條件未證實（不盲送） | 商城預設道具表：UI 頁面資料，觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C67RoomEnterCancel` | 觸發條件未證實（不盲送） | 取消或無法進入房間（0 bytes）：伺服器目前以其他錯誤路徑處理，本封包觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C75UserRefreshTrigger` | 觸發條件未證實（不盲送） | 觸發客戶端 CUser 刷新並回送 C2S 9/83：伺服器需要刷新的時機未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C76ChannelVersionCheck` | 觸發條件未證實（不盲送） | 頻道版本檢查（channel2 ssd）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C78PresetNameList` | 觸發條件未證實（不盲送） | 預設名稱列表：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C87GuildTeamScores` | 觸發條件未證實（不盲送） | 公會戰隊伍積分（CPrepareStageGuild）：未確認積分來源，觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C89VipPassHours` | 觸發條件未證實（不盲送） | 單一 slot 的 VIP 時數更新：VIP 時數已由 S2C 19 欄位承載，本封包觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C123StageSlotFlags` | 觸發條件未證實（不盲送） | 場內 slot 旗標表：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C124StartRestriction` | 觸發條件未證實（不盲送） | 開局資格錯誤（InvalidRoomMaster / InvalidGachapon / InvalidTMItem）：伺服器只檢查 S2C 117 與 S2C 112，gachapon／TM 資格規則未定義，見 OPEN_ITEMS 9 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C131Event2004Notice` | 觸發條件未證實（不盲送） | Event2004 通知：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C133SessionSlotPairs` | 觸發條件未證實（不盲送） | 8 組 session slot 配對：伺服器以既有封包同步，本封包觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C134SessionState` | 觸發條件未證實（不盲送） | session 狀態（u8）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C186PermPair` | 觸發條件未證實（不盲送） | 權限 ID 同步（perm_a, perm_b）：GM 權限已由 S2C 4 / 19 / 50 送出，本封包觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C187SessionSlotActive` | 觸發條件未證實（不盲送） | session slot 啟用（u8）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C188ItemStatTable` | 觸發條件未證實（不盲送） | 道具狀態表：伺服器以 S2C 194 同步背包，本表觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C196CharEquipLookup` | 觸發條件未證實（不盲送） | 角色／裝備同步表：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C201ShopPopupNotice` | 觸發條件未證實（不盲送） | 商城彈窗提示（op, a, b）：商城結果目前以 S2C 198 status 表達，op 語意未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C202ShopMyPageStatus` | 觸發條件未證實（不盲送） | 商城我的頁面狀態：UI 頁面資料，觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C215RemoveCartItem` | 觸發條件未證實（不盲送） | 待結帳購物車移除：伺服器採單次結帳（C2S 288），未見待結帳購物車狀態 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C226ZzangNotice` | 觸發條件未證實（不盲送） | 聊天公告（zzang）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C227ZzangError` | 觸發條件未證實（不盲送） | 聊天錯誤（zzang）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C228ChatNotice` | 觸發條件未證實（不盲送） | 聊天公告：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C232PermPair` | 觸發條件未證實（不盲送） | 權限 ID 同步（另一路徑）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C233SchoolZzangNotice` | 觸發條件未證實（不盲送） | 學校公告：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C234ChatStatus234` | 觸發條件未證實（不盲送） | 聊天狀態（nick, status）：觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C239LobbyClearList` | 觸發條件未證實（不盲送） | 清空／離開大廳（0 bytes）：未見需要本封包的狀態變化，觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C253CoupleStatus` | 觸發條件未證實（不盲送） | 單一 slot 的情侶狀態：情侶系統以 S2C 250 同步，本封包觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C262ShopExtraList` | 觸發條件未證實（不盲送） | 商城額外列表：UI 頁面資料，觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C268StageTripleStatList` | 觸發條件未證實（不盲送） | 道具券清單更新（CCouponSlotList）：商城道具券回應以 S2C 204／194 表達，本清單觸發未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+| `buildS2C288ToggleItemUnlimited` | 觸發條件未證實（不盲送） | CChatStage 處理器 ToggleItemUnlimited（規格 288 列）：伺服器發送條件未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 |
+
+**第十三輪第三回合續（使用者指示：仔細弄清楚）**：
+- 已核對：上表 40 個 `unverified-trigger` 的 builder，其規格所列的客戶端處理端位址（`sub_…`）皆存在於 `CA.exe.c` 的函式橫幅中（機械核對，無缺漏）。`131`、`202`、`226`、`227`、`228`、`253`、`262` 的處理端分別記於規格的範圍列（如 `226..230`、`250..254`、`198,199,201,202,212,224,262`）。
+- 結論：處理端存在只證明「客戶端能解讀此封包」，**不證明官方伺服器在何種條件下會送出**。觸發條件（伺服器狀態、時機、頻率）無法僅由客戶端二進位推定，盲送可能使真實 CA.exe 失去同步，因此全部維持不送出。
+- 要解除此項，需要實機證據：在真實 CA.exe 的對應操作中，觀察官方或本專案伺服器需要此封包的條件，並以 `tests/` 的確定性測試鎖定。
+- 本輪共更新 40 列依據欄。
+
+**未解**：上列 `unverified-trigger` 皆需要實機或客戶端觸發證據才能改為送出。`buildS2C124StartRestriction` 的 gachapon／TM 資格規則，伺服器端定義仍未知。
