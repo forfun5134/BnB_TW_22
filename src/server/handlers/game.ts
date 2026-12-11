@@ -9,6 +9,7 @@ import {
   TIMEBOMB_SUB_OP,
 } from "../../protocol/opcodes.ts";
 import { type DecodedFrame, type PacketReader, PacketWriter } from "../../protocol/packet.ts";
+import { TILE_BOARD_COLS, TILE_BOARD_ROWS } from "../../protocol/fxidx.ts";
 import {
   buildS2C21Chat,
   buildS2C49System,
@@ -118,7 +119,7 @@ function handleBombPlace(rt: RouterRuntime, session: ClientSession, rm: RoomStat
   const col = r.u8();
   const bombStyle = r.u8();
   const flags = r.u8();
-  if (row >= 64 || col >= 64) return;
+  if (row >= TILE_BOARD_ROWS || col >= TILE_BOARD_COLS) return;
   let throwF1 = 0;
   let throwF2 = 0;
   let throwF3 = 0;
@@ -165,7 +166,7 @@ function handleDynamicItemBatch(rt: RouterRuntime, session: ClientSession, rm: R
   for (let i = 0; i < cellCnt; i++) {
     const row = r.u8();
     const col = r.u8();
-    if (row < 64 && col < 64) validCells.push({ row, col });
+    if (row < TILE_BOARD_ROWS && col < TILE_BOARD_COLS) validCells.push({ row, col });
   }
   if (validCells.length === 0 || !allowDynamicItemEvent(rt, session)) return;
 
@@ -194,8 +195,8 @@ function handleBulaCapture(rt: RouterRuntime, session: ClientSession, rm: RoomSt
     const col = r.u8();
     // `CBulaComponent::sub_4F93D6` indexes a 13x15 stack bitmap as `15 * row + col` before
     // checking the tile. Do not echo out-of-board coordinates to clients (e.g. row=13,col=1).
-    if (row >= 13 || col >= 15) continue;
-    const cellKey = row * 15 + col;
+    if (row >= TILE_BOARD_ROWS || col >= TILE_BOARD_COLS) continue;
+    const cellKey = row * TILE_BOARD_COLS + col;
     // The native sender emits each newly captured cell only once; reject duplicates and replays
     // to avoid multiplying the client-side `cell_count * pts` score on an already-owned tile.
     if (seenCellKeys.has(cellKey) || rm.bulaOwners?.get(cellKey) === roomSlot) continue;
@@ -218,7 +219,7 @@ function handleBulaCapture(rt: RouterRuntime, session: ClientSession, rm: RoomSt
     const row = r.u8();
     const col = r.u8();
     // `sub_5856A4` returns an Fx item kind (or 0xFF for no drop); do not relay invalid item IDs.
-    if (!isValidFxItemKind(rt, itemKind) || row >= 64 || col >= 64) continue;
+    if (!isValidFxItemKind(rt, itemKind) || row >= TILE_BOARD_ROWS || col >= TILE_BOARD_COLS) continue;
     rawDrops.push({ itemKind, row, col });
   }
 
@@ -271,7 +272,7 @@ export function handleGamePacket(
       const r2 = r.u8();
       const c2 = r.u8();
       r.u16();
-      if (r2 >= 64 || c2 >= 64) return true;
+      if (r2 >= TILE_BOARD_ROWS || c2 >= TILE_BOARD_COLS) return true;
       const action = (packed >> 4) & 0x0f;
       const roomSlot = rt.resolveOwnedRoomSlot(rm, session, packed & 0x0f);
       if (roomSlot === null) return true;
@@ -570,7 +571,7 @@ export function handleGamePacket(
       for (let i = 0; i < cnt; i++) {
         const row = r.u8();
         const col = r.u8();
-        if (row < 64 && col < 64) tiles.push({ row, col });
+        if (row < TILE_BOARD_ROWS && col < TILE_BOARD_COLS) tiles.push({ row, col });
       }
       rt.ctx.rooms.handleStageClearMapInfo(session, s1, s2, tiles);
       return true;
@@ -633,7 +634,7 @@ export function handleGamePacket(
         const col = r.u8();
         const bombStyle = r.u8();
         const flags = r.u8();
-        if (row >= 64 || col >= 64) return true;
+        if (row >= TILE_BOARD_ROWS || col >= TILE_BOARD_COLS) return true;
         const bombId = (rm.nextBombId & 0xffff) || 1;
         rm.nextBombId = (bombId % 0xffff) + 1;
         rt.ctx.rooms.broadcastRoom(rm, () =>
@@ -654,7 +655,7 @@ export function handleGamePacket(
         const stateOrDmg = r.u8();
         const col = r.u8();
         const row = r.u8();
-        if (row >= 64 || col >= 64) return true;
+        if (row >= TILE_BOARD_ROWS || col >= TILE_BOARD_COLS) return true;
         rt.ctx.rooms.handleNpcAction(session, npcIdx, stateOrDmg, col, row);
       } else if (subOp === NPC_AI_ACTION.MOVE && r.remaining >= 8) {
         const styleFlags = r.u8();
@@ -664,7 +665,7 @@ export function handleGamePacket(
         const extra = r.u16();
         const col = r.u8();
         const row = r.u8();
-        if (row >= 64 || col >= 64) return true;
+        if (row >= TILE_BOARD_ROWS || col >= TILE_BOARD_COLS) return true;
         const bombId = (rm.nextBombId & 0xffff) || 1;
         rm.nextBombId = (bombId % 0xffff) + 1;
         rt.ctx.rooms.broadcastRoom(rm, () =>
@@ -779,7 +780,7 @@ export function handleGamePacket(
       const col = r.u8();
       const spawnerSlot = r.u8();
       const itemKind = r.u8();
-      if (row >= 64 || col >= 64 || spawnerSlot >= 8) return true;
+      if (row >= TILE_BOARD_ROWS || col >= TILE_BOARD_COLS || spawnerSlot >= 8) return true;
       // C2S 125 has no character-slot selector; attribute S2C 156 to this session's local ordinal 0.
       // Do not use a stale primary-slot fallback if the session no longer owns a room member.
       const roomSlot = rt.resolveOwnedRoomSlot(rm, session, 0);
@@ -916,7 +917,7 @@ export function handleGamePacket(
       const dirFlags = r.u8();
       const row = r.u8();
       const col = r.u8();
-      if (row >= 64 || col >= 64) return true;
+      if (row >= TILE_BOARD_ROWS || col >= TILE_BOARD_COLS) return true;
       rt.ctx.rooms.broadcastRoom(rm, () => buildS2C146KickBomb(dirFlags, row, col));
       return true;
     }
@@ -953,7 +954,7 @@ export function handleGamePacket(
       const row = r.u8();
       const col = r.u8();
       const packed = r.u8();
-      if (row >= 64 || col >= 64) return true;
+      if (row >= TILE_BOARD_ROWS || col >= TILE_BOARD_COLS) return true;
       const roomSlot = rt.resolveOwnedRoomSlot(rm, session, (packed >> 4) & 0x0f);
       if (roomSlot === null) return true;
       const kind = packed & 0x0f;
@@ -995,7 +996,7 @@ export function handleGamePacket(
         const itemKind = r.u8();
         const row = r.u8();
         const col = r.u8();
-        if (!isValidFxItemKind(rt, itemKind) || row >= 64 || col >= 64) continue;
+        if (!isValidFxItemKind(rt, itemKind) || row >= TILE_BOARD_ROWS || col >= TILE_BOARD_COLS) continue;
         entries.push({ itemKind, row, col });
       }
       if (entries.length === 0 || !allowDynamicItemEvent(rt, session)) return true;
@@ -1036,7 +1037,7 @@ export function handleGamePacket(
       while (r.remaining > 0) {
         const row = r.u8();
         const col = r.u8();
-        if (row < 64 && col < 64) cells.push({ row, col });
+        if (row < TILE_BOARD_ROWS && col < TILE_BOARD_COLS) cells.push({ row, col });
       }
       if (cells.length === 0 || !allowDynamicItemEvent(rt, session)) return true;
       const itemIdxs = rt.ctx.rooms.allocateDynamicItemIdxs(rm, cells.map(() => itemKind));
@@ -1062,7 +1063,7 @@ export function handleGamePacket(
       const r2 = r.u8();
       const c2 = r.u8();
       r.u16();
-      if (r1 >= 64 || c1 >= 64 || r2 >= 64 || c2 >= 64) return true;
+      if (r1 >= TILE_BOARD_ROWS || c1 >= TILE_BOARD_COLS || r2 >= TILE_BOARD_ROWS || c2 >= TILE_BOARD_COLS) return true;
       const action = (packed >> 4) & 0x0f;
       const roomSlot = rt.resolveOwnedRoomSlot(rm, session, packed & 0x0f);
       if (roomSlot === null) return true;
@@ -1144,7 +1145,7 @@ export function handleGamePacket(
       for (let i = 0; i < cnt; i++) {
         const row = r.u8();
         const col = r.u8();
-        if (row < 64 && col < 64) cells.push({ row, col });
+        if (row < TILE_BOARD_ROWS && col < TILE_BOARD_COLS) cells.push({ row, col });
       }
       if (cells.length === 0 || !rt.allowRateLimitedAction(
         `game-tile-destroy:${session.id}`,

@@ -16,6 +16,13 @@ export const MAX_FX_IDD_ENTRY_BYTES = 32 * 1024 * 1024;
 const MAX_FX_IDX_ENTRIES = 100_000;
 const MAX_FX_RESOURCE_NAME_BYTES = 1024;
 const MAX_FX_BMD_DIMENSION = 256;
+/**
+ * 圖格棋盤尺寸（列 × 欄）。`.bmd` 地圖標頭解析結果：TW v22 的 319 張地圖**全部**為 13 列 × 15 欄
+ * （`tests/board-bounds.test.ts` 會對照 Fx 資產驗證）。`CBulaComponent::sub_4F93D6` 也以 13×15 bitmap 索引（`15*row+col`）。
+ * 協定封包的 `row/col` 只能落在此範圍內；超出即拒絕，不得以 64 這類寬鬆的 u8 上限替代。
+ */
+export const TILE_BOARD_ROWS = 13;
+export const TILE_BOARD_COLS = 15;
 export const MAX_FX_BMD_SPAWN_POINTS = 256;
 export const MAX_FX_BMD_RULE_ENTRIES = 512;
 export const MAX_FX_BMD_RULE_NAME_BYTES = 1024;
@@ -671,6 +678,16 @@ function getBmdMap(data: FxGameData, mapName: string): FxBmdMapData | null {
   }
   cacheBmdMap(data, key, parsed);
   return parsed;
+}
+
+/** Return the `.bmd` tile-grid size (rows × cols) for a map, or null when the map is unavailable. */
+export function getMapBoardSize(
+  data: FxGameData | null | undefined,
+  mapName: string,
+): { rows: number; cols: number } | null {
+  if (!data) return null;
+  const bmd = getBmdMap(data, mapName);
+  return bmd ? { rows: bmd.rows, cols: bmd.cols } : null;
 }
 
 /** Return the `.bmd` player spawn point count (`2`, `4`, `6`, or `8`, defaulting to `8` if unavailable). */
