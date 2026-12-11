@@ -49,7 +49,7 @@ const DISPOSITIONS: Record<string, { category: Category; reason: string }> = {
   buildS2C63DefaultItemTable: { category: "unverified-trigger", reason: "商城預設道具表：UI 頁面資料，觸發未證實" },
   buildS2C67RoomEnterCancel: { category: "unverified-trigger", reason: "取消或無法進入房間（0 bytes）：伺服器目前以其他錯誤路徑處理，本封包觸發未證實" },
   buildS2C75UserRefreshTrigger: { category: "unverified-trigger", reason: "觸發客戶端 CUser 刷新並回送 C2S 9/83：伺服器需要刷新的時機未證實" },
-  buildS2C76ChannelVersionCheck: { category: "unverified-trigger", reason: "頻道版本檢查（channel2 ssd）：觸發未證實" },
+  buildS2C76ChannelVersionCheck: { category: "unverified-trigger", reason: "頻道版本檢查（channel2 ssd）：觸發未證實；版本相符路徑需帶 u8 flag（已由 matchedFlag 支援）" },
   buildS2C78PresetNameList: { category: "unverified-trigger", reason: "預設名稱列表：觸發未證實" },
   buildS2C87GuildTeamScores: { category: "unverified-trigger", reason: "公會戰隊伍積分（CPrepareStageGuild）：未確認積分來源，觸發未證實" },
   buildS2C89VipPassHours: { category: "unverified-trigger", reason: "單一 slot 的 VIP 時數更新：VIP 時數已由 S2C 19 欄位承載，本封包觸發未證實" },

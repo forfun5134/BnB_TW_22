@@ -455,7 +455,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`12`** | `sub_5D4139` | `u16 cnt`, `cnt * [ u16 pop ]` |
 | **`13`** | `vtable[+192]` (`CStage::sub_4B96B1`) | 切換進入大廳 `CLobbyStage (11)`：`[feat 22: u8 flag]`（台版固定帶 `0`）-> `sub_5AAA5C(11)` |
 | **`33`** | `vtable[+228]` (`CGuildIconSocket`) | 公會徽章 `.i16` 原始資料 (`sub_59D0D4`)：`u32 guild_id, u16 icon_ver, u32 size, raw[size]` |
-| **`14`** | `vtable[+200]` | 心跳 Ping 回應（`u32 timestamp` 或 `0` bytes） |
+| **`14`** | `vtable[+200]` | 心跳 Ping 回應（`u32 timestamp` 或 `0` bytes）。**處理端未定位**：CA.exe 中 `case 14` 僅見於 `sub_538B12`（S2C 204 的結果碼 `WrongCouponNo` 分支，非 opcode 分派）；以 vtable 位址查證前不得視為已核對 |
 | **`16`** | `sub_4BB82A` | 進入現金商城 (`sub_5AAA5C(14)`)：`u8 local_slot, u8 level, u32 wp, u32 lucci, u32 fxstock_crc, u32 stringtable_crc, u32 packagemap_crc, str shop_notice`, `s32 emblem_cnt, emblem_cnt * [ u8 slot_idx, u32 emblem_id, str text ]` *(台版 `feat 23=0` 不寫尾端 `u8 has_qmark`)* |
 | **`17`** | `sub_4B96E5` | 強制返回登入 / 關閉連線 (`0` bytes) |
 | **`18`** | `L171223` + `vtable[+196]` | 保活 Pong 回應（回應 `C2S 14`）：`u32 time_lo, u32 seq` |
@@ -472,7 +472,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`66`** | `sub_4A51B5` | 好友 / 公會成員分頁名單 (`CLobbyStage` `LB_Bt_Guild`，每頁上限 11 筆)：`u16 page_offset, u8 cnt`, `cnt * UserSimpleInfo(sub_4A4FBD)` |
 | **`69`** | `sub_4A5114` | 全部線上玩家分頁名單 (`CLobbyStage` `LB_Bt_All`，每頁上限 11 筆)：`u16 page_offset, u8 cnt`, `cnt * UserSimpleInfo(sub_4A4FBD)` |
 | **`75`** | `sub_4B94A6` | 觸發 `CUser` 刷新（`u32 cnt, cnt*[u32, str]`，並送 `C2S 9` & `83`） |
-| **`76`** | `sub_4B945F` | `u32 check_val`（驗證 `channel2_??.ssd` 版本同步） |
+| **`76`** | `sub_4B945F` | `u32 check_val`（驗證 `channel2_??.ssd` 版本同步）；**版本相符時**再讀 `u8 flag`（`sub_5D3E91`），flag≠0 才讀 SmartStream。`buildS2C76ChannelVersionCheck(v, matchedFlag?)` 於相符路徑需傳入 flag |
 | **`78`** | `sub_4B990D` -> `sub_5935DC` | `u32 cnt`, `cnt * [ u8 flag, u32 val, str name ]` |
 | **`89`** | `sub_4B992F` | `u8 local_slot, u32 vip_hours` (`sub_5ED327`) |
 | **`99`** | `sub_4B9D81` | `u16 code`（`11` -> 觸發 `C2S 78` 離開房間/程式） |

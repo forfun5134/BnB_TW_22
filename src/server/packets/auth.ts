@@ -613,9 +613,17 @@ export function buildS2C75UserRefreshTrigger(entries: Array<{ id: number; val: s
   return w;
 }
 
-/** S2C 76 — Channel Version Check (`sub_4B945F`: u32 version) */
-export function buildS2C76ChannelVersionCheck(version: number): PacketWriter {
-  return PacketWriter.base(S2C_OP.CHANNEL_VERSION_CHECK).u32(version >>> 0);
+/**
+ * S2C 76 — Channel Version Check (`sub_4B945F`: u32 version).
+ * 客戶端只在版本與本機相符時（`sub_4B945F` → `sub_5D42CF` → `sub_5D3E91`）再讀一個 u8 旗標；
+ * 旗標非 0 才接著讀 SmartStream。`matchedFlag` 未提供時維持版本不符路徑的原格式（僅 u32）。
+ */
+export function buildS2C76ChannelVersionCheck(version: number, matchedFlag?: number): PacketWriter {
+  const w = PacketWriter.base(S2C_OP.CHANNEL_VERSION_CHECK).u32(version >>> 0);
+  if (matchedFlag !== undefined) {
+    w.u8(matchedFlag & 0xff);
+  }
+  return w;
 }
 
 /** S2C 78 — Preset Name List (`sub_4B990D` -> `sub_5935DC`: u32 cnt, cnt * [u8 slot, u32 val, str name]) */

@@ -5078,6 +5078,8 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
     ]);
     const r76 = new PacketReader(packets.buildS2C76ChannelVersionCheck(2026).toUint8Array(), 3);
     expect([r76.u16(), r76.u32(), r76.remaining]).toEqual([S2C_OP.CHANNEL_VERSION_CHECK, 2026, 0]);
+    const r76m = new PacketReader(packets.buildS2C76ChannelVersionCheck(2026, 0).toUint8Array(), 3);
+    expect([r76m.u16(), r76m.u32(), r76m.u8(), r76m.remaining]).toEqual([S2C_OP.CHANNEL_VERSION_CHECK, 2026, 0, 0]);
     const r78 = new PacketReader(packets.buildS2C78PresetNameList([{ slot: 2, val: 9, name: "P2" }]).toUint8Array(), 3);
     expect([r78.u16(), r78.u32(), r78.u8(), r78.u32(), r78.str(), r78.remaining]).toEqual([
       S2C_OP.PRESET_NAME_LIST,

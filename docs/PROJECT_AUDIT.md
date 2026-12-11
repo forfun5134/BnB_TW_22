@@ -304,3 +304,12 @@
 **第十三輪第五回合補充（階級欄位核對）：** `characters.rank_flag` 在 S2C 19 寫出兩個欄位：`grade`（`min(10, rank_flag)`，規格 `grade(0..10)`）與 `rank_sub`（`min(6, rank_flag)`，規格 `rank_sub(<7)`），與規格一致，無需更正。階級升級公式 `min(10, floor(wins/3))` 與「每 3 勝升一級」屬本地營運政策，仍列於 OPEN_ITEMS 3.12，未視為官方規則。
 
 **第十三輪第五回合（圖格棋盤）：** 以 `.bmd` 解析結果機械量測 319 張 TW v22 地圖，全部為 13 列 × 15 欄；`game.ts` 原以 64 作為圖格 `row/col` 上限（15 行），已改為 `TILE_BOARD_ROWS/COLS`（見 OPEN_ITEMS 1.36）。`gx/gy` 為另一座標系，未改，列為未證實。
+
+## 第十三輪第六回合：第 9 節 40 個 builder 逐行核對（收尾）
+
+- 方法：以反編譯的 opcode 分派（`case N`，或 `op - base` 分支鏈）定位處理端，再逐行核對讀取順序（u8／u16／u32／str／8-byte 日期）並與 builder 的寫入順序比對。`sub_5D939C`、`sub_5D92C8` 等為本地物件存取器，不是封包讀取，不計入。
+- 結果：38 項格式與 builder 一致；1 項格式不符並已修正（`76`，版本相符路徑缺 u8 旗標，新增可選 `matchedFlag`，預設位元組不變）；1 項處理端未定位（`14`：`case 14` 位於 S2C 204 的結果碼分支，非 opcode 分派）。`188` 先前誤判為不符，經 `writeInventoryItem` 逐欄比對後確認一致。
+- 規格更正：`131` 的 S2C 處理端為 `sub_4FF169`（str）；`sub_4F1525` 為 C2S 131 掉落的送出端，兩個方向不可混淆。
+- 結論：格式一致只證明客戶端能解讀，**不證明觸發條件**。40 項仍全部不送，`tests/unsent-builders.test.ts` 續守門；解除需實機觸發證據（OPEN_ITEMS 第 9 節）。
+- 驗證：`run check` 358 pass、0 fail、exit 0（`/tmp/r18/check_r23.log`）。
+- 未完成（外部證據缺口，照實標示）：`14` 的 vtable[+200] 實際函式；`124` 的 gachapon／TM 資格規則；第 3 節外部證據（Windows UDP、與真實 CA.exe 互通、官方經濟與伺服器行為、官方稀有獎品清單）。
