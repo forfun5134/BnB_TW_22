@@ -300,3 +300,5 @@
 經核對**無誤**的項目：7.19 所列之 `game.ts` 座標 `<64`、批次 `cnt<=256`、`auth.ts` 帳號 `slen<=64`、`shop.ts` `rankFlag<=10`、`slot<=7`、`store.ts` 帳號 `<=32`／密碼 `<=64`、`lobby.ts` 標題 `<=120`（均與程式一致）；`charType > 12` 與規格 S2C 19 的 `char_type(12=隨機)` 一致。
 
 **仍未解**：本輪只覆蓋 `src/` 的數字字面值與 7 個政策檔案；`game.ts`、`handlers/*.ts` 中其餘的 wire 解析上限（大量 `r.remaining` 判斷）未逐一與反編譯讀取順序核對；第 9 節 35 個 builder 的處理端讀取順序仍未核對（見 OPEN_ITEMS 第 9 節）；第 3 節的外部證據阻擋項不因本輪而改變。
+
+**第十三輪第五回合補充（階級欄位核對）：** `characters.rank_flag` 在 S2C 19 寫出兩個欄位：`grade`（`min(10, rank_flag)`，規格 `grade(0..10)`）與 `rank_sub`（`min(6, rank_flag)`，規格 `rank_sub(<7)`），與規格一致，無需更正。階級升級公式 `min(10, floor(wins/3))` 與「每 3 勝升一級」屬本地營運政策，仍列於 OPEN_ITEMS 3.12，未視為官方規則。
