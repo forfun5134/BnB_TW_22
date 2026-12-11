@@ -461,7 +461,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`18`** | `L171223` + `vtable[+196]` | 保活 Pong 回應（回應 `C2S 14`）：`u32 time_lo, u32 seq` |
 | **`19`** | `vtable[+220]` (`sub_5ED779`) | 完整 `CUserDynamicInfo` 角色資料更新：`u8 cnt`, `cnt * [ u16 level, u8 grade, u32 wp, u8 rank_sub(<7), u8 valid, u32 lucci, u32 vip_hours, u8 premium_flag, u32 perm0, u8 char_type(12=隨機), u16 extra_slots, u8 extra_bags, u8 qmark_flag, str nick, u8 0, u8 0 ]` |
 | **`20`** | `sub_4B9D2B` -> `sub_49F113` | 公會徽章伺服器位址清單（最多 10 筆）：`u8 cnt, cnt * [ u32 ip_net_order, u16 port ]` *(由 `sub_69B020` 直接寫入 `sin_addr`)* |
-| **`22`** | `vtable[+212]` (`sub_4BB98F`) | 密語 / 廣播結果：`u8 kind` (`1`->`u32`), `str msg` |
+| **`22`** | `vtable[+212]` (`sub_4BB98F`) | 密語 / 廣播結果：`u8 kind`；`kind==0` 讀 `str msg`；`kind==1` 讀 `u32`（顯示 `AlertLosingChannelConnection_Ladder` 斷線警示），**不讀字串**；其他值不讀欄位（第十三輪第三回合續，依反編譯 `sub_4BB98F` 分支更正） |
 | **`32`** | `vtable[+224]` (`sub_4BBAE1`) | `u8 code` (`0`->`str msg`) |
 | **`34`** | `sub_46C2AD` -> `sub_46BBB1` | 帳號 / 密碼 / 註冊結果碼：`u8 code` (`0..7`) |
 | **`50`** | `sub_4A27CB` | 權限位元表：重複 `[ u32 perm_id, 15 * u8 flags ]` 直到結尾（與 `S2C 4` / `S2C 19` 的 `perm_id` 對應，GM 預設配置 `perm_id=1`、全 `15` 個 `1` 位元組） |
@@ -486,7 +486,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`194`** | `sub_4B963E` -> `sub_595272` | 道具欄同步：`u8 player_cnt`, `player_cnt * [ u32 item_cnt, item_cnt * InventoryItem(sub_594ECF) ]` |
 | **`196`** | `sub_4B9649` -> `sub_597040` | 角色 / 裝備同步表：`u8 player_cnt`, `player_cnt * 8 * [ u32 item_id, str label ]` |
 | **`197`** | `sub_4B9654` -> `sub_598BEC` | 同 `S2C 63`（預設道具範本表 `CUserItemMan` `dword_929C70`，須於 `194`/`193`/`263` **之前**下發，否則客戶端背包/商城圖示查表為空） |
-| **`198,199,201,202,212,224,262`** | `sub_549E03` (全域商城/衣櫃/我的頁面 UI) | **`198`** (`sub_546BE3`): `u32 new_cash, u8 status`；伺服器將持久 Cash 限制在可傳輸的 `u32` 範圍（`0..4,294,967,295`），這是 wire-width 邊界，不宣稱為 CA.exe 的遊戲經濟上限；**`199`** (`sub_5493D8`): `sub_58EBFE` (`u8 err`: `0/2/22` 附帶 `raw[8] ole_date`、`4`=`str`、`11/16/19`=`u32`); **`201`** (`sub_58C8EA`): `u8 flag, u32 key1, u32 key2`; **`202`** (`sub_547038`): `u8 status`（`2`->`u32 id, u32 val`）; **`212`** (`sub_546D3F`): `u8 st` (`0`->`str item_name, u32 item_id, u32 unk, u32 lucci_gained` — 供 `sub_583E41` 比對 `CInvenItem+0`); **`224`** (`sub_546C6B`): `u8 flag` (`1`->`u32 fxstock_ver, u32 strtable_ver, u32 pkgmap_ver, str intro, s32 emblem_cnt, emblem_cnt*[u8 slot, u32 id, str text]`，台版 `feat 23=0` 不寫 `u8`); **`262`** (`sub_54466F`): `u32 cnt, cnt*[u8 slot, u32 val, str name]` |
+| **`198,199,201,202,212,224,262`** | `sub_549E03` (全域商城/衣櫃/我的頁面 UI) | **`198`** (`sub_546BE3`): `u32 new_cash, u8 status`；伺服器將持久 Cash 限制在可傳輸的 `u32` 範圍（`0..4,294,967,295`），這是 wire-width 邊界，不宣稱為 CA.exe 的遊戲經濟上限；**`199`** (`sub_5493D8`): `sub_58EBFE` (`u8 err`: `0/2/22` 附帶 `raw[8] ole_date`、`4`=`str`、`11/16/19`=`u32`); **`201`** (`sub_58C8EA`): `u8 flag, u32 key1, u32 key2`; **`202`** (`sub_547038`): `u8 status`（`2`->`u32 id, u32 val`）; **`212`** (`sub_546D3F`): `u8 st` (`0`->`str item_name, u32 item_id, u32 unk, u32 lucci_gained` — 供 `sub_583E41` 比對 `CInvenItem+0`); **`224`** (`sub_546C6B`): `u8 flag` (`1`->`u32 fxstock_ver, u32 strtable_ver, u32 pkgmap_ver, str intro, s32 emblem_cnt, emblem_cnt*[u8 slot, u32 id, str text]`，台版 `feat 23=0` 不寫 `u8`); **`262`** (`sub_54466F`): `u32 cnt, cnt*[u8 slot, u32 val, str name]` 第十三輪第三回合續更正：`sub_549E03` 只是分派器（`u16 op` 經 `sub_697510`）。`202` 的處理端為 `sub_547038`：`u8 kind`，`kind==2` 讀 `u32, u32`，其餘不讀欄位。`262` 的處理端為 `sub_54466F` → `sub_5935DC`，格式與 `78` 相同：`u32 cnt, cnt*[u8, u32, str]`。 |
 | **`200`** | `sub_4B95F7` -> `sub_594136` | 字串表覆蓋更新：`smart` -> `stringtable.ini` |
 | **`203`** | `sub_4B965F` -> `sub_5954D2` | 道具/禮物增量通知：`u8 p_cnt`, `p_cnt * [ u8 item_cnt, item_cnt * (u8 kind(200..204), u32 item_id, u32 qty, u8 is_recv, u16 extra, str s1, str s2) ]` |
 | **`205`** | `sub_4E0131` | 動態地圖更新：`smart` -> `fxdynmapinfo.ssd` |
@@ -506,7 +506,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`242..245`** | `sub_5E3AC9` -> `sub_484668` (紙條 / 簡訊) | `242`: `sub_4838E8` (`u8 code` `10..17`); `243`: `sub_484465` (`u8=15, u8 cnt, cnt * [u32 id, str from, str msg, u16 mo, u16 d, u16 h, u16 m(TW UTC+8), u8 read]`); `244`: `u8 ok` (`sub_47F653` 單封刪除回應並觸發 `C2S 298`); `245`: `u8 ok` (`sub_47F66A` 全部刪除回應並觸發 `C2S 298`) |
 | **`246`** | `sub_5E3AC9` -> `sub_5E369D` | `u8 flag` |
 | **`248`** | `sub_4B9DB6` & `sub_552332` -> `sub_5C649C` | **任務日誌同步 (`CUserQuestLogMan`)**：`u8 local_slot, u32 active_quest_id, s32 cnt, cnt * raw[28]` (`u32LE quest_id, u32LE[6] log1..log6`, 須按 `quest_id` 遞增排序) |
-| **`250..254`** | 情侶 / 愛侶系統 (`dword_929D88`) | `250` (`sub_5BBF91`): `u8 cnt, cnt * [ u8 status, (if!=0: u8 ring_level, str partner_char_id), [feat 30: u16 days, if!=0: str ext] ]`; `251` (`sub_5BAA90`): `u8 slot, str char_id, str msg, u8 flag`; `252` (`sub_5BBD3E`): `u8 slot, u8 code(4=無此ID,5=不可求婚自己,6/8=離線,7=對方已有情侶,9=需戒指,10=已婚,11=拒絕,12=成功,13=錯誤), str char_id, str nick, [if code==12: u8 ring_level]`; `253`: `u8 slot, u8 code, str nick`; `254` (`sub_5BC155`): `u8 slot` |
+| **`250..254`** | 情侶 / 愛侶系統 (`dword_929D88`) | `250` (`sub_5BBF91`): `u8 cnt, cnt * [ u8 status, (if!=0: u8 ring_level, str partner_char_id), [feat 30: u16 days, if!=0: str ext] ]`; `251` (`sub_5BAA90`): `u8 slot, str char_id, str msg, u8 flag`; `252` (`sub_5BBD3E`): `u8 slot, u8 code(4=無此ID,5=不可求婚自己,6/8=離線,7=對方已有情侶,9=需戒指,10=已婚,11=拒絕,12=成功,13=錯誤), str char_id, str nick, [if code==12: u8 ring_level]`; `253` (`sub_5BBAA7`，第十三輪第三回合續補上處理端): `u8 slot, u8 code, str`（`code==2` 時設定該 slot 狀態並呼叫 `sub_5BA1CC`）; `254` (`sub_5BC155`): `u8 slot` |
 | **`256`** | `sub_4B96F3` -> `sub_4A527F` | 單機本地玩家 / 公會刷新：對每個本地玩家 `(0..player_cnt-1)` 寫出 `u8 present`，若 `!=0` 接 `UserSimpleInfo(sub_4A4FBD), u32 val, u8 flag`（迴圈外無尾端欄位） |
 | **`257..259`** | `sub_5C279C` *(台版 feat 22=true!)* | `257` (`sub_5C23DB`): `u8 ok` (`!=0`: `u32 id, str s, smart, u32 c_p1, (c_p1-1)*[2*u32]`); `258` (`sub_5C261E`): `u32 cnt, cnt*[3*u32, str]`; `259` (`sub_5C0289`): `u32 cnt, cnt*[u32, u32]` (轉蛋 / 魔力籃) |
 | **`260`** | `u8 arg` -> `vtable[+300](arg)` | Stage 狀態切換回應 (`arg`) |
@@ -595,7 +595,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`267`** | `CChatStage` | `L159342` | `u8 has, if!=0: u32 cnt` -> `sub_465521`: `str title, cnt * str game_id` (上限 1024) |
 | **`278`** | `CLobbyStage` | `sub_4C5863` | 拍賣過期道具通知：`str um_id, u32 cnt, cnt * u32 item_sn` |
 | **`279`** | `CLobbyStage` | `sub_4C5AF3` | 拍賣售出通知：`str um_id, u32 cnt, cnt * [ u32 item_sn, u32 price ]` |
-| **`286..288`** | `CChatStage` | `L159421..159500` | `286`: `0` bytes (`sub_5D9F21`); `287`: `0` bytes (`CNexonClubDlg` -> `C2S 322`); `288`: `0` bytes (`ToggleItemUnlimited` -> `sub_4A6D37`) |
+| **`286..288`** | `CChatStage` | `L159421..159500` | `286`: `0` bytes (`sub_5D9F21`); `287`: `0` bytes (`CNexonClubDlg` -> `C2S 322`); `288`: `0` bytes (`ToggleItemUnlimited` -> `sub_4A6D37`；客戶端本地翻轉「無限道具」旗標 `this+1737`，僅除錯模式顯示訊息；GM 類功能，台版是否使用未知) |
 
 ### 5.5 `CGameStage` TCP、`CNetSyncMan`、`CComponent` 觀察者與 `CGameStage` UDP
 #### 對戰中 TCP 封包（`CGameStage::sub_4F672F`, `L220020..220235`）
