@@ -287,13 +287,14 @@ export function handleGamePacket(
     }
 
     case C2S_OP.GAME_BOMB_EXPLODE: {
-      if (r.remaining < 4) return true;
+      // Native sender (C2S 109) writes exactly u16 bombId, u8, u8, u16 delayMs (6 bytes).
+      if (r.remaining !== 6) return true;
       const rm = getActiveRoom(rt, session);
       if (!rm) return true;
       const bombId = r.u16();
       r.u8();
       r.u8();
-      const delayMs = r.remaining >= 2 ? r.u16() : 0;
+      const delayMs = r.u16();
       rt.ctx.rooms.broadcastRoom(rm, () => buildS2C137BombExplode([{ bombId, flag: 0, delayMs }]));
       return true;
     }
@@ -766,9 +767,11 @@ export function handleGamePacket(
     }
 
     case C2S_OP.STAGE_CLEAR_CHECKPOINT: {
-      const action = r.remaining >= 1 ? r.u8() : 0;
-      const param1 = r.remaining >= 1 ? r.u8() : 0;
-      const param2 = r.remaining >= 1 ? r.u8() : 0;
+      // Native sender (C2S 128) writes exactly three u8 values.
+      if (r.remaining !== 3) return true;
+      const action = r.u8();
+      const param1 = r.u8();
+      const param2 = r.u8();
       const rm = getActiveRoom(rt, session);
       if (rm && rm.mode === ROOM_MODE.KART) {
         rt.ctx.rooms.handleKartProgress(session, action, param1, param2);
@@ -780,8 +783,10 @@ export function handleGamePacket(
 
     case C2S_OP.SUBSTAGE_BONUS_LOAD_READY:
     case C2S_OP.SUBSTAGE_CHANGE_LOAD_READY: {
-      const code = r.remaining >= 1 ? r.u8() : 1;
-      const val = r.remaining >= 1 ? r.u8() : 0;
+      // Native sender (C2S 130) writes exactly one u8; the second value is not sent by CA.exe.
+      if (r.remaining !== 1) return true;
+      const code = r.u8();
+      const val = 0;
       rt.ctx.rooms.handleStageClearState(session, code, val, op === C2S_OP.SUBSTAGE_CHANGE_LOAD_READY);
       return true;
     }
@@ -833,25 +838,16 @@ export function handleGamePacket(
         }
         return true;
       }
-      if (!rt.allowRateLimitedAction(`game-item-warning:${session.id}`, rt.ctx.config.rateLimits.gameItemWarningPerSession, rt.ctx.config.rateLimitWindows.gameWindowMs)) {
-        return true;
-      }
-      const reason = r.remaining >= 1 ? r.u8() : 0;
-      rt.ctx.rooms.addIntegrityWarning({
-        atMs: Date.now(),
-        username: session.account?.username ?? "",
-        charId: session.activeChar?.char_id ?? "",
-        severity: reason,
-        message: `ITEM_SYNC_MISMATCH:${reason}`,
-      });
+      // Native sender (C2S 141) writes only the 3-byte form above; any other length is malformed and ignored.
       return true;
     }
 
     case C2S_OP.GAME_DIAGNOSTIC_REPORT: {
-      const slotOrReason = r.remaining >= 1 ? r.u8() : 0;
-      const hasFull = r.remaining >= 5;
-      const charSn = hasFull ? r.u32() : (session.activeChar?.sn ?? 0);
-      const code = hasFull ? r.u8() : slotOrReason;
+      // Native sender (C2S 148) writes exactly u8 slot, u32 charSn, u8 code (6 bytes).
+      if (r.remaining !== 6) return true;
+      const slotOrReason = r.u8();
+      const charSn = r.u32();
+      const code = r.u8();
       session.lastDesyncReport = { targetSlot: slotOrReason, charSn, code, atMs: Date.now() };
       rt.ctx.rooms.addIntegrityWarning({
         atMs: Date.now(),
@@ -864,37 +860,26 @@ export function handleGamePacket(
     }
 
     case C2S_OP.GAME_INTEGRITY_WARNING_LOG: {
-      if (r.remaining >= 4) {
-        const strLen = r.peekU16At(0);
-        if (strLen > 0 && strLen <= MAX_INTEGRITY_ITEM_NAME_BYTES && 2 + strLen + 2 === r.remaining) {
-          // Real CA.exe `sub_587967`: `{ str itemName ("Item/ItemGoldFlag"), u8 itemIdx, u8 itemKind }`
-          const itemName = r.str();
-          const itemIdx = r.u8();
-          const itemKind = r.u8();
-          rt.ctx.rooms.addIntegrityWarning({
-            atMs: Date.now(),
-            username: session.account?.username ?? "",
-            charId: session.activeChar?.char_id ?? "",
-            severity: 0,
-            message: `GOLD_FLAG:${itemName}(idx=${itemIdx},kind=${itemKind})`,
-          });
-          return true;
-        }
-      }
-      const severity = r.remaining >= 1 ? r.u8() : 0;
-      const msg = (r.remaining >= 2 ? r.str() : "").slice(0, 256);
+      // Native sender (C2S 143, `sub_587967`) writes exactly `str itemName, u8 itemIdx, u8 itemKind`.
+      const strLen = r.remaining >= 2 ? r.peekU16At(0) : 0;
+      if (strLen <= 0 || strLen > MAX_INTEGRITY_ITEM_NAME_BYTES || 2 + strLen + 2 !== r.remaining) return true;
+      const itemName = r.str();
+      const itemIdx = r.u8();
+      const itemKind = r.u8();
       rt.ctx.rooms.addIntegrityWarning({
         atMs: Date.now(),
         username: session.account?.username ?? "",
         charId: session.activeChar?.char_id ?? "",
-        severity,
-        message: msg || `INTEGRITY_WARN:${severity}`,
+        severity: 0,
+        message: `GOLD_FLAG:${itemName}(idx=${itemIdx},kind=${itemKind})`,
       });
       return true;
     }
 
     case C2S_OP.GAME_MATCH_START_READY_ACK: {
-      const readyFlag = r.remaining >= 1 ? r.u8() : 1;
+      // Native sender (C2S 145) writes exactly one u8.
+      if (r.remaining !== 1) return true;
+      const readyFlag = r.u8();
       if (readyFlag !== 0) {
         rt.ctx.rooms.markPlayerLoaded(session);
       }
@@ -987,10 +972,12 @@ export function handleGamePacket(
     }
 
     case C2S_OP.GAME_CLIENT_LOAD_COMPLETE: {
+      // Native sender (C2S 127) writes exactly one u8 slot; any other length is malformed.
+      if (r.remaining !== 1) return true;
       const rm = getActiveRoom(rt, session, false);
       if (rm && rm.mode === ROOM_MODE.KART && rm.matchInitialized) {
         // C2S 127 is a Kart finish signal only; validate configured lap progress before settlement.
-        const slotArg = r.remaining >= 1 ? r.u8() : (session.roomSlot ?? 0);
+        const slotArg = r.u8();
         rt.ctx.rooms.handleKartFinish(session, slotArg);
         return true;
       }
@@ -1086,17 +1073,9 @@ export function handleGamePacket(
     }
 
     case C2S_OP.GAME_LATENCY_TIMING_SYNC: {
-      if (r.remaining >= 20) {
-        session.lastGameTiming = [r.u32(), r.u32(), r.u32(), r.u32(), r.u32()];
-      } else if (r.remaining >= 12) {
-        session.lastGameTiming = [
-          r.u32(),
-          r.u32(),
-          r.u32(),
-          r.remaining >= 4 ? r.u32() : 0,
-          r.remaining >= 4 ? r.u32() : 0,
-        ];
-      }
+      // Native sender (C2S 135) writes exactly five u32 values (20 bytes).
+      if (r.remaining !== 20) return true;
+      session.lastGameTiming = [r.u32(), r.u32(), r.u32(), r.u32(), r.u32()];
       return true;
     }
 
@@ -1258,15 +1237,11 @@ export function handleGamePacket(
     case C2S_OP.STAGE_CLEAR_FINISH: {
       const rm = getActiveRoom(rt, session);
       if (!rm) return true;
-      const localSlot = r.remaining >= 1 ? r.u8() : 0;
-      let stageIdx: number | null = null;
-      let winFlag = 1;
-      if (r.remaining >= 2) {
-        stageIdx = r.u8();
-        winFlag = r.u8();
-      } else if (r.remaining === 1) {
-        winFlag = r.u8();
-      }
+      // Native sender (C2S 153) writes exactly u8 localSlot, u8 stageIdx, u8 winFlag.
+      if (r.remaining !== 3) return true;
+      const localSlot = r.u8();
+      const stageIdx: number = r.u8();
+      const winFlag = r.u8();
       const slot = rm.slots[localSlot];
       const state = rm.stageClearState;
       if (

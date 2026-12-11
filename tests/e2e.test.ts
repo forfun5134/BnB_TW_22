@@ -2302,7 +2302,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     r157.u16();
     expect(r157.u8()).toBe(3);
 
-    gameA.send(PacketWriter.base(C2S_OP.GAME_LATENCY_TIMING_SYNC, 2).u32(101).u32(202).u32(303));
+    gameA.send(PacketWriter.base(C2S_OP.GAME_LATENCY_TIMING_SYNC, 2).u32(101).u32(202).u32(303).u32(0).u32(0));
     await Bun.sleep(40);
     expect(gameA.drainQueue().some((f) => f.opcode === S2C_OP.GAME_LATENCY_FREEZE_WARN)).toBe(false);
 
@@ -3482,7 +3482,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     g1.send(PacketWriter.base(C2S_OP.JOIN_ROOM, 2).u16(monIdx).u32(monInfo.roomSn).u8(1).str("secret").u8(1).u8(1));
     await g1.waitForOpcode(S2C_OP.JOIN_ROOM_RESULT);
     g1.drainQueue();
-    g2.send(PacketWriter.base(C2S_OP.KICK_ROOM_PLAYER, 2).u32(sn1));
+    g2.send(PacketWriter.base(C2S_OP.KICK_ROOM_PLAYER, 2).u32(sn1).u8(0));
     const victim103 = await g1.waitForOpcode(S2C_OP.ROOM_SLOT_LEAVE_OR_SHOP_SYNC);
     const rVictim = new PacketReader(victim103.payload, 3);
     rVictim.u16();
@@ -3512,9 +3512,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     await Bun.sleep(30);
     g1.send(PacketWriter.base(C2S_OP.START_MATCH_REQUEST, 2).u32(0));
     await g1.waitForOpcode(S2C_OP.GAME_START_MATCH);
-    g1.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-    g2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-    g3.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
+    g1.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+    g2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+    g3.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
     await g1.waitForOpcode(S2C_OP.GAME_BOMB_EXPLODE_OR_LOAD_DONE);
 
     // C2S 144 cannot eliminate a different session's slot; use native C2S 113 subType=4.
@@ -4121,7 +4121,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
     // Host gQ2 finishes loading first; gQ3 disconnects before sending C2S 127 -> anti-deadlock sends S2C 135 + 137!
     gQ2.drainQueue();
-    gQ2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
+    gQ2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
     await Bun.sleep(20);
     gQ3.close();
     const s135AntiDeadlock = await gQ2.waitForOpcode(S2C_OP.GAME_INIT_SYNC);
@@ -4331,7 +4331,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     server.rooms.matchReturnDelayMs = 20;
     gQ2.send(PacketWriter.base(C2S_OP.START_MATCH_REQUEST, 2).u32(0));
     await gQ2.waitForOpcode(S2C_OP.GAME_START_MATCH);
-    gQ2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
+    gQ2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
     await gQ2.waitForOpcode(S2C_OP.GAME_INIT_SYNC);
     sendPlayerElimination(gQ2, 1); // kill Practice AI bot in slot 1 (slot 2 still alive!)
     sendPlayerElimination(gQ2, 2); // kill Practice AI bot in slot 2 -> auto end match!
@@ -5447,9 +5447,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       await Bun.sleep(20);
       c1.send(PacketWriter.base(C2S_OP.START_MATCH_REQUEST, 2).u32(0));
       await c1.waitForOpcode(S2C_OP.GAME_START_MATCH);
-      c1.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      c2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      c3.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
+      c1.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      c2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      c3.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
       await c1.waitForOpcode(S2C_OP.GAME_BOMB_EXPLODE_OR_LOAD_DONE);
 
       // 5. Coin item S2C 141 (`58` LucciCoin -> +2B `{1, 0}` via Fx.idx Attr/ItemAttr cat 99)
@@ -7376,8 +7376,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       c1.send(PacketWriter.base(C2S_OP.SERVER_PING_ECHO_REPLY, 2).u32(tick).str(tok).u32(seq));
       c1.send(PacketWriter.base(C2S_OP.TELEMETRY_REPLY_332, 2).u32(0x12345678));
       c1.send(PacketWriter.base(C2S_OP.TELEMETRY_REPLY_333, 2).u32(0x9abcdef0));
-      c1.send(PacketWriter.base(C2S_OP.GAME_INTEGRITY_WARNING_LOG, 2).u8(2).str("ClientCRC-Test"));
-      c1.send(PacketWriter.base(C2S_OP.GAME_DIAGNOSTIC_REPORT, 2).u8(GAME_DIAGNOSTIC_REASON.ITEM_TABLE_MISMATCH));
+      c1.send(PacketWriter.base(C2S_OP.GAME_INTEGRITY_WARNING_LOG, 2).str("ClientCRC-Test").u8(2).u8(0));
+      c1.send(PacketWriter.base(C2S_OP.GAME_DIAGNOSTIC_REPORT, 2).u8(0).u32(0).u8(GAME_DIAGNOSTIC_REASON.ITEM_TABLE_MISMATCH));
       await Bun.sleep(20);
 
       const sessRes = await fetch(`http://127.0.0.1:${ports.adminPort}/api/sessions`);
@@ -7401,7 +7401,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
       const repRes = await fetch(`http://127.0.0.1:${ports.adminPort}/api/reports`);
       const repJson = (await repRes.json()) as { integrityWarnings: Array<{ message: string }> };
-      expect(repJson.integrityWarnings.some((w) => w.message === "ClientCRC-Test")).toBe(true);
+      expect(repJson.integrityWarnings.some((w) => w.message.includes("ClientCRC-Test"))).toBe(true);
 
       // 3. Survival Mode (mode=10): initial S2C 159 (3 lives) -> 2 hits keep alive -> 3rd hit triggers S2C 158 ghost & S2C 148 end
       c1.drainQueue();
@@ -8842,7 +8842,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       // 3. GM single-string C2S 337 "/rank <char> <flag> <level>" updates target + emits S2C 241
       gGm.drainQueue();
       gUsr.drainQueue();
-      gGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/rank ${usrChar.char_id} 6 33`));
+      gGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/rank ${usrChar.char_id} 6 33`).str(""));
       const r241 = new PacketReader((await gUsr.waitForOpcode(S2C_OP.LADDER_RANK_NOTICE)).payload, 3);
       expect([r241.u16(), r241.str(), r241.i32(), r241.i32(), r241.i32(), r241.i32()]).toEqual([
         S2C_OP.LADDER_RANK_NOTICE,
@@ -9296,7 +9296,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       c2p.drainQueue();
       shopSock.drainQueue();
       const baseCash = p2Acc.cash;
-      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/cash ${p2Comp.char_id} 500`));
+      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/cash ${p2Comp.char_id} 500`).str(""));
       const r198Chan = new PacketReader((await c2p.waitForOpcode(S2C_OP.CASH_BALANCE_UPDATE)).payload, 3);
       const r198Shop = new PacketReader((await shopSock.waitForOpcode(S2C_OP.CASH_BALANCE_UPDATE)).payload, 3);
       expect(r198Chan.u16()).toBe(S2C_OP.CASH_BALANCE_UPDATE);
@@ -9307,7 +9307,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       c2p.drainQueue();
       const baseLucci1p = p2Main.lucci;
       const baseLucci = p2Comp.lucci;
-      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/lucci ${p2Comp.char_id} 300`));
+      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/lucci ${p2Comp.char_id} 300`).str(""));
       const s19Chan = await c2p.waitForOpcode(S2C_OP.CHARACTER_INFO_SYNC);
       expect(c2p.drainQueue().some((f) => f.opcode === S2C_OP.LUCCI_DELTA_SYNC)).toBe(false);
       const r19Lucci = new PacketReader(s19Chan.payload, 3);
@@ -9316,7 +9316,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       expect(store.getCharacterBySn(p2Main.sn)!.lucci).toBe(baseLucci1p);
 
       c2p.drainQueue();
-      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/lucci ${p2Main.char_id} 150`));
+      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/lucci ${p2Main.char_id} 150`).str(""));
       const r211Chan = new PacketReader((await c2p.waitForOpcode(S2C_OP.LUCCI_DELTA_SYNC)).payload, 3);
       expect([
         r211Chan.u16(),
@@ -9329,13 +9329,13 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
       c2p.drainQueue();
       shopSock.drainQueue();
-      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/grant ${p2Comp.char_id} 4012 1 10`));
+      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/grant ${p2Comp.char_id} 4012 1 10`).str(""));
       await c2p.waitForOpcode(S2C_OP.INVENTORY_INCREMENTAL_DELTA);
       await shopSock.waitForOpcode(S2C_OP.INVENTORY_SYNC);
       expect(store.getInventory(p2Comp.sn).some((it) => it.item_id === 4012)).toBe(true);
 
       c2p.drainQueue();
-      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/hackban ${p2Comp.char_id} 5`));
+      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/hackban ${p2Comp.char_id} 5`).str(""));
       const r191Gm = new PacketReader((await c2p.waitForOpcode(S2C_OP.MUTE_OR_REPORT_SLOT_ACK)).payload, 3);
       expect([r191Gm.u16(), r191Gm.u8(), r191Gm.remaining]).toEqual([S2C_OP.MUTE_OR_REPORT_SLOT_ACK, 1, 0]);
       await c2p.waitForOpcode(S2C_OP.FORCE_LOGOUT_OR_DISCONNECT);
@@ -9430,7 +9430,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       // 1. Multi-socket /mute, /unmute, REPORT_PLAYER CHAT_MUTE, /rank & 2P /kickoff
       cTgt.drainQueue();
       sTgt.drainQueue();
-      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/mute ${tgt1.char_id} 2`));
+      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/mute ${tgt1.char_id} 2`).str(""));
       await cTgt.waitForOpcode(S2C_OP.SYSTEM_CHAT_TEXT);
       await sTgt.waitForOpcode(S2C_OP.SYSTEM_CHAT_TEXT);
       const r185Ch = new PacketReader((await cTgt.waitForOpcode(S2C_OP.EVENT_QUEST_POPUP)).payload, 3);
@@ -9440,7 +9440,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
       cTgt.drainQueue();
       sTgt.drainQueue();
-      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/unmute ${tgt1.char_id}`));
+      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/unmute ${tgt1.char_id}`).str(""));
       await cTgt.waitForOpcode(S2C_OP.SYSTEM_CHAT_TEXT);
       await sTgt.waitForOpcode(S2C_OP.SYSTEM_CHAT_TEXT);
 
@@ -9455,14 +9455,14 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       expect([repSh.u16(), repSh.u16(), repSh.u8()]).toEqual([S2C_OP.EVENT_QUEST_POPUP, 1, 3]);
 
       cTgt.drainQueue();
-      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/rank ${tgt2.char_id} 5 25`));
+      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/rank ${tgt2.char_id} 5 25`).str(""));
       const r241 = new PacketReader((await cTgt.waitForOpcode(S2C_OP.LADDER_RANK_NOTICE)).payload, 3);
       expect([r241.u16(), r241.str(), r241.i32()]).toEqual([S2C_OP.LADDER_RANK_NOTICE, tgt2.char_id, 5]);
       expect(store.getCharacterBySn(tgt2.sn)!.level).toBe(25);
 
       cTgt.drainQueue();
       sTgt.drainQueue();
-      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/kickoff ${tgt2.char_id}`));
+      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/kickoff ${tgt2.char_id}`).str(""));
       await cTgt.waitForOpcode(S2C_OP.SYSTEM_CHAT_TEXT);
       await sTgt.waitForOpcode(S2C_OP.SYSTEM_CHAT_TEXT);
       await cTgt.waitForOpcode(S2C_OP.FORCE_LOGOUT_OR_DISCONNECT);
@@ -9809,7 +9809,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
       cDual.drainQueue();
       sDual.drainQueue();
-      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/mute ${charB.char_id} 1`));
+      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/mute ${charB.char_id} 1`).str(""));
       await cDual.waitForOpcode(S2C_OP.SYSTEM_CHAT_TEXT);
       await cDual.waitForOpcode(S2C_OP.EVENT_QUEST_POPUP);
       await sDual.waitForOpcode(S2C_OP.SYSTEM_CHAT_TEXT);
@@ -9823,7 +9823,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       expect(cPeer.drainQueue().some((f) => f.opcode === S2C_OP.CHAT_MESSAGE)).toBe(false);
 
       cDual.drainQueue();
-      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/unmute ${charB.char_id}`));
+      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/unmute ${charB.char_id}`).str(""));
       await cDual.waitForOpcode(S2C_OP.SYSTEM_CHAT_TEXT);
 
       // 3. 2P room + canonical UDP hole punch [0x00, subtype, slot=1] & relay [0x01, senderSlot=1] reaches peer slot 2
@@ -10013,16 +10013,16 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       await c2p.waitForOpcode(S2C_OP.ROOM_SLOT_AVATAR);
 
       // Verify GM /rank for BOTH 1P and 2P while inside a room flushes BOTH S2C 241 notices upon LEAVE_ROOM
-      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/rank ${h1.char_id} 2`));
-      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/rank ${h2.char_id} 3`));
+      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/rank ${h1.char_id} 2`).str(""));
+      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/rank ${h2.char_id} 3`).str(""));
       await Bun.sleep(40);
       c2p.drainQueue();
 
       c2p.send(PacketWriter.base(C2S_OP.START_MATCH_REQUEST, 2).u32(0));
       await c2p.waitForOpcode(S2C_OP.GAME_START_MATCH);
       await cAlly.waitForOpcode(S2C_OP.GAME_START_MATCH);
-      c2p.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      cAlly.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
+      c2p.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      cAlly.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
       await cAlly.waitForOpcode(S2C_OP.GAME_BOMB_EXPLODE_OR_LOAD_DONE);
 
       cAlly.send(
@@ -10110,7 +10110,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .u32(0),
       );
       await c2p.waitForOpcode(S2C_OP.SHOP_ENTER_INFO);
-      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/rank ${h1.char_id} 4`));
+      cGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str(`/rank ${h1.char_id} 4`).str(""));
       await Bun.sleep(40);
       c2p.drainQueue();
       c2p.send(PacketWriter.base(C2S_OP.LEAVE_SHOP, 2).u8(0));
@@ -10157,9 +10157,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       await Bun.sleep(25);
       c2p.send(PacketWriter.base(C2S_OP.START_MATCH_REQUEST, 2).u32(0));
       await c2p.waitForOpcode(S2C_OP.GAME_START_MATCH);
-      c2p.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      cAlly.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      cOpp.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
+      c2p.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      cAlly.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      cOpp.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
       await cAlly.waitForOpcode(S2C_OP.GAME_BOMB_EXPLODE_OR_LOAD_DONE);
 
       cAlly.drainQueue();
@@ -10331,8 +10331,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       await Bun.sleep(20);
       c2p.send(PacketWriter.base(C2S_OP.START_MATCH_REQUEST, 2).u32(0));
       await c2p.waitForOpcode(S2C_OP.GAME_START_MATCH);
-      c2p.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      cAlly.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
+      c2p.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      cAlly.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
       await cAlly.waitForOpcode(S2C_OP.GAME_BOMB_EXPLODE_OR_LOAD_DONE);
 
       const needleRoom = server.rooms.getRoom(rmSn)!;
@@ -10576,8 +10576,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       await Bun.sleep(20);
       cPeer.send(PacketWriter.base(C2S_OP.START_MATCH_REQUEST, 2).u32(0));
       await cPeer.waitForOpcode(S2C_OP.GAME_START_MATCH);
-      cPeer.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      cDual.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
+      cPeer.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      cDual.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
       await cPeer.waitForOpcode(S2C_OP.GAME_BOMB_EXPLODE_OR_LOAD_DONE);
 
       cDual.send(
@@ -10816,7 +10816,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       expect(store.getInventoryItem(c2.sn, coin2P.sn)).toBeNull();
 
       // Leave Shop -> clean S2C 99
-      cShop.send(PacketWriter.base(C2S_OP.LEAVE_SHOP, 2));
+      cShop.send(PacketWriter.base(C2S_OP.LEAVE_SHOP, 2).u8(0));
       await cShop.waitForOpcode(S2C_OP.STAGE_REDIRECT);
       cShop.close();
       cShop = undefined;
@@ -12784,8 +12784,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       c1.send(PacketWriter.base(C2S_OP.START_MATCH_REQUEST, 2));
       await c1.waitForOpcode(S2C_OP.GAME_INIT_SYNC);
       await c2.waitForOpcode(S2C_OP.GAME_INIT_SYNC);
-      c1.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      c2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
+      c1.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      c2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
       await c1.waitForOpcode(S2C_OP.GAME_BOMB_EXPLODE_OR_LOAD_DONE);
 
       c1.drainQueue();
@@ -12843,9 +12843,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       await c1.waitForOpcode(S2C_OP.GAME_INIT_SYNC);
       await c2.waitForOpcode(S2C_OP.GAME_INIT_SYNC);
       await c3.waitForOpcode(S2C_OP.GAME_INIT_SYNC);
-      c1.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      c2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      c3.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
+      c1.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      c2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      c3.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
       await c1.waitForOpcode(S2C_OP.GAME_BOMB_EXPLODE_OR_LOAD_DONE);
 
       const rmCap = server.rooms.getRoom(roomSn)!;
@@ -12882,9 +12882,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       c1.drainQueue();
       c1.send(PacketWriter.base(C2S_OP.START_MATCH_REQUEST, 2));
       await c1.waitForOpcode(S2C_OP.GAME_INIT_SYNC);
-      c1.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      c2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      c3.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
+      c1.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      c2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      c3.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
       await c1.waitForOpcode(S2C_OP.GAME_BOMB_EXPLODE_OR_LOAD_DONE);
       c1.drainQueue();
       c2.drainQueue();
@@ -12895,7 +12895,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       expect(
         rejectedWaveFrames.some((f) => f.opcode === S2C_OP.GAME_SUBSTAGE_LOAD || f.opcode === S2C_OP.STAGE_CLEAR_COMPLETE_PROMPT),
       ).toBe(false);
-      c1.send(PacketWriter.base(C2S_OP.SUBSTAGE_CHANGE_LOAD_READY, 2).u8(1).u8(0));
+      c1.send(PacketWriter.base(C2S_OP.SUBSTAGE_CHANGE_LOAD_READY, 2).u8(1));
       await new Promise((res) => setTimeout(res, 25));
       const rejectedReadyFrames = [...c1.drainQueue(), ...c2.drainQueue(), ...c3.drainQueue()];
       expect(
@@ -13073,8 +13073,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
       c1.send(PacketWriter.base(C2S_OP.START_MATCH_REQUEST, 2));
       await c1.waitForOpcode(S2C_OP.GAME_START_MATCH);
-      c1.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      c2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
+      c1.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      c2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
       await c2.waitForOpcode(S2C_OP.GAME_BOMB_EXPLODE_OR_LOAD_DONE);
       c2.send(
         PacketWriter.base(C2S_OP.NPC_BOSS_OR_GHOST_ACTION, 2)
@@ -13137,9 +13137,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
       c1.send(PacketWriter.base(C2S_OP.START_MATCH_REQUEST, 2));
       await c1.waitForOpcode(S2C_OP.GAME_START_MATCH);
-      c1.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      c2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      c3.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
+      c1.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      c2.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      c3.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
       await c1.waitForOpcode(S2C_OP.GAME_BOMB_EXPLODE_OR_LOAD_DONE);
       c1.drainQueue();
 
@@ -13329,8 +13329,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       await cPeer.waitForOpcode(S2C_OP.ROOM_SLOT_AVATAR);
       cPeer.send(PacketWriter.base(C2S_OP.START_MATCH_REQUEST, 2));
       await cPeer.waitForOpcode(S2C_OP.GAME_START_MATCH);
-      cPeer.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
-      cNew.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2));
+      cPeer.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
+      cNew.send(PacketWriter.base(C2S_OP.GAME_CLIENT_LOAD_COMPLETE, 2).u8(0));
       await cNew.waitForOpcode(S2C_OP.GAME_BOMB_EXPLODE_OR_LOAD_DONE);
 
       cNew.drainQueue();
@@ -13733,7 +13733,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       await c1.waitForOpcode(S2C_OP.GAME_INIT_SYNC);
 
       const warnBefore = server.rooms.listIntegrityWarnings(50).length;
-      c2.send(PacketWriter.base(C2S_OP.STAGE_CLEAR_FINISH, 2).u8(0).u8(1));
+      c2.send(PacketWriter.base(C2S_OP.STAGE_CLEAR_FINISH, 2).u8(0).u8(1).u8(1));
       await new Promise((res) => setTimeout(res, 40));
       expect(server.rooms.getRoom(rmSn)!.stateFlag).toBe(1); // still playing!
       expect(server.rooms.listIntegrityWarnings(50).length).toBeGreaterThan(warnBefore);

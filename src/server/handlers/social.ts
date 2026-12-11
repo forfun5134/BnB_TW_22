@@ -885,7 +885,9 @@ export function handleSocialPacket(rt: RouterRuntime, session: ClientSession, op
       return true;
 
     case C2S_OP.CHANNEL_CHAT_TOGGLE:
-      session.whisperEnabled = r.remaining >= 1 ? r.u8() !== 0 : true;
+      // Native sender (C2S 71) writes exactly one u8.
+      if (r.remaining !== 1) return true;
+      session.whisperEnabled = r.u8() !== 0;
       return true;
 
     case C2S_OP.SET_LOCAL_CHAR_TYPE: {
@@ -1021,12 +1023,15 @@ export function handleSocialPacket(rt: RouterRuntime, session: ClientSession, op
       return true;
 
     case C2S_OP.QUERY_USER_PAGE_PROFILE: {
+      // Native sender (C2S 289) writes exactly one str targetCharId; other layouts are dropped before any response.
+      if (r.remaining < 2) return true;
+      const targetCharId = r.str();
+      if (r.remaining !== 0) return true;
       if (!session.account || !session.activeChar) {
         session.sendPacket(buildS2C224MyPageResult(false));
         session.sendPacket(buildS2C220UserAvatar([]));
         return true;
       }
-      const targetCharId = r.remaining >= 2 ? r.str() : "";
       const target = (targetCharId ? rt.ctx.store.getCharacterByCharId(targetCharId) : null) ?? session.activeChar;
       if (!target) {
         session.sendPacket(buildS2C224MyPageResult(false));
@@ -1106,8 +1111,11 @@ export function handleSocialPacket(rt: RouterRuntime, session: ClientSession, op
 
     case C2S_OP.MEMO_LIST_INBOX: {
       if (!canUseCharacterSocialActions(session)) return true;
-      const reqId = r.remaining >= 2 ? r.str() : session.activeChar.char_id;
-      const reqType = r.remaining >= 1 ? r.u8() : 0;
+      // Native sender (C2S 298) writes exactly str reqId, u8 reqType.
+      if (r.remaining < 2) return true;
+      const reqId = r.str();
+      if (r.remaining !== 1) return true;
+      const reqType = r.u8();
       const targetChar = session.localChars.find((c) => c.char_id === reqId) ?? session.activeChar;
       if (reqType === 1) {
         const hasUnread = session.localChars.some((c) => rt.ctx.store.getMemos(c.char_id).some((m) => m.is_read === 0));
@@ -1124,8 +1132,11 @@ export function handleSocialPacket(rt: RouterRuntime, session: ClientSession, op
 
     case C2S_OP.MEMO_DELETE_ONE: {
       if (!canUseCharacterSocialActions(session)) return true;
-      const targetId = r.remaining >= 2 ? r.str() : session.activeChar.char_id;
-      const memoId = r.remaining >= 4 ? r.u32() : undefined;
+      // Native sender (C2S 299) writes exactly str targetId, u32 memoId.
+      if (r.remaining < 2) return true;
+      const targetId = r.str();
+      if (r.remaining !== 4) return true;
+      const memoId = r.u32();
       const allowedId = session.localChars.find((c) => c.char_id === targetId)?.char_id ?? session.activeChar.char_id;
       const deleted = memoId !== undefined && memoId > 0 ? rt.ctx.store.deleteMemo(allowedId, memoId) : false;
       session.sendPacket(buildS2C244MemoDeleteAck(deleted));
@@ -1136,7 +1147,10 @@ export function handleSocialPacket(rt: RouterRuntime, session: ClientSession, op
 
     case C2S_OP.MEMO_DELETE: {
       if (!canUseCharacterSocialActions(session)) return true;
-      const targetId = r.remaining >= 2 ? r.str() : session.activeChar.char_id;
+      // Native sender (C2S 300) writes exactly one str targetId.
+      if (r.remaining < 2) return true;
+      const targetId = r.str();
+      if (r.remaining !== 0) return true;
       const allowedId = session.localChars.find((c) => c.char_id === targetId)?.char_id ?? session.activeChar.char_id;
       rt.ctx.store.deleteMemos(allowedId);
       session.sendPacket(buildS2C245MemoDeleteAck(true));

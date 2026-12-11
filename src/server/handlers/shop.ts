@@ -1423,8 +1423,10 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
       return true;
 
     case C2S_OP.SHOP_SLOT_CONFIRM: {
+      // Native sender (C2S 310) writes exactly one u8.
+      if (r.remaining !== 1) return true;
       if (!session.activeChar) return true;
-      const localSlot = r.remaining >= 1 ? r.u8() : 0;
+      const localSlot = r.u8();
       const targetChar = session.localChars[localSlot];
       if (!targetChar) return true;
       const purged = rt.ctx.store.purgeExpiredInventory(targetChar.sn);
@@ -1518,8 +1520,11 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
       return true;
 
     case C2S_OP.REDEEM_COUPON: {
+      // Native sender (C2S 280) writes exactly two strings (code, targetId).
       const code = r.str();
-      const targetId = r.remaining >= 2 ? r.str() : "";
+      if (r.remaining < 2) return true;
+      const targetId = r.str();
+      if (r.remaining !== 0) return true;
       rt.redeemCouponForSession(session, code, targetId);
       return true;
     }
@@ -1545,8 +1550,10 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
       return true;
 
     case C2S_OP.SHOP_ENTRY_SYNC_ACK: {
+      // Native sender (C2S 295) writes exactly one u8.
+      if (r.remaining !== 1) return true;
       if (!session.activeChar) return true;
-      const localSlot = r.remaining >= 1 ? r.u8() : 0;
+      const localSlot = r.u8();
       const targetChar = session.localChars[localSlot];
       if (!targetChar) return true;
       rt.sendSessionInventory(session);
@@ -1594,9 +1601,11 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
     }
 
     case C2S_OP.LEAVE_SHOP: {
+      // Native sender (C2S 317) writes exactly one u8; any other length is dropped before state changes.
+      if (r.remaining !== 1) return true;
       session.pendingShopExit = false;
       session.inShop = false;
-      const arg = r.remaining >= 1 ? r.u8() : 0;
+      const arg = r.u8();
       const channelPeer =
         session.role === "shop" && session.activeChar
           ? rt.findOnlineByCharSn(session.activeChar.sn, session.id)
@@ -1695,8 +1704,12 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
       ) {
         return true;
       }
-      const cmd = r.remaining >= 2 ? r.str() : "";
-      const arg = r.remaining >= 2 ? r.str() : "";
+      // Native sender (C2S 337) writes exactly two strings (cmd, arg); a single-string form is malformed.
+      if (r.remaining < 2) return true;
+      const cmd = r.str();
+      if (r.remaining < 2) return true;
+      const arg = r.str();
+      if (r.remaining !== 0) return true;
       if (!rt.allowChatMessage(session)) return true;
       executeGmCommand(rt, session, cmd, arg, false);
       return true;

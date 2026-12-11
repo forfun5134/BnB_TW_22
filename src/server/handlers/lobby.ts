@@ -572,9 +572,10 @@ export function handleLobbyPacket(rt: RouterRuntime, session: ClientSession, op:
       return true;
 
     case C2S_OP.SELECT_SLOT_CHARACTER: {
-      if (r.remaining < 1) return true;
+      // Native sender (C2S 89) writes exactly u8 localSlot, u8 charId.
+      if (r.remaining !== 2) return true;
       const localSlot = r.u8();
-      const charId = r.remaining >= 1 ? r.u8() : 1;
+      const charId = r.u8();
       rt.ctx.rooms.setCharacter(session, localSlot, charId);
       return true;
     }
@@ -585,9 +586,10 @@ export function handleLobbyPacket(rt: RouterRuntime, session: ClientSession, op:
       return true;
 
     case C2S_OP.KICK_ROOM_PLAYER: {
-      if (session.roomSn === null || r.remaining < 4) return true;
+      // Native sender (C2S 91) writes exactly u32 targetSn, u8 hasSuperChief.
+      if (session.roomSn === null || r.remaining !== 5) return true;
       const targetSn = r.u32();
-      const hasSuperChief = r.remaining >= 1 ? r.u8() !== 0 : false;
+      const hasSuperChief = r.u8() !== 0;
       const kicked = rt.ctx.rooms.requestKickOrVote(session, targetSn, hasSuperChief);
       if (kicked) {
         rt.redirectToStage(kicked, STAGE_ID.LOBBY);
@@ -668,7 +670,9 @@ export function handleLobbyPacket(rt: RouterRuntime, session: ClientSession, op:
     }
 
     case C2S_OP.STAGE_SLOT_HOLD_FLAG: {
-      const busy = r.remaining >= 1 ? r.u8() !== 0 : true;
+      // Native sender (C2S 98) writes exactly one u8.
+      if (r.remaining !== 1) return true;
+      const busy = r.u8() !== 0;
       session.slotHoldBusy = busy;
       if (!busy && session.pendingShopExit) {
         session.pendingShopExit = false;
