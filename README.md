@@ -279,6 +279,7 @@ UDP 的 ICMP 拒絕（目的埠已關閉）以 socket 錯誤回報，伺服器�
 
 - **遊戲內 GM 斜線指令（`C2S 337` 雙字串／單字串與聊天封包 `C2S 16 / 22` 皆支援）**：
   - `/kickoff`、`/notice`（`/announce`、`/all`）、`/mute`、`/unmute`、`/ban`、`/unban`、`/lucci`、`/cash`、`/rank`、`/hackban`、`/grant`、`/slotpct`、`/who`（`/online`）、`/sc UpdateFxItem`
+    - `/grant <charId> <itemId> [qty] [days]`：`qty` 為 `1..999`（預設 1），`days` 為 `0..3650`（`0` = 永久，預設 `BNB_DEFAULT_ITEM_PERIOD_DAYS`）。只接受十進位數字；超出範圍或格式錯誤即回傳格式說明且不發放，不做截斷（與 `/api/grant` 的 400 一致）。
 
 - **`GET` 查詢端點**：
   - `/api/stats` — 全服統計、線上玩家、Session 狀態、房間、帳號、商品、序號、公會、對戰紀錄、檢舉與完整性警告總覽

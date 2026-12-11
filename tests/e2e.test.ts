@@ -8859,6 +8859,38 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       gGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str("/grant").str(`${usrChar.char_id} 4011 2 15`));
       await gUsr.waitForOpcode(S2C_OP.INVENTORY_INCREMENTAL_DELTA);
       expect(store.getInventory(usrChar.sn).some((it) => it.item_id === 4011)).toBe(true);
+      // Out-of-range or non-decimal GM /grant input is refused with the usage line and grants nothing (no silent clamp).
+      const totalQty4011 = () =>
+        store
+          .getInventory(usrChar.sn)
+          .filter((it) => it.item_id === 4011)
+          .reduce((sum, it) => sum + it.qty, 0);
+      const qtyBeforeRefusedGrants = totalQty4011();
+      // The valid grant above also sends S2C 49 to the GM; let it land before sampling replies.
+      await Bun.sleep(30);
+      gGm.drainQueue();
+      for (const bad of [
+        `${usrChar.char_id} 4011 1000 15`,
+        `${usrChar.char_id} 4011 0 15`,
+        `${usrChar.char_id} 4011 2 3651`,
+        `${usrChar.char_id} 4011 2 -1`,
+        `${usrChar.char_id} 4011 1e1 15`,
+        `${usrChar.char_id} 4011x 2 15`,
+      ]) {
+        gGm.send(PacketWriter.base(C2S_OP.GM_COMMAND, 2).str("/grant").str(bad));
+        await Bun.sleep(30);
+        const replies = gGm
+          .drainQueue()
+          .filter((f) => f.opcode === S2C_OP.SYSTEM_CHAT_TEXT)
+          .map((f) => {
+            const rr = new PacketReader(f.payload, 3);
+            rr.u16();
+            return rr.str();
+          });
+        expect(replies.length).toBe(1);
+        expect(replies[0]!.startsWith("格式：/grant")).toBe(true);
+      }
+      expect(totalQty4011()).toBe(qtyBeforeRefusedGrants);
 
       gUsr.drainQueue();
       gGm.send(PacketWriter.base(C2S_OP.STAGE_CHAT, 2).u8(0).str("/slotpct 1 175 網咖加成"));
@@ -11064,6 +11096,91 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     } finally {
       cS?.close();
       cR?.close();
+    }
+  });
+
+  test("C2S 113 ELIMINATE drops are all-or-nothing: a full 13x15 native count (195) is echoed; malformed drop sections are rejected whole", async () => {
+    const ports = server.ports;
+    const lA = await performFullLogin(ports.loginPort, "elimA", "pwEl");
+    const lB = await performFullLogin(ports.loginPort, "elimB", "pwEl");
+    let cA: SimClient | undefined;
+    let cB: SimClient | undefined;
+    try {
+      const eA = await enterChannelClient(ports.gamePort, [{ charId: "elimA", charSn: lA.chars[0]!.charSn }]);
+      cA = eA.client;
+      await cA.waitForOpcode(S2C_OP.LOBBY_OR_SHOP_READY_SYNC);
+      const eB = await enterChannelClient(ports.gamePort, [{ charId: "elimB", charSn: lB.chars[0]!.charSn }]);
+      cB = eB.client;
+      await cB.waitForOpcode(S2C_OP.LOBBY_OR_SHOP_READY_SYNC);
+
+      cA.drainQueue();
+      cA.send(
+        PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("elim房").str("").u8(0).u8(1).u8(1).u8(ROOM_MODE.NORMAL).u32(0),
+      );
+      const rc = new PacketReader((await cA.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT)).payload, 3);
+      rc.u16();
+      rc.u8();
+      const elimIdx = rc.u16();
+      const elimSn = rc.u32();
+      cB.send(PacketWriter.base(C2S_OP.JOIN_ROOM, 2).u16(elimIdx).u32(elimSn).str(""));
+      await cB.waitForOpcode(S2C_OP.JOIN_ROOM_RESULT);
+      cB.send(PacketWriter.base(C2S_OP.TOGGLE_READY_STATE, 2).u8(1));
+      await cA.waitForOpcode(S2C_OP.ROOM_SLOT_AVATAR);
+      cA.send(PacketWriter.base(C2S_OP.START_MATCH_REQUEST, 2).u32(0));
+      await cA.waitForOpcode(S2C_OP.GAME_START_MATCH);
+      await cB.waitForOpcode(S2C_OP.GAME_START_MATCH);
+      await cA.waitForOpcode(S2C_OP.GAME_INIT_SYNC);
+      await cB.waitForOpcode(S2C_OP.GAME_INIT_SYNC);
+
+      // Fixed head per CA.exe sub_4EE839: u8 header, u16 tx, u16 ty, u8 killer(255), u8 count, count x (row, col, kind).
+      const head = (victim: number) =>
+        PacketWriter.base(C2S_OP.GAME_PLAYER_EVENT_ACTION, 2)
+          .u8((GAME_EVENT_SUB_OP.ELIMINATE << 4) | victim)
+          .u16(160)
+          .u16(200)
+          .u8(255);
+      const eliminatedFramesAfter = async (): Promise<number> => {
+        await Bun.sleep(25);
+        return cA!.drainQueue().filter((f) => f.opcode === S2C_OP.GAME_PLAYER_EVENT).length;
+      };
+
+      // Malformed payloads from the guest (victim slot 1). Each one must be rejected whole: no S2C 144 and no death.
+      const overCount = head(1).u8(196);
+      for (let i = 0; i < 196; i++) overCount.u8(1).u8(1).u8(1);
+      cB.send(overCount); // count > 195 cells
+      cB.send(head(1).u8(2).u8(1).u8(1).u8(1)); // declares 2, carries 1 (truncated)
+      cB.send(head(1).u8(1).u8(1).u8(1).u8(1).u8(0)); // one trailing byte
+      cB.send(head(1).u8(1).u8(13).u8(0).u8(1)); // row 13 is off the 13-row board
+      cB.send(head(1)); // missing count byte
+      expect(await eliminatedFramesAfter()).toBe(0);
+
+      // A full board of native drops (13 x 15 = 195 distinct cells) is valid and must not be truncated to 64.
+      const full = head(1).u8(195);
+      const expected: Array<[number, number, number]> = [];
+      for (let row = 0; row < 13; row++) {
+        for (let col = 0; col < 15; col++) {
+          const kind = 1 + ((row * 15 + col) % 100);
+          full.u8(row).u8(col).u8(kind);
+          expected.push([row, col, kind]);
+        }
+      }
+      cB.send(full);
+      const r144 = new PacketReader((await cA.waitForOpcode(S2C_OP.GAME_PLAYER_EVENT)).payload, 3);
+      expect([r144.u16(), r144.u8(), r144.u16(), r144.u16(), r144.u8(), r144.u8()]).toEqual([
+        S2C_OP.GAME_PLAYER_EVENT,
+        (GAME_EVENT_SUB_OP.ELIMINATE << 4) | 1,
+        160,
+        200,
+        255,
+        195,
+      ]);
+      const echoed: Array<[number, number, number]> = [];
+      for (let i = 0; i < 195; i++) echoed.push([r144.u8(), r144.u8(), r144.u8()]);
+      expect(echoed).toEqual(expected);
+      expect(r144.remaining).toBe(0);
+    } finally {
+      cA?.close();
+      cB?.close();
     }
   });
 

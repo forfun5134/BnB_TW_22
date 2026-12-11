@@ -3,6 +3,9 @@ import {
   MAX_ACCOUNT_RESTRICTION_DAYS,
   MAX_ACCOUNT_RESTRICTION_MINUTES,
   MAX_CHARACTER_LEVEL,
+  MAX_SHOP_ITEM_QTY,
+  MAX_SHOP_PERIOD_DAYS,
+  MAX_U32,
   temporaryAccountRestrictionUntilMs,
   type CharacterRow,
 } from "../../db/store.ts";
@@ -893,6 +896,11 @@ function parseGmRestrictionMinutes(raw: string | undefined, defaultMinutes: numb
   return Number.isSafeInteger(minutes) && minutes <= MAX_ACCOUNT_RESTRICTION_MINUTES ? minutes : null;
 }
 
+/** Operator-typed decimal (digits only). Returns null instead of guessing, so `1e3`, `0x10`, `-1`, and `12abc` are refused. */
+function parseOperatorDecimal(text: string): number | null {
+  return /^\d+$/.test(text) ? Number(text) : null;
+}
+
 export function executeGmCommand(
   rt: RouterRuntime,
   session: ClientSession,
@@ -1226,13 +1234,28 @@ export function executeGmCommand(
 
     case "grant": {
       const [targetName = "", itemRaw = "", qtyRaw, daysRaw] = arg.split(/\s+/);
-      const itemId = Number.parseInt(itemRaw, 10);
-      const qty = qtyRaw !== undefined ? Math.min(999, Math.max(1, Number.parseInt(qtyRaw, 10) || 1)) : 1;
-      const fallbackDays = rt.ctx.store.economy.defaultItemPeriodDays;
-      const parsedDays = daysRaw !== undefined ? Number.parseInt(daysRaw, 10) : fallbackDays;
-      const days = Number.isFinite(parsedDays) && parsedDays >= 0 ? Math.min(3650, parsedDays) : fallbackDays;
-      if (!targetName || !Number.isFinite(itemId) || itemId <= 0) {
-        session.sendPacket(buildS2C49System("格式：/grant <charId> <itemId> [qty] [days]"));
+      // Operator input is refused when invalid or out of range, never clamped (same bounds as /api/grant, which returns 400).
+      // days = 0 is permanent (`calcExpiresAtMs`).
+      const itemId = parseOperatorDecimal(itemRaw);
+      const qty = qtyRaw === undefined ? 1 : parseOperatorDecimal(qtyRaw);
+      const days =
+        daysRaw === undefined ? rt.ctx.store.economy.defaultItemPeriodDays : parseOperatorDecimal(daysRaw);
+      if (
+        !targetName ||
+        itemId === null ||
+        itemId <= 0 ||
+        itemId > MAX_U32 ||
+        qty === null ||
+        qty < 1 ||
+        qty > MAX_SHOP_ITEM_QTY ||
+        days === null ||
+        days > MAX_SHOP_PERIOD_DAYS
+      ) {
+        session.sendPacket(
+          buildS2C49System(
+            `格式：/grant <charId> <itemId> [qty 1..${MAX_SHOP_ITEM_QTY}] [days 0..${MAX_SHOP_PERIOD_DAYS}，0 = 永久]`,
+          ),
+        );
         return true;
       }
       const targetChar =

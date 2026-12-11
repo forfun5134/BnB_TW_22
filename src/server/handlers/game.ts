@@ -48,6 +48,8 @@ const MAX_GAME_TILE_DESTROY_BATCH_COUNT = 64;
 const MAX_SYNC_OBJECT_OWNERS_PER_ROOM = 512;
 /** GAME_INTEGRITY_WARNING_LOG 的道具名稱字串上限（位元組，本地解析政策）。 */
 const MAX_INTEGRITY_ITEM_NAME_BYTES = 64;
+// CA.exe `sub_4E1424` emits at most one drop per 13x15 board cell (`TILE_BOARD_ROWS * TILE_BOARD_COLS`).
+const MAX_ELIMINATE_DROPS = TILE_BOARD_ROWS * TILE_BOARD_COLS;
 
 const GAME_RELAY_RATE_LIMITED_OPS = new Set<number>([
   C2S_OP.GAME_PLACE_BOMB,
@@ -341,19 +343,26 @@ export function handleGamePacket(
       if (subType !== GAME_EVENT_SUB_OP.ELIMINATE && ownedRoomSlot === null) return true;
       const roomSlot = ownedRoomSlot ?? session.roomSlot ?? 0;
       if (subType === GAME_EVENT_SUB_OP.ELIMINATE) {
-        // Real CA.exe `sub_4EE839` (`references/decompilation/CA.exe.c:213748`): `{ u16 tx, u16 ty, u8 killerSlot (255=none), u8 dropCnt, ...drops }`
-        const tx = r.remaining >= 2 ? r.u16() : 0;
-        const ty = r.remaining >= 2 ? r.u16() : 0;
+        // Real CA.exe `sub_4EE839` (`references/decompilation/CA.exe.c:213733`): `u16 tx, u16 ty, u8 killerSlot (255=none), u8 dropCnt, dropCnt x (u8 row, u8 col, u8 kind)`.
+        // The payload is fixed-size by construction, so a short or long payload is malformed and is rejected whole.
+        if (r.remaining < 4) return true;
+        const tx = r.u16();
+        const ty = r.u16();
         // Native `sub_4EE839` always writes 0xff here; ignore client-supplied kill credit.
-        if (r.remaining >= 1) r.u8();
-        const dropCnt = r.remaining >= 1 ? Math.min(r.u8(), 64) : 0;
+        if (r.remaining < 2) return true;
+        r.u8();
+        const dropCnt = r.u8();
+        // `sub_4E1424` visits each 13x15 cell at most once, so a native count never exceeds 195. No truncated prefix is applied.
+        if (dropCnt > MAX_ELIMINATE_DROPS || r.remaining !== dropCnt * 3) return true;
         const drops: Array<{ row: number; col: number; itemKind: number }> = [];
-        for (let i = 0; i < dropCnt && r.remaining >= 3; i++) {
-          // CA.exe `sub_4E1424` scans the 13x15 grid and writes (row, col, kind) per drop; a cell off the board is skipped.
+        for (let i = 0; i < dropCnt; i++) {
+          // `sub_4E1424` writes (row, col, kind): the inner loop variable (row) is written before the outer one (col).
           const row = r.u8();
           const col = r.u8();
           const itemKind = r.u8();
-          if (row < TILE_BOARD_ROWS && col < TILE_BOARD_COLS) drops.push({ row, col, itemKind });
+          // Native drops are always on the board; an off-board entry means the payload is malformed.
+          if (row >= TILE_BOARD_ROWS || col >= TILE_BOARD_COLS) return true;
+          drops.push({ row, col, itemKind });
         }
         // The low nibble is the victim slot. Do not remap invalid or foreign targets to the sender.
         // RoomManager authorizes the target against this session (with the Practice AI exception).

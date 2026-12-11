@@ -60,6 +60,8 @@
 | 1.42 | **交易欄位上限 20 與客戶端容量 4 不一致，會造成封包錯位**（第十四輪，反編譯確認）：`CExchangeStage` 的交易側為 `CStockContainerView`，建構子以 4 建立 `CStockContainer`（`this[6] = 4`）。S2C 128 讀取端 `sub_55D805`：`count > 4` 時清空容器，**且不讀取後續條目**，後續封包錯位。伺服器原允許 20 筆並轉送給夥伴（`social.ts`）。 | 已實作：`EXCHANGE_SIDE_CAPACITY = 4`（`packets/social.ts`）；LOCK_OFFER 超過即 `RESET_ON_ERROR`；`buildS2C128ExchangeContainer` 超過即拋 `RangeError`；`PROTOCOL_SPEC` C2S 100 已更正 | `tests/exchange-capacity.test.ts`（容量、往返、拋錯、變異：容量改 20 → 2 fail，已還原） |
 | 1.43 | **handler 靜默截斷 wire 數量**（第十四輪）：`ROOM_QUICK_ACCESSORY_SYNC`（C2S 99）原以 `Math.min(u16, 32)` 截斷並忽略尾端，違反「不套用截斷前綴」原則。反編譯 `sub_4B24F6` 以 `(bytes/12)` 寫 `u16`，客戶端無 32 上限（32 為本地上限，未證實）。`SET_LOCAL_CHAR_TYPE`（C2S 那一項）以 `Math.min(u8, 2)` 截斷，2 = 本地角色槽數，客戶端語意未證實。 | 已改（第十五輪續）：`ROOM_QUICK_ACCESSORY_SYNC` 改 `MAX_QUICK_ACCESSORY_ENTRIES = 32`，超界或 `remaining !== cnt*12` 整包拒絕（`lobby.ts`，32 仍為本地上限，客戶端無此上限）。`SET_LOCAL_CHAR_TYPE`（C2S 73）改為 `cnt` 1..`MAX_LOCAL_CHARS_PER_SESSION`（2）且長度精確相符，否則整包拒絕。2 的依據：登入 `cnt` 只接受 1..2（伺服器 `cnt<1\|\|cnt>2`），客戶端 `sub_4BABFF` 送出數量即本地角色數（雙開模型）。 | e2e（50 筆丟棄、32 筆轉送；C2S 73 畸形封包 3 種丟棄）；`check` 驗證 |
 | 1.44 | **模組預設與設定層預設不一致**（第十五輪）：`udp.ts` 的 `legacyIpPortRelay !== false` 讓直接呼叫 `startUdpServers` 的預設為開啟，但設定層（`BNB_UDP_LEGACY_IP_PORT_RELAY`）預設為 false，註解也寫「default true」。 | 已改：模組預設改為 opt-in（`=== true`），註解改為 default false。依賴舊格式的測試（`udp.test.ts` 2 處、`protocol.test.ts` 1 處）改為明確傳入 `legacyIpPortRelay: true`。第 2 處的 `[dst_ip][dst_port]` 負向測試（預設應拒絕）維持不變 | `tests/udp.test.ts`、`tests/protocol.test.ts`（130 pass）；`check` 373 pass |
+| 1.45 | **C2S 113 ELIMINATE 掉落區靜默截斷與界外略過**（第十六輪）：以 `Math.min(r.u8(), 64)` 把宣告的 65..255 筆截成前 64 筆並忽略尾端；界外掉落被略過；缺漏的 killer 或 count 位元組被預設為 0。違反第 7.14 節「拒絕，不截斷、不交付部分資料」。 | 已修正：`sub_4E1424` 每格至多寫一筆，掉落上限為 `TILE_BOARD_ROWS × TILE_BOARD_COLS`（195，`MAX_ELIMINATE_DROPS`）。超過上限、count 與剩餘長度不符、界外格、或缺 killer／count 時整包拒絕（死亡上報亦不套用）。線上順序依 `sub_4EE839`（tx, ty, killer=255, count, count×(row, col, kind)）；`sub_4E10A1` 以 `15*n0xC+n0xE` 定址，故 `n0xC` 為列，`sub_4E1424` 寫出的內層變數為列。 | e2e `C2S 113 ELIMINATE drops are all-or-nothing`：195 格原樣回送；5 種畸形封包無 S2C 144。變異（上限改回 64）→ 1 fail，已還原 |
+| 1.46 | **GM `/grant` 靜默改寫操作者輸入**（第十六輪）：`qty` 以夾值（`Math.min`、`Math.max`）並以 `or 1` 回退（0 或亂碼變 1、5000 變 999）；`days` 以 `Math.min(3650, …)` 夾值，負值或非數字回退預設；`itemId` 以 `parseInt` 接受 `12abc`。與 `/api/grant` 的 400 不一致，操作者無從察覺。 | 已修正：`parseOperatorDecimal`（只接受十進位數字）；超出範圍或格式錯誤即回傳格式說明且不發放；`days=0` 仍為永久；上下限與 `/api/grant` 共用 `MAX_SHOP_ITEM_QTY`、`MAX_SHOP_PERIOD_DAYS`、`MAX_U32`；README 已補說明。 | e2e `Pass 23`：6 種錯誤輸入各得一次格式說明，數量不變。變異（還原 `shop.ts`）→ 1 fail，已還原 |
 
 ## 2. 已實作、前幾輪完成（摘要）
 
@@ -151,7 +153,7 @@
 | 7.21 | **已更正（第十四輪）**：交易側容量來源已定位為 4（`CStockContainerView` 建構子，見 1.42）。先前寫「容量來源未定位」不正確。序列化端無固定上限，接收端 `sub_55D805` 以 `this[6]` 判斷。 | 已解決，見 1.42 | — |
 | 7.22 | `equipBagGroup`（`store.ts`）的 slot_type → 裝備群組對照表（1,2,3…）未有客戶端來源證據，只是本地分組政策；影響裝備互斥（同群組換裝時卸下其他道具） | 保留；列為未證實 | 客戶端裝備群組表（slot 分類）之反編譯證據 |
 | 7.23 | S2C 185 `UserRestrict` 的天數欄位為 u8（wire 限制）：禁言超過 255 天時，通知只能送 255；實際禁言以伺服器記錄為準（`min(MAX_U8, ceil(minutes/1440))`） | 保留（協定限制，不是 bug） | 若客戶端有更長天數的顯示格式，需實機證據 |
-| 7.24 | **部分已證實（第十五輪）**：C2S 142 撿取座標 `gy/gx` 為 13×15 圖格的列／欄（`sub_4E8A8A` 寫出，`sub_4E154E`／`sub_4E10A1` 索引證實），伺服器已加界限檢查（`game.ts`，超界丟棄）。**先前記錄的「S2C 142 寫出端」為標籤錯誤**，實為 C2S 142。**第十五輪續已處理**：C2S 113 ELIMINATE 掉落（`sub_4E1424`，線上 `row, col, kind`）與 C2S 141 ITEM_SYNC（`sub_58585E`，線上 `kind, row, col`）均已證實為 13×15 格座標，伺服器改為 row/col 命名與 13×15 界限（超界掉落略過；超界同步整包忽略）。原先 `gx/gy <64` 的 64 上限與欄位順序標示錯誤已修正。**仍未證實**：`sub_50EA21`（C2S 114）與 `sub_4F1525`（C2S 131）的座標來源已由既有規則覆蓋，但其客戶端來源未逐一重新核對。 | 13×15 界限已套用於 C2S 113 掉落、C2S 141、C2S 142、C2S 125、C2S 131 | 若取得客戶端實機座標樣本，可再核對 C2S 114／131 的來源 |
+| 7.24 | **部分已證實（第十五輪）**：C2S 142 撿取座標 `gy/gx` 為 13×15 圖格的列／欄（`sub_4E8A8A` 寫出，`sub_4E154E`／`sub_4E10A1` 索引證實），伺服器已加界限檢查（`game.ts`，超界丟棄）。**先前記錄的「S2C 142 寫出端」為標籤錯誤**，實為 C2S 142。**第十五輪續已處理**：C2S 113 ELIMINATE 掉落（`sub_4E1424`，線上 `row, col, kind`）與 C2S 141 ITEM_SYNC（`sub_58585E`，線上 `kind, row, col`）均已證實為 13×15 格座標，伺服器改為 row/col 命名與 13×15 界限（第十六輪：超界掉落、掉落數 >195、掉落區長度不符時整包拒絕，與 C2S 141、C2S 142 一致；原為略過界外格與 `Math.min(cnt,64)` 截斷，已移除）。原先 `gx/gy <64` 的 64 上限與欄位順序標示錯誤已修正。**仍未證實**：`sub_50EA21`（C2S 114）與 `sub_4F1525`（C2S 131）的座標來源已由既有規則覆蓋，但其客戶端來源未逐一重新核對。 | 13×15 界限已套用於 C2S 113 掉落、C2S 141、C2S 142、C2S 125、C2S 131 | 若取得客戶端實機座標樣本，可再核對 C2S 114／131 的來源 |
 | 7.25 | 第十五輪盤點的未具名本地上限（行為不變，改為具名常數並集中說明）：`rooms.ts` `MAX_INTEGRITY_WARNINGS_PER_ROOM = 100`（記憶體）、`DEFAULT_INTEGRITY_WARNING_LIST_LIMIT = 50`；`game.ts` `MAX_SYNC_OBJECT_OWNERS_PER_ROOM = 512`（同步物件 owner 表）、`MAX_INTEGRITY_ITEM_NAME_BYTES = 64`（C2S 完整性警告道具名）；`lobby.ts` `MAX_ROOM_TITLE_PARSE_BYTES = 120`、`MAX_ROOM_PASSWORD_PARSE_BYTES = 64`（建房封包解析守門）；`packets/auth.ts` `MAX_GUILD_ICON_SERVERS = 10`（S2C 20 伺服器筆數；**客戶端證實**：`sub_4B9D2B` 讀取全部 N 筆（每筆 `u32 ip, u16 port`），但只儲存 `i < 10` 的條目，故 10 與客戶端儲存上限一致）。 | 完整性警告、同步物件、建房解析與道具名長度維持本地政策。S2C 20 的 10 筆已由客戶端證實（見上）。建房標題的客戶端輸入上限**未證實** | `CCreateRoom` 標題與密碼輸入框上限（與 1.x 房間密碼項一併追蹤） |
 
 ## 8. 驗證缺口（誠實揭露）
@@ -247,3 +249,19 @@
 - 本輪共更新 40 列依據欄。
 
 **未解**：上列 `unverified-trigger` 皆需要實機或客戶端觸發證據才能改為送出。`buildS2C124StartRestriction` 的 gachapon／TM 資格規則，伺服器端定義仍未知。
+
+## 10. 第十六輪盤點：寬鬆讀取、字串截斷與靜默改寫（機械掃描）
+
+掃描方式：`grep` 全部 `src/server/handlers`、`src/protocol` 中的 `remaining >= N ? read : default`、`.slice(0, N)`、`Math.min`／`Math.max` 夾值與 `|| 1` 回退，逐類分類。
+
+| # | 類別 | 數量與位置 | 處置 |
+|---|---|---|---|
+| 10.1 | ELIMINATE 掉落的 `Math.min(cnt, 64)` 截斷 | `game.ts` 1 處 | **已修正**（1.45） |
+| 10.2 | GM `/grant` 的夾值與回退 | `shop.ts` 1 組 | **已修正**（1.46） |
+| 10.3 | 寬鬆尾端讀取：`r.remaining >= N ? r.xxx() : default`（缺尾端時靜默使用預設） | 共 98 處：`auth.ts` 27、`social.ts` 21、`shop.ts` 20、`game.ts` 17、`lobby.ts` 12、`smartstream.ts` 1 | **未處理（需逐 opcode 證據）**。每處須以反編譯判定：(a) 客戶端固定長度 → 應改嚴格拒絕（同 1.45 的做法）；(b) 真實可選尾端 → 保留並註明來源。已知屬於 (b) 的類型：`C2S 113` 的 COUPLE_NEEDLE 有 9b／6b／1b／raw 四種尾端模式（客戶端版本分支）；`C2S 119` 兔子 STEER 的尾端；`C2S 113` 炸彈爆炸的 `delayMs`。未判定前不改，以免破壞版本相容。 |
+| 10.4 | 文字 `.slice(0, N)`（聊天、自介、備註、回報理由等） | 共 54 處 | **政策待定**。這是文字長度截斷，不是計數前綴截斷；與 7.15 的 memo 上限「超過即拒絕」政策不一致。需決定統一為拒絕或保留截斷，並以客戶端 UI 上限佐證。未處理。 |
+| 10.5 | 買物數量 `r.u16() or 1`（`shop.ts` 約 L425）：客戶端送 0 即靜默變 1 | 1 處 | **未證實**：需反編譯 C2S 買物的數量欄位，確認客戶端是否可能送 0。未處理。 |
+| 10.6 | 圖示版本 `reqVer or 1`（`auth.ts` 約 L1072） | 1 處 | **未證實**：需確認客戶端是否送 0 表示「無版本」。未處理。 |
+| 10.7 | 炸彈 ID `(nextBombId and 0xffff) or 1`（`game.ts` 3 處） | 3 處 | **設計選擇**：以 0 保留為「無 ID」，避免與客戶端的空值混淆；客戶端是否接受 0 未證實。未處理。 |
+
+**本輪刻意不做的事**：不對 98 處寬鬆讀取做批次嚴格化。若在沒有逐 opcode 證據的情況下改為嚴格，可能拒絕真實客戶端的合法封包，造成 CA.exe 互通失敗，這比目前的寬鬆讀取風險更高。
