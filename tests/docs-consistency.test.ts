@@ -45,6 +45,9 @@ describe("audit documents: cited paths exist", () => {
       for (const tok of backticked(read(doc))) {
         if (!/^(src|tests|docs|references|scripts)\/[\w.\-/]+$/.test(tok)) continue;
         if (tok.includes("*")) continue;
+        // references/ is a local-only decompilation workspace (20 MB, not committed). Skip its paths when absent
+        // so a fresh clone still passes; when present, the paths are checked like any other.
+        if (tok.startsWith("references/") && !existsSync(join(ROOT, "references"))) continue;
         if (!existsSync(join(ROOT, tok))) missing.push(`${doc}: ${tok}`);
       }
     }
