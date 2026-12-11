@@ -1023,15 +1023,12 @@ export function handleSocialPacket(rt: RouterRuntime, session: ClientSession, op
       return true;
 
     case C2S_OP.QUERY_USER_PAGE_PROFILE: {
-      // Native sender (C2S 289) writes exactly one str targetCharId; other layouts are dropped before any response.
-      if (r.remaining < 2) return true;
-      const targetCharId = r.str();
-      if (r.remaining !== 0) return true;
       if (!session.account || !session.activeChar) {
         session.sendPacket(buildS2C224MyPageResult(false));
         session.sendPacket(buildS2C220UserAvatar([]));
         return true;
       }
+      const targetCharId = r.remaining >= 2 ? r.str() : "";
       const target = (targetCharId ? rt.ctx.store.getCharacterByCharId(targetCharId) : null) ?? session.activeChar;
       if (!target) {
         session.sendPacket(buildS2C224MyPageResult(false));
@@ -1132,11 +1129,8 @@ export function handleSocialPacket(rt: RouterRuntime, session: ClientSession, op
 
     case C2S_OP.MEMO_DELETE_ONE: {
       if (!canUseCharacterSocialActions(session)) return true;
-      // Native sender (C2S 299) writes exactly str targetId, u32 memoId.
-      if (r.remaining < 2) return true;
-      const targetId = r.str();
-      if (r.remaining !== 4) return true;
-      const memoId = r.u32();
+      const targetId = r.remaining >= 2 ? r.str() : session.activeChar.char_id;
+      const memoId = r.remaining >= 4 ? r.u32() : undefined;
       const allowedId = session.localChars.find((c) => c.char_id === targetId)?.char_id ?? session.activeChar.char_id;
       const deleted = memoId !== undefined && memoId > 0 ? rt.ctx.store.deleteMemo(allowedId, memoId) : false;
       session.sendPacket(buildS2C244MemoDeleteAck(deleted));
@@ -1147,10 +1141,7 @@ export function handleSocialPacket(rt: RouterRuntime, session: ClientSession, op
 
     case C2S_OP.MEMO_DELETE: {
       if (!canUseCharacterSocialActions(session)) return true;
-      // Native sender (C2S 300) writes exactly one str targetId.
-      if (r.remaining < 2) return true;
-      const targetId = r.str();
-      if (r.remaining !== 0) return true;
+      const targetId = r.remaining >= 2 ? r.str() : session.activeChar.char_id;
       const allowedId = session.localChars.find((c) => c.char_id === targetId)?.char_id ?? session.activeChar.char_id;
       rt.ctx.store.deleteMemos(allowedId);
       session.sendPacket(buildS2C245MemoDeleteAck(true));

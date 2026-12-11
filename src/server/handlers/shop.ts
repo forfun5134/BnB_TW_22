@@ -1423,10 +1423,8 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
       return true;
 
     case C2S_OP.SHOP_SLOT_CONFIRM: {
-      // Native sender (C2S 310) writes exactly one u8.
-      if (r.remaining !== 1) return true;
       if (!session.activeChar) return true;
-      const localSlot = r.u8();
+      const localSlot = r.remaining >= 1 ? r.u8() : 0;
       const targetChar = session.localChars[localSlot];
       if (!targetChar) return true;
       const purged = rt.ctx.store.purgeExpiredInventory(targetChar.sn);
