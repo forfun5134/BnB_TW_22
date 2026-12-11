@@ -138,7 +138,8 @@ function resolveShopInventoryTarget(
     return { targetChar: active, idOrSn: first };
   }
 
-  // Real `CA.exe` (`sub_58013E` / `sub_58BFE0`) sends `{ u32 itemIdOrStockSn, [str secPass], u32 bagIndex }`.
+  // CA.exe `sub_58013E` (C2S 271, delete) sends `{ u32 itemIdOrStockSn, [str secPass if sub_5CEA88(26)], u32 bagIndex }`.
+  // CA.exe `sub_58BFE0` (C2S 283, resell) sends `{ u32, u32 }` with no secPass branch (OPEN_ITEMS 10.9).
   // Check `activeChar`'s unequipped bag slot & `item_id` before falling back to `localChars[second]`!
   const unequipped = rt.ctx.store.getInventory(active.sn).filter((it) => it.equipped === 0);
   const bagMatch = unequipped[second];
@@ -528,9 +529,10 @@ function handleShopCartBuy(rt: RouterRuntime, session: ClientSession, r: PacketR
     rawEntries.push({ a: r.u32(), b: r.u32(), c: r.u32() });
   }
   const targetChar = session.localChars[firstArg];
-  // CA.exe `CShopStageNew::sub_53809C` (`SaveFxItem`) sends the current local-character slot first,
-  // then owned `inventory.sn` IDs (`CFxItem+8`); the slot field is also used as the per-character
-  // index by `sub_536A91`, so an invalid slot must not redirect checkout to the primary character.
+  // CA.exe `CShopStageNew::sub_53809C` (C2S 288) sends `u32 *(this+28166)` first, then `u32 count`, then
+  // `count` x `[u32, u32, u32]` (`sub_58B7CE` record fields +2/+59/+74). The first field's meaning as a
+  // local-character slot is NOT verified (OPEN_ITEMS 10.9), so the slot is checked, never trusted to
+  // redirect checkout to the primary character.
   // Check ownership across `session.activeChars` BEFORE consulting `shop_catalog.item_id` so catalog IDs
   // colliding numerically with an inventory row `sn` are never misclassified as CartBuy purchases.
   const looksLikeSaveFxItem =
@@ -703,7 +705,8 @@ function handleSyncEquips(rt: RouterRuntime, session: ClientSession, r: PacketRe
 function handleDeleteItem(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
   if (!session.activeChar || r.remaining < 4) return;
   const first = r.u32();
-  // Real CA.exe (`sub_58013E`, `sub_5CEA88(26) != 0`) inserts `str secPass` before `u32 bagIndex`
+  // CA.exe (`sub_58013E`, gated by `sub_5CEA88(26) != 0`) inserts `str secPass` before `u32 bagIndex`.
+  // The string is read and discarded: no secondary-password store exists (OPEN_ITEMS 10.10).
   if (r.remaining >= 6 && 2 + r.peekU16At(0) + 4 === r.remaining) {
     r.str();
   }
