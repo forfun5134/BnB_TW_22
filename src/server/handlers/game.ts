@@ -459,7 +459,8 @@ export function handleGamePacket(
             r.u8(); // compatibility item-kind byte
             const consumeFlag = r.u8();
             const rawItemId = r.u32();
-            // Legacy synthetic shape: `{ targetSlot, itemKind, consumeFlag=1, u32 itemId }`.
+            // Native C2S 113 layout `u8 action, u16 x, u16 y, u8, u8, u8, u32` (CA.exe 0044E498, 00508BE0, 0051D02B):
+            // after action and coordinates, `{ targetSlot, itemKind, consumeFlag=1, u32 itemId }`.
             if (consumeFlag !== 1 || rawItemId === 0) malformedRescueCoin = true;
             if (rawTarget < rm.slots.length && rm.slots[rawTarget]?.charSn !== null) targetSlot = rawTarget;
             itemId = rawItemId;

@@ -63,13 +63,15 @@ export function buildSmartStream(rawBody: Uint8Array, compress = true): Uint8Arr
 }
 
 export function unpackSmartStream(smartStream: Uint8Array): Uint8Array {
-  if (smartStream.length < 6 || smartStream[0] !== SMART_STREAM_MAGIC) {
+  if (smartStream.length < 5 || smartStream[0] !== SMART_STREAM_MAGIC) {
     throw new Error(`Invalid CISmartStream magic: 0x${(smartStream[0] ?? 0).toString(16)}`);
   }
   const view = new DataView(smartStream.buffer, smartStream.byteOffset, smartStream.byteLength);
   const rem = view.getUint32(1, true);
-  if (rem < 1) {
-    throw new Error(`Invalid CISmartStream rem=${rem}: compFlag byte is missing`);
+  // CA.exe `CISmartStream::SetBuffer` (sub_6991E0): rem == 0 is a valid empty stream (buffer cleared, no compFlag byte).
+  if (rem === 0) return new Uint8Array();
+  if (smartStream.length < 6) {
+    throw new Error(`Truncated CISmartStream header: len=${smartStream.length}`);
   }
   if (5 + rem > smartStream.length) {
     throw new Error(`Truncated CISmartStream: rem=${rem}, len=${smartStream.length}`);

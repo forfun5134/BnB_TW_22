@@ -46,9 +46,9 @@ import { toSessionAccount, type ClientSession } from "../session.ts";
 import type { AuthTokenEntry, RoomState, SmartDataCache } from "../types.ts";
 
 /**
- * Client Fx asset name per item id. Base names found in CA.exe: Shield, Dart, Basket00, Set_defaulticon, Slot000.
- * `Item/CoinGold` and `Item/ItemNeedle_Bazzi` have no evidence in CA.exe, the decompilation, or any asset (see
- * tests/item-fx-names.test.ts and docs/OPEN_ITEMS.md 3.x); they are kept only because they were the previous behavior.
+ * Client Fx asset name per item id. Every name here is an entry of the client resource index `Fx.idx`
+ * (tests/item-fx-names.test.ts). `Item/CoinGold` is the LucciGold item (Fx item kind 60) and `Item/ItemNeedle_Bazzi`
+ * is kind 103; the box and fallback assignments below are the server's own mapping, not a client-verified one.
  */
 export const FX_ITEM_NAME_BY_ID: ReadonlyMap<number, string> = new Map([
   [1001, "Item/ItemNeedle_Bazzi"],
@@ -63,8 +63,8 @@ export const FX_ITEM_NAME_BY_ID: ReadonlyMap<number, string> = new Map([
 
 /** Fallbacks by item type when the id has no entry in FX_ITEM_NAME_BY_ID. */
 export const FX_FALLBACK_NAMES = {
-  activeConsumable: "Item/ItemNeedle_Bazzi", // no evidence in CA.exe (see FX_ITEM_NAME_BY_ID)
-  gachaponBox: "Item/CoinGold", // no evidence in CA.exe (see FX_ITEM_NAME_BY_ID)
+  activeConsumable: "Item/ItemNeedle_Bazzi", // Fx.idx entry (Fx item kind 103)
+  gachaponBox: "Item/CoinGold", // Fx.idx entry (Fx item kind 60, LucciGold)
   basketBox: "Item/Basket00",
   periodChanger: "Icon/Slot000",
   generic: "Icon/Set_defaulticon",

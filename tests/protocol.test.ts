@@ -1038,8 +1038,12 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
     mismatched.writeUInt32LE(0, 6);
     expect(() => unpackSmartStream(mismatched)).toThrow(/decompressed len/);
 
-    const missingFlag = Buffer.from([0x18, 0, 0, 0, 0, 0]);
-    expect(() => unpackSmartStream(missingFlag)).toThrow(/compFlag byte is missing/);
+    // CA.exe CISmartStream::SetBuffer (sub_6991E0): rem == 0 is an empty stream with no compFlag byte.
+    const remZero = Buffer.from([0x18, 0, 0, 0, 0]);
+    expect(unpackSmartStream(remZero)).toEqual(new Uint8Array());
+    // compFlag 2 or above: the native reader sets no buffer for it, so it stays rejected.
+    const badFlag = Buffer.from([0x18, 1, 0, 0, 0, 2]);
+    expect(() => unpackSmartStream(badFlag)).toThrow(/Unsupported CISmartStream compFlag/);
   });
 
   test("SmartStream builders enforce the same 16 MiB uncompressed limit as unpack", () => {

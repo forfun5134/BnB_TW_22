@@ -163,7 +163,7 @@
 | 306 | COUPLE_DIVORCE | 1 | `u8` (005BA899) | none |
 | 307 | GACHAPON_SPIN | 1 | `u32` (005C3330) | none |
 | 308 | CLOSE_GACHAPON_OR_BASKET_UI | 2 | `(empty)` (005BF559, 005C2A43) | none |
-| 309 | SHOP_BUY_ITEM_WITH_PASSWORD | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | lenient |
+| 309 | SHOP_BUY_ITEM_WITH_PASSWORD | 0 | `台版不可達（韓國遮罩 sub_5CDBD9(1) 門控）；布局未逐欄核對` (0058EAEF) | lenient |
 | 310 | SHOP_SLOT_CONFIRM | 1 | `u8` (0058EBFE) | strict |
 | 311 | REQUEST_LOCAL_GUILD_AND_USER_SYNC | 1 | `(empty)` (004A4A0F) | none |
 | 312 | MAGIC_BASKET_SPIN | 1 | `u8 u32 u32 u32 u32` (005C1CBD) | none |

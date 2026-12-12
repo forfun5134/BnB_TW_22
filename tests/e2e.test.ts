@@ -1996,7 +1996,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       await chan.waitForOpcode(S2C_OP.CASH_BALANCE_UPDATE);
 
       // Buy cash item 2003 (100 Cash) inline on Primary TCP -> S2C 199(0) + S2C 198(9900) + S2C 194
-      chan.send(PacketWriter.base(C2S_OP.SHOP_BUY_ITEM, 2).u16(2003).u16(1));
+      chan.send(PacketWriter.base(C2S_OP.SHOP_BUY_ITEM, 2).u32(2003).u32(0));
       const s199Cash = await chan.waitForOpcode(S2C_OP.SHOP_BUY_RESULT);
       const r199Cash = new PacketReader(s199Cash.payload, 3);
       r199Cash.u16();
@@ -9513,7 +9513,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       sSnd = await openDedicatedShop(cSnd, [{ charId: sndChar.char_id, sn: sndChar.sn }]);
       const cashPreBuy = store.getAccountById(sndChar.account_id)!.cash;
       sSnd.drainQueue();
-      sSnd.send(PacketWriter.base(C2S_OP.SHOP_BUY_ITEM, 2).u32(2003).u8(0).u32(0));
+      sSnd.send(PacketWriter.base(C2S_OP.SHOP_BUY_ITEM, 2).u32(2003).u32(0));
       await sSnd.waitForOpcode(S2C_OP.SHOP_BUY_RESULT);
       await sSnd.waitForOpcode(S2C_OP.CASH_BALANCE_UPDATE);
       const cashPostBuy = store.getAccountById(sndChar.account_id)!.cash;
@@ -14978,10 +14978,11 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .run(c2p.sn, 0, localQuestId);
       }
 
-      // Invalid explicit local-character slots must not silently redirect shop mutations to slot 0.
+      // A refused purchase must not charge, and must not change inventory (no silent fallback to slot 0).
       const cashBeforeInvalidSlotBuy = server.store.getAccountById(c1p.account_id)!.cash;
       const inventoryBeforeInvalidSlotBuy = server.store.getInventory(c1p.sn).length;
-      dualChan.send(PacketWriter.base(C2S_OP.SHOP_BUY_ITEM, 2).u32(2001).u8(0xff).u32(0));
+      // opt >= 2 is a quantity on the native 8-byte layout; 255 exceeds the 99 cap and is refused without a charge.
+      dualChan.send(PacketWriter.base(C2S_OP.SHOP_BUY_ITEM, 2).u32(2001).u32(0xff));
       const r199InvalidSlotBuy = new PacketReader((await dualChan.waitForOpcode(S2C_OP.SHOP_BUY_RESULT)).payload, 3);
       expect([r199InvalidSlotBuy.u16(), r199InvalidSlotBuy.u8()]).toEqual([
         S2C_OP.SHOP_BUY_RESULT,

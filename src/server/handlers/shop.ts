@@ -389,45 +389,30 @@ function handleShopAuth(rt: RouterRuntime, session: ClientSession, r: PacketRead
 }
 
 function handleShopBuy(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  // Native C2S 270 (CA.exe sub_58B130 via sub_58EAEF): `u32 itemId, u32 opt` (8 bytes), then a tail chosen by the
+  // catalog slot type: slot 38 appends `u32 targetIdOrSn`; slot 36 may append `str title` (title dialog returned 3);
+  // other types append nothing. Any other length is non-native and is dropped whole before anything is charged.
   if (!session.account || !session.activeChar) {
     session.sendPacket(buildS2C199EquipResult(SHOP_BUY_RESULT.ERROR_BUYING_5));
     return;
   }
-  let itemId: number;
+  if (r.remaining < 8) return;
+  const itemId = r.u32();
+  const opt = r.u32();
   let targetChar = session.activeChar;
   let qtyOrPeriod = 1;
-  if (r.remaining === 9) {
-    // Legacy/synthetic `[u32 itemId, u8 localSlot, u32 opt]` layout
-    itemId = r.u32();
-    const slot = r.u8();
-    const opt = r.u32();
-    const requestedChar = session.localChars[slot];
+  if (opt <= 1) {
+    // CA.exe sub_58B130 writes `opt` as the target-character slot for this path; a missing slot is refused.
+    // (OPEN_ITEMS 10.8: the meaning of opt >= 2 as a quantity is not verified natively.)
+    const requestedChar = session.localChars[opt];
     if (!requestedChar) {
       session.sendPacket(buildS2C199EquipResult(SHOP_BUY_RESULT.ERROR_BUYING_5));
       session.sendPacket(buildS2C198CashUpdate(session.account.cash, 1));
       return;
     }
     targetChar = requestedChar;
-    qtyOrPeriod = opt >= 2 ? opt : 1;
-  } else if (r.remaining >= 8) {
-    // CA.exe sub_58B130 writes two u32 values (item id, opt). Treating opt 0/1 as a local slot is server
-    // policy, not a verified native rule (OPEN_ITEMS 10.8); opt >= 2 is read as a quantity (10.5, 10.8).
-    itemId = r.u32();
-    const opt = r.u32();
-    if (opt <= 1) {
-      const requestedChar = session.localChars[opt];
-      if (!requestedChar) {
-        session.sendPacket(buildS2C199EquipResult(SHOP_BUY_RESULT.ERROR_BUYING_5));
-        session.sendPacket(buildS2C198CashUpdate(session.account.cash, 1));
-        return;
-      }
-      targetChar = requestedChar;
-    } else {
-      qtyOrPeriod = opt;
-    }
   } else {
-    itemId = r.u16();
-    qtyOrPeriod = r.remaining >= 2 ? r.u16() || 1 : 1;
+    qtyOrPeriod = opt;
   }
   if (!Number.isFinite(qtyOrPeriod) || qtyOrPeriod < 1 || qtyOrPeriod > 99) {
     session.sendPacket(buildS2C199EquipResult(SHOP_BUY_RESULT.ERROR_BUYING_5));
@@ -435,11 +420,14 @@ function handleShopBuy(rt: RouterRuntime, session: ClientSession, r: PacketReade
     return;
   }
 
+  // Validate the whole tail before any charge. A malformed tail drops the packet with no response.
   const boughtCatalog = rt.ctx.store.getShopItem(itemId);
   let periodChangerTargetSn: number | null = null;
+  let titleText: string | null = null;
   if (boughtCatalog?.slot_type === 38) {
     // CA.exe `BuyItemPeriodChanger` (`L278421` / `L358055` / `L359417`): validates timed target (`item_id` or `sn`) BEFORE charging
-    const targetIdOrSn = r.remaining >= 4 ? r.u32() : 0;
+    if (r.remaining !== 4) return;
+    const targetIdOrSn = r.u32();
     const targetInv =
       targetIdOrSn > 0 ? rt.ctx.store.resolvePeriodChangerTarget(targetChar.sn, targetIdOrSn) : null;
     if (!targetInv) {
@@ -448,6 +436,12 @@ function handleShopBuy(rt: RouterRuntime, session: ClientSession, r: PacketReade
       return;
     }
     periodChangerTargetSn = targetInv.sn;
+  } else if (boughtCatalog?.slot_type === 36 && r.remaining !== 0) {
+    const t = r.tryStr();
+    if (t === null || r.remaining !== 0) return;
+    titleText = t.slice(0, 64);
+  } else if (r.remaining !== 0) {
+    return;
   }
 
   const prevLucci = targetChar.lucci;
@@ -462,8 +456,7 @@ function handleShopBuy(rt: RouterRuntime, session: ClientSession, r: PacketReade
     return;
   }
 
-  if (r.remaining >= 2 && boughtCatalog?.slot_type === 36) {
-    const titleText = r.str().slice(0, 64);
+  if (titleText !== null) {
     if (titleText.length > 0 && !isReservedPrivilegeMetaText(titleText)) {
       rt.ctx.store.updateInventoryMeta(targetChar.sn, res.item.sn, titleText);
     }

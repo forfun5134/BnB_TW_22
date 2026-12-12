@@ -2,35 +2,27 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BASKET_BOX_ITEM_ID, GACHAPON_BOX_ITEM_ID } from "../src/protocol/opcodes.ts";
+import { parseFxIdxEntries } from "../src/protocol/fxidx.ts";
 import { FX_FALLBACK_NAMES, FX_ITEM_NAME_BY_ID, toUserItemType } from "../src/server/handlers/context.ts";
 
-// Item template names are client Fx asset keys. The only local evidence is the client binary CA.exe (tracked at the
-// repository root). Checking a base name ("CoinGold" from "Item/CoinGold") is weak evidence: a substring can occur by
-// chance. A name with no match is an unverified assumption, and it must be listed here with the reason. The list must
-// match exactly, so a stale entry or an unlisted gap fails the test.
+// Item template names are client Fx asset keys. The authoritative local evidence is the client resource index
+// `Fx.idx` (repository root): every asset key in use must be an entry in that index. (Earlier versions searched
+// CA.exe for the base name, which is a weak substring check and wrongly reported CoinGold / ItemNeedle_Bazzi as
+// unevidenced. Both are in Fx.idx: Item/CoinGold is the LucciGold item (kind 60), Item/ItemNeedle_Bazzi is kind 103.)
 
-const CLIENT_BINARY = readFileSync(join(import.meta.dir, "..", "CA.exe"));
-
-const UNVERIFIED: Record<string, string> = {
-  CoinGold: "not present in CA.exe, the decompilation, esfn.ssd, or any asset; kept as the previous behavior",
-  ItemNeedle_Bazzi: "not present in CA.exe, the decompilation, or any asset; kept as the previous behavior",
-};
-
-function baseName(assetKey: string): string {
-  return assetKey.slice(assetKey.indexOf("/") + 1);
-}
+const FX_IDX_ENTRIES = parseFxIdxEntries(new Uint8Array(readFileSync(join(import.meta.dir, "..", "Fx.idx"))));
 
 describe("item Fx asset names", () => {
   const allNames = [...FX_ITEM_NAME_BY_ID.values(), ...Object.values(FX_FALLBACK_NAMES)];
-  const bases = [...new Set(allNames.map(baseName))];
 
-  test("the client binary contains the base name of every name not listed as unverified, and only those", () => {
-    const missing = bases.filter((base) => !CLIENT_BINARY.includes(Buffer.from(base, "ascii")));
-    expect(missing.sort()).toEqual(Object.keys(UNVERIFIED).sort());
+  test("every Fx asset key in use is an entry of the client resource index Fx.idx", () => {
+    const missing = [...new Set(allNames)].filter((name) => !FX_IDX_ENTRIES.has(name));
+    expect(missing).toEqual([]);
   });
 
-  test("every unverified name carries a reason", () => {
-    for (const reason of Object.values(UNVERIFIED)) expect(reason.length).toBeGreaterThan(20);
+  test("the gachapon and basket box assets exist in Fx.idx", () => {
+    expect(FX_IDX_ENTRIES.has("Item/CoinGold")).toBe(true);
+    expect(FX_IDX_ENTRIES.has("Item/Basket00")).toBe(true);
   });
 
   test("the S2C 58 box IDs are fixed protocol constants, keyed in the Fx table and typed as itemType 19", () => {

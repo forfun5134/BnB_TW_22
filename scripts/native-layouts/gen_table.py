@@ -70,6 +70,13 @@ for op in sorted(opc, key=int):
     # branches). C2S 4: 00496D15 TW path (sub_5CDBF2(4)==0) writes `u8 str u8` or `u8 str u8 str u8`
     # depending on this+5148; 004985CD writes `str*5 u8`. The branch condition is in the
     # `if (sub_5CDBF2(4) != 0)` test at CA.exe.c L136092.
+    # C2S 309 is sent through `sub_57B69C(309)` in 0058EAEF, not a possible_ctor_or_dtor_[23] call, so the scan
+    # finds no site. The send is gated by sub_5CDBD9(1) (Korea mask bit); the TW mask is 8, so TW never sends it.
+    # The payload layout was not verified field by field (the sub_58B871 writer slot +48 is unresolved).
+    if op == "309":
+        lays = collections.OrderedDict([
+            ("台版不可達（韓國遮罩 sub_5CDBD9(1) 門控）；布局未逐欄核對", ["0058EAEF"]),
+        ])
     if op == "4":
         lays = collections.OrderedDict([
             ("u8 str u8 [str u8] (TW branch, 00496D15 L136092)", ["00496D15"]),
