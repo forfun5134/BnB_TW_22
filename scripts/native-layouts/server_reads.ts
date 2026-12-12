@@ -25,7 +25,10 @@ for (const f of files) {
     const strict = /remaining\s*(!==|===)\s*\d/.test(block);
     const lenient = /remaining\s*(>=|>)\s*\d\s*\?/.test(block);
     const minGuard = /remaining\s*<\s*\d/.test(block);
-    const reads = strict ? "strict" : lenient ? "lenient" : minGuard ? "min-guard" : "none";
+    // parseCreateAccountRequest (C2S 4) reads with mark/reset and exact-consumption checks, which the textual
+    // patterns above cannot see. Its exactness is verified by tests/native-strict-reads.test.ts.
+    const helperStrict = /parseCreateAccountRequest\(r\)/.test(block);
+    const reads = helperStrict || strict ? "strict" : lenient ? "lenient" : minGuard ? "min-guard" : "none";
     // a label reached through fallthrough keeps the first non-"none" reading
     if (out[opv] && (out[opv].reads === "unhandled" || reads !== "none")) {
       out[opv] = { name, reads, file: f.split("/handlers/")[1] };

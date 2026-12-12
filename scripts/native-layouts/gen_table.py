@@ -66,6 +66,15 @@ for op in sorted(opc, key=int):
     lays = collections.OrderedDict()
     for i, var in ss:
         lays.setdefault(layout(i, var), []).append(f"{fn_addr(i)}")
+    # Manual overrides, verified by reading the decompiled branches (the linear scan above merges
+    # branches). C2S 4: 00496D15 TW path (sub_5CDBF2(4)==0) writes `u8 str u8` or `u8 str u8 str u8`
+    # depending on this+5148; 004985CD writes `str*5 u8`. The branch condition is in the
+    # `if (sub_5CDBF2(4) != 0)` test at CA.exe.c L136092.
+    if op == "4":
+        lays = collections.OrderedDict([
+            ("u8 str u8 [str u8] (TW branch, 00496D15 L136092)", ["00496D15"]),
+            ("str str str str str u8 (004985CD L137249)", ["004985CD"]),
+        ])
     sr = reads.get(op, {})
     rows.append((int(op), name, len(ss), lays, sr.get("reads", "-"), sr.get("file", "")))
 

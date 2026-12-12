@@ -15553,6 +15553,11 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         CHECK_ID_RESULT.IN_CHECKING,
         0,
       ]);
+      // Bytes beyond the native `str [u8]` layout drop the whole packet: no CHECK_ID_RESULT is sent.
+      registrationClient.drainQueue();
+      registrationClient.send(PacketWriter.base(C2S_OP.CHECK_CHAR_ID_AVAILABILITY, 2).str("trailer-probe").u8(0).u8(0));
+      await Bun.sleep(50);
+      expect(registrationClient.drainQueue().map((f) => f.opcode)).not.toContain(S2C_OP.CHECK_ID_RESULT);
 
       registrationClient.send(
         PacketWriter.base(C2S_OP.CHECK_REGISTER_ID_OR_PT_ID, 2).u8(1).str("disabled-pt-check"),

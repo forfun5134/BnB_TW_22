@@ -219,6 +219,61 @@ function resolvePendingForceLogin(
   return { ok: true, primary: primary.value, secondary };
 }
 
+/**
+ * C2S 4 CREATE_ACCOUNT_REQUEST. CA.exe has two native layouts (references/decompilation, untracked):
+ *  - B (004985CD, sub_5D2621 password-check path): `str loginId, str password, str f3, str f4, str f5, u8 gender`.
+ *  - A (00496D15, else branch of sub_5CDBF2(4), the TW path): `u8 flag, str loginId, u8 flag, [str password, u8 flag]`.
+ *    The trailing `str u8` is present only when this+5148 != 0; this is not visible on the wire, so both are accepted.
+ * Each layout must consume the payload exactly; anything else is dropped whole.
+ * Layout B is tried first (it is the one the tests and earlier builds use). An ambiguous payload that matches both
+ * would be read as B.
+ */
+export function parseCreateAccountRequest(r: PacketReader): {
+  loginId: string;
+  password: string;
+  nick: string;
+  gender: number;
+  recovery?: { ssn?: string; email?: string };
+} | null {
+  const start = r.mark();
+  const strs: string[] = [];
+  for (let i = 0; i < 5; i++) {
+    const v = r.tryStr();
+    if (v === null) break;
+    strs.push(v);
+  }
+  if (strs.length === 5 && r.remaining === 1) {
+    const gender = r.u8();
+    const loginId = strs[0]!.trim();
+    const f3 = strs[2]!;
+    const f4 = strs[3]!;
+    const f5 = strs[4]!;
+    const nick = f3.trim() || f4.trim() || f5.trim() || loginId;
+    return { loginId, password: strs[1]!, nick, gender, recovery: { ssn: f4, email: f5 } };
+  }
+
+  r.reset(start);
+  if (r.remaining < 1) return null;
+  r.u8();
+  const loginRaw = r.tryStr();
+  if (loginRaw === null || r.remaining < 1) {
+    r.reset(start);
+    return null;
+  }
+  r.u8();
+  const loginId = loginRaw.trim();
+  if (r.remaining === 0) {
+    return { loginId, password: "", nick: loginId, gender: 0 };
+  }
+  const password = r.tryStr();
+  if (password === null || r.remaining !== 1) {
+    r.reset(start);
+    return null;
+  }
+  r.u8();
+  return { loginId, password, nick: loginId, gender: 0 };
+}
+
 function registerAccount(
   rt: RouterRuntime,
   session: ClientSession,
@@ -848,37 +903,30 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
 
     case C2S_OP.CHECK_CHAR_ID_AVAILABILITY: {
       if (!canUseRegistrationFlow(session)) return true;
-      if (r.remaining >= 2) {
-        const nick = r.str().trim();
-        const slotIdx = r.remaining >= 1 ? r.u8() : 0;
-        if (!rt.ctx.config.registrationEnabled || !nick) {
-          session.sendPacket(
-            PacketWriter.base(S2C_OP.CHECK_ID_RESULT).u8(CHECK_ID_RESULT.IN_CHECKING).u8(slotIdx),
-          );
-          return true;
-        }
-        const exists =
-          rt.ctx.store.getAccountByUsername(nick) !== null ||
-          rt.ctx.store.getCharacterByCharId(nick) !== null;
-        session.sendPacket(
-          PacketWriter.base(S2C_OP.CHECK_ID_RESULT)
-            .u8(exists ? CHECK_ID_RESULT.ALREADY_EXISTS : CHECK_ID_RESULT.AVAILABLE)
-            .u8(slotIdx),
-        );
+      // Native senders (C2S 3: CA.exe 00496AA6 writes `str u8`, 00498367 writes `str`): one str, then an optional u8.
+      const nickRaw = r.tryStr();
+      if (nickRaw === null || (r.remaining !== 0 && r.remaining !== 1)) return true;
+      const nick = nickRaw.trim();
+      const slotIdx = r.remaining === 1 ? r.u8() : 0;
+      if (!rt.ctx.config.registrationEnabled || !nick) {
+        session.sendPacket(PacketWriter.base(S2C_OP.CHECK_ID_RESULT).u8(CHECK_ID_RESULT.IN_CHECKING).u8(slotIdx));
+        return true;
       }
+      const exists =
+        rt.ctx.store.getAccountByUsername(nick) !== null || rt.ctx.store.getCharacterByCharId(nick) !== null;
+      session.sendPacket(
+        PacketWriter.base(S2C_OP.CHECK_ID_RESULT)
+          .u8(exists ? CHECK_ID_RESULT.ALREADY_EXISTS : CHECK_ID_RESULT.AVAILABLE)
+          .u8(slotIdx),
+      );
       return true;
     }
 
     case C2S_OP.CREATE_ACCOUNT_REQUEST: {
-      if (!canUseRegistrationFlow(session) || r.remaining < 4) return true;
-      const loginId = r.str().trim();
-      const password = r.str();
-      const f3 = r.remaining >= 2 ? r.str() : "";
-      const f4 = r.remaining >= 2 ? r.str() : "";
-      const f5 = r.remaining >= 2 ? r.str() : "";
-      const gender = r.remaining >= 1 ? r.u8() : 0;
-      const nick = f3.trim() || f4.trim() || f5.trim() || loginId;
-      registerAccount(rt, session, loginId, password, nick, gender, { ssn: f4, email: f5 });
+      if (!canUseRegistrationFlow(session)) return true;
+      const req = parseCreateAccountRequest(r);
+      if (!req) return true;
+      registerAccount(rt, session, req.loginId, req.password, req.nick, req.gender, req.recovery);
       return true;
     }
 

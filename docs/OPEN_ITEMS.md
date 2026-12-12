@@ -263,7 +263,7 @@
 |---|---|---|---|
 | 10.1 | ELIMINATE 掉落的 `Math.min(cnt, 64)` 截斷 | `game.ts` 1 處 | **已修正**（1.45） |
 | 10.2 | GM `/grant` 的夾值與回退 | `shop.ts` 1 組 | **已修正**（1.46） |
-| 10.3 | 寬鬆尾端讀取：`r.remaining >= N ? r.xxx() : default`（缺尾端時靜默使用預設） | 第十七回合後剩 **51 處**（第三十回合 69 處；第十七回合收緊 18 處，見 1.50 與 1.51；原 94 處，25 處已由 1.49 改為整包拒絕）。分布（第十七回合後，以 `remaining >= N ? … : …` 與 `remaining *(>|>=) *N *?` 模式的文字掃描重算，掃描腳本未納入版控）：`auth.ts` 19、`game.ts` 3、`lobby.ts` 9、`shop.ts` 11、`social.ts` 8、`smartstream.ts` 1。重算方式：`remaining *(>|>=|<|<=|!==|===) *N *?`（舊記載 98 為不同 pattern，已作廢）。 | **部分處理**。剩餘分三類：(a) 變長字串或文字欄位（聊天、自介、建角、註冊、房間密碼等）；(b) 已知或疑似可選尾端：`C2S 113` COUPLE_NEEDLE 的 9b／6b／1b／raw 版本分支（注意：此處 opcode 編號與 ELIMINATE 同為 113，需再核對）、`C2S 119` 兔子 STEER 尾端；(c) **尚未以送出端寫入序列核對**的固定長度或多送出變體 opcode：`QUERY_USER_PAGE_PROFILE`（289）、`MEMO_DELETE_ONE`（299）、`MEMO_DELETE`（300）、`SHOP_SLOT_CONFIRM`（310）（第三十回合自 1.49 撤回）、`CHECK_CHAR_ID_AVAILABILITY`、`KEEPALIVE_PING`、`REQUEST_ONLINE_USER_LIST`、`REQUEST_FRIEND_OR_GUILD_LIST`、`CLIENT_DIAGNOSTIC_LOG`、`CHANGE_ROOM_MAP`（87，兩種送出變體）、`UPDATE_ROOM_SETTINGS`（84，兩種變體）、`SINGLE_SERVER_ENTER_SHOP`（316，第二送出點未確認）、`CHECK_SSN`、`RECOVER_PASSWORD_QUERY`、`CREATE_ACCOUNT_REQUEST` 等。(c) 類須逐一反編譯確認後才能改嚴格，本回合未完成，不以猜測改動。 |
+| 10.3 | 寬鬆尾端讀取：`r.remaining >= N ? r.xxx() : default`（缺尾端時靜默使用預設） | 第三十五回合：C2S 3、4 已改為嚴格（見 11.1g），不再計入。第十七回合後剩 **51 處**（第三十回合 69 處；第十七回合收緊 18 處，見 1.50 與 1.51；原 94 處，25 處已由 1.49 改為整包拒絕）。分布（第十七回合後，以 `remaining >= N ? … : …` 與 `remaining *(>|>=) *N *?` 模式的文字掃描重算，掃描腳本未納入版控）：`auth.ts` 19、`game.ts` 3、`lobby.ts` 9、`shop.ts` 11、`social.ts` 8、`smartstream.ts` 1。重算方式：`remaining *(>|>=|<|<=|!==|===) *N *?`（舊記載 98 為不同 pattern，已作廢）。 | **部分處理**。剩餘分三類：(a) 變長字串或文字欄位（聊天、自介、建角、註冊、房間密碼等）；(b) 已知或疑似可選尾端：`C2S 113` COUPLE_NEEDLE 的 9b／6b／1b／raw 版本分支（注意：此處 opcode 編號與 ELIMINATE 同為 113，需再核對）、`C2S 119` 兔子 STEER 尾端；(c) **尚未以送出端寫入序列核對**的固定長度或多送出變體 opcode：`QUERY_USER_PAGE_PROFILE`（289）、`MEMO_DELETE_ONE`（299）、`MEMO_DELETE`（300）、`SHOP_SLOT_CONFIRM`（310）（第三十回合自 1.49 撤回）、`CHECK_CHAR_ID_AVAILABILITY`、`KEEPALIVE_PING`、`REQUEST_ONLINE_USER_LIST`、`REQUEST_FRIEND_OR_GUILD_LIST`、`CLIENT_DIAGNOSTIC_LOG`、`CHANGE_ROOM_MAP`（87，兩種送出變體）、`UPDATE_ROOM_SETTINGS`（84，兩種變體）、`SINGLE_SERVER_ENTER_SHOP`（316，第二送出點未確認）、`CHECK_SSN`、`RECOVER_PASSWORD_QUERY`、`CREATE_ACCOUNT_REQUEST` 等。(c) 類須逐一反編譯確認後才能改嚴格，本回合未完成，不以猜測改動。 |
 | 10.4 | 文字 `.slice(0, N)`（聊天、自介、備註、回報理由、房名、公會名等） | 共 54 處 | **政策已由使用者決定：依客戶端 UI 上限**（第十七回合）。**證據未取得**：第十七回合以反編譯搜尋 `SetLimitText`、`EM_SETLIMITTEXT`、`GetWindowText` 與長度比較，未找到對應輸入框的上限（`CA.exe.c` L479821 的 `0x100` 為區域設定解析，與 UI 無關）。在取得每個欄位的客戶端上限前，**不改行為**，仍維持截斷。 |
 | 10.5 | 買物 `r.u16() or 1`（`shop.ts` `handleShopBuy` 的 4-byte 分支）：客戶端送 0 即靜默變 1 | **已證實：此分支對原生客戶端不可達**。`sub_58B130`（C2S 270 寫出端，經 `sub_58EAEF`）寫出兩個 `u32`（`item_id`、`opt`）：虛擬表 `+40` → `sub_695670`（u32），其原語 `+72` → `sub_669030`（寫 4 bytes）；`+32`/`+36` 分別為 u8／u16 包裝（第十六輪以 PE 虛擬表解析證實；第二十四回合再逐一確認 `+64`=1、`+68`=2、`+72`=4、`+76`=8、`+80`=變長，見 PROTOCOL_SPEC 270 列）。原生沒有 u16 數量欄。`sub_58EAEF` 依道具類型附尾端：類型 38 附 `u32 *(this+52)`，類型 36 先開 `CShopUserTitleDlg` 對話框，僅對話框回傳 3 時寫入 `str title`，送出條件因 `v9` 未定義未證實。伺服器另有兩個非原生相容分支：9-byte `[u32, u8, u32]`，以及 8-byte 分支中 `opt≥2` 當數量。後者仍保留，因為既有 e2e（`u32(1001).u32(3)` 等）依賴它。**未改行為**；若要拒絕非原生分支，需先決定相容政策。 |
 | 10.6 | 圖示版本 `reqVer or 1`（`auth.ts`） | **已修正**，見 1.47。 |
@@ -286,8 +286,9 @@
 | 11.1a | C2S 7 `CLIENT_DIAGNOSTIC_LOG` 錯位（10.11） | 已修正：服務器改讀單一 `str`（使用者於第十七回合前決定）。 |
 | 11.1b | 先前記錄「C2S 145、135、153 寫入寬度與服務器不一致」 | **不成立，已更正**。當時把 C2S 145 誤配為 `GAME_THROW_DART`（實為 120）；`GAME_MATCH_START_READY_ACK`（145，`u8`）、`GAME_LATENCY_TIMING_SYNC`（135，5×`u32`）、`STAGE_CLEAR_FINISH`（153，3×`u8`）的服務器讀取（嚴格）與原生布局一致。 |
 | 11.1c | C2S 47 送出點 | 原為「未找到送出點」，以變數間接解析補入：`CHECK_SSN` 送出點 `00493A3F`，布局 `str str`。C2S 9、70 亦由變數間接補入送出點，皆與既有布局一致。 |
-| 11.1d | C2S 4 的 `u8`-first 變體 | 位於 `sub_5CDBF2(4)` 門控的分支。`sub_5CDBF2` 的機器碼為 `jmp sub_5CDBD9`（區域遮罩檢查），TW 遮罩不含 4，故此變體台版不會送出。**但分支結構尚未完整核對**，見 11.3。 |
+| 11.1d | C2S 4 `CREATE_ACCOUNT_REQUEST` 台版布局（更正） | `00496D15`（CA.exe.c L136092）：`if (sub_5CDBF2(4) != 0)` 為真時走 A 分支；TW 遮罩不含 4，故走 **else** 分支，寫入 `u8 str u8 [str u8]`（`this+5148 != 0` 時為 `u8 str u8 str u8`，否則 `u8 str u8`）。此為台版可達的 **u8-first** 布局，先前「台版不送出」之結論為**倒置**，已作廢。原服務器 `auth.ts` 以 `r.str()` 開頭，首字節錯位，真實台版建立帳號會解析錯誤。**已修正**：`parseCreateAccountRequest` 依序試兩種布局（B 先，A 次），各須精確消耗整包，否則整包拒絕（第三十五回合，使用者同意）。`004985CD`（L137249）為 `str str str str str u8`，服務器布局相符。 |
 | 11.1f | 使用者決定（第十七回合） | 289／299／300／310 重新收緊（已實作，1.51）；C2S 35 尾端兩字串維持寬鬆；10.4 依客戶端 UI 上限（證據待取得）；提交並推送本輪變更。 |
+| 11.1g | C2S 3 與 C2S 4 的嚴格化（第三十五回合，使用者決定「修正 C2S 4 與 C2S 3」） | C2S 3 `CHECK_CHAR_ID_AVAILABILITY`：`str` 後僅允許 0 或 1 個 `u8`（00496AA6 `str u8`、00498367 `str`），其他長度整包拒絕。C2S 4 `CREATE_ACCOUNT_REQUEST`：兩種原生布局各須精確消耗，見 11.1d。`PacketReader.mark()/reset()` 供多布局試讀。測試：`tests/native-strict-reads.test.ts`、e2e 尾隨字節探針。 |
 | 11.1e | `docs/NATIVE_C2S_LAYOUTS.md` | 新增，181 列，由 `scripts/native-layouts/gen_table.py` 自反編譯產生。服務器讀取欄為文字啟發式，不取代逐項判斷。 |
 
 ### 11.2 未知／疑慮的分類計數（第十七回合）
@@ -307,7 +308,7 @@
 
 ### 11.3 尚未收緊的寬鬆讀取（55 處中的主要群組）
 
-- **C2S 4 `CREATE_ACCOUNT_REQUEST`**：TW 可達的變體 B（`str×5 + u8`）已由線性掃描得出，但送出點位於分支結構中，尚未逐行確認 else 分支完整內容（`sub_4985CD` 區段）。**保留寬鬆**，待分支核對。
+- **C2S 4 `CREATE_ACCOUNT_REQUEST`**：台版可達的兩個布局已逐行核對：`00496D15` else 分支 `u8 str u8 [str u8]`（首字節為 u8，服務器錯位，見 11.1d）；`004985CD` `str str str str str u8`（服務器相符）。**已依使用者決定修正（見 11.1d、11.1g）。台版 A 布局的 `[str u8]` 尾段是否存在由 `this+5148` 決定，線上不可見，兩者皆接受。**歧義**：若同一封包同時精確符合 A 與 B，以 B 解讀。**
 - **C2S 35 `REGISTER_ACCOUNT_AND_PT_ID`**：原生布局 `str×5, u8, str, str`（單一送出點）。服務器讀前 6 欄，尾端兩個 `str` 被忽略且**語意未知**。**使用者決定（第十七回合）：維持寬鬆**，不改。
 - **C2S 36 `REGISTER_PT_ID`**：原生 `str str u8`，服務器讀取順序為 `password, ptId`。兩個字串的語意順序**未證實**，不改順序，只能在解析後檢查尾端長度；列為待查。
 - **C2S 46 `RECOVER_PASSWORD_QUERY`**：送出點含 `[cond]`，保留寬鬆。

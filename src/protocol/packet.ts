@@ -367,6 +367,15 @@ export class PacketReader {
    * Reads a str only when its u16 length prefix fits in the remaining bytes. Returns null and consumes nothing
    * otherwise, so a handler can drop a malformed packet whole instead of closing the session on truncation.
    */
+  /** Current read position, for trying several layouts against the same payload (see reset). */
+  mark(): number {
+    return this.offset;
+  }
+
+  reset(mark: number): void {
+    this.offset = mark;
+  }
+
   tryStr(): string | null {
     if (this.remaining < 2) return null;
     const len = this.peekU16At(0);

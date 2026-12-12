@@ -9,18 +9,18 @@
 |---:|---|---:|---|---|
 | 0 | BOOT_RESOURCE_CRC_CHECK | 1 | `u32 u32 u32 u32 u32` (005A1E40) | none |
 | 2 | LOGIN_REQUEST | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | none |
-| 3 | CHECK_CHAR_ID_AVAILABILITY | 2 | `str u8` (00496AA6)<br>`str` (00498367) | lenient |
-| 4 | CREATE_ACCOUNT_REQUEST | 2 | `u8 str str u8 str str u8` (00496D15)<br>`str str str str str u8` (004985CD) | lenient |
+| 3 | CHECK_CHAR_ID_AVAILABILITY | 2 | `str u8` (00496AA6)<br>`str` (00498367) | strict |
+| 4 | CREATE_ACCOUNT_REQUEST | 2 | `u8 str u8 [str u8] (TW branch, 00496D15 L136092)` (00496D15)<br>`str str str str str u8 (004985CD L137249)` (004985CD) | strict |
 | 5 | SELECT_CHANNEL_SERVER | 1 | `u8 u32 u16` (0056AF39) | none |
 | 6 | ENTER_CHANNEL_AUTH | 1 | `u8 str u32` (004C55BA) | none |
 | 7 | CLIENT_DIAGNOSTIC_LOG | 2 | `str` (005A885A, 005D090B) | strict |
 | 8 | CRASH_DUMP_CHUNK_UPLOAD | 2 | `u8 u32 sub_695710?` (005D06FA)<br>`u8 u32` (005D137C) | none |
-| 9 | CLIENT_CHECKSUM_REPORT | 4 | `u32` (004B94A6, 00563721, 00566E08, 005B21B5) | lenient |
+| 9 | CLIENT_CHECKSUM_REPORT | 4 | `u32` (004B94A6, 00563721, 00566E08, 005B21B5) | strict |
 | 10 | FORCE_KICK_DUPLICATE_LOGIN | 3 | `str` (00563721, 005B2878)<br>`(empty)` (00567400) | none |
 | 11 | WEB_TOKEN_LOGIN | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | none |
 | 12 | ACCOUNT_DATA_ACK | 1 | `u8 str str str str str u32 u32 u8` (004C667A) | none |
 | 13 | LEAVE_CHANNEL_TO_SELECT_SERVER | 2 | `(empty)` (004BF661, 004C1944) | none |
-| 14 | KEEPALIVE_PING | 1 | `u32 u32` (005AA9CC) | lenient |
+| 14 | KEEPALIVE_PING | 1 | `u32 u32` (005AA9CC) | strict |
 | 15 | REFRESH_CHANNEL_POPULATION | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | none |
 | 16 | GLOBAL_OR_COMMAND_CHAT | 1 | `str` (004AD598) | none |
 | 20 | WHISPER_CHAT | 1 | `str str` (004AD598) | none |
@@ -34,13 +34,13 @@
 | 34 | CHECK_REGISTER_ID_OR_PT_ID | 2 | `u8 str` (0049A5CA, 0049A7F4) | min-guard |
 | 35 | REGISTER_ACCOUNT_AND_PT_ID | 1 | `str str str str str u8 str str` (0049AB07) | lenient |
 | 36 | REGISTER_PT_ID | 1 | `str str u8` (0049B6E4) | lenient |
-| 37 | STAGE_TRANSITION_REQUEST | 1 | `u8 u32` (00529AFB) | lenient |
+| 37 | STAGE_TRANSITION_REQUEST | 1 | `u8 u32` (00529AFB) | strict |
 | 38 | SHOP_SERVER_AUTH | 1 | `u8 u8 str u32 u8 u32` (00529D8E) | none |
 | 40 | REQUEST_PERMISSION_TABLE | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | none |
 | 44 | REQUEST_QUEST_DATA | 1 | `u8 u32 u32` (00551AE2) | min-guard |
 | 46 | RECOVER_PASSWORD_QUERY | 1 | `str str` (00495C32) | lenient |
-| 47 | CHECK_SSN | 1 | `str str` (00493A3F) | lenient |
-| 64 | REQUEST_ONLINE_USER_LIST | 1 | `u16` (004A48F2) | lenient |
+| 47 | CHECK_SSN | 1 | `str str` (00493A3F) | strict |
+| 64 | REQUEST_ONLINE_USER_LIST | 1 | `u16` (004A48F2) | strict |
 | 65 | SAVE_MY_PAGE_PROFILE | 1 | `u8 str str u8 str u8 str u16 str u8` (005495CD) | none |
 | 66 | QUERY_USER_INFO | 6 | `str u8` (00465373, 0047E9F0, 004BABA0, 005BDD85)<br>`str u8 u8` (004BC193, 004BC236) | min-guard |
 | 67 | QUERY_ROOM_DETAIL | 2 | `u16 u32` (004C266D, 004C50C4) | min-guard |
@@ -56,7 +56,7 @@
 | 77 | QUICK_JOIN_ROOM | 1 | `u8 u8 u8` (004C83BA) | none |
 | 78 | LEAVE_ROOM | 1 | `(empty)` (005AA580) | none |
 | 79 | FOLLOW_USER_INTO_ROOM | 1 | `str u8 u8 u8 u8 u8 u32` (004C070B) | min-guard |
-| 80 | REQUEST_FRIEND_OR_GUILD_LIST | 1 | `u16` (004A496F) | lenient |
+| 80 | REQUEST_FRIEND_OR_GUILD_LIST | 1 | `u16` (004A496F) | strict |
 | 81 | CREATE_PRACTICE_ROOM | 1 | `u8 u8 u8 u32` (004CCCE2) | none |
 | 82 | RETURN_FROM_SHOP_OR_MARKET | 2 | `u16 u32` (00536E2E, 0057271B) | none |
 | 83 | LOBBY_CREATE_READY_ACK | 1 | `(empty)` (004B94A6) | none |
@@ -144,7 +144,7 @@
 | 285 | QMARK_SPIN_DRAW | 2 | `(empty)` (00536DB3, 005B76C2) | none |
 | 286 | USE_BOX_OR_ITEM_COUPON | 1 | `u32` (005B621F) | none |
 | 288 | SHOP_CART_CHECKOUT_SAVE_FXITEM | 1 | `u32 u32 u32 u32 u32` (0053809C) | none |
-| 289 | QUERY_USER_PAGE_PROFILE | 1 | `str` (00549904) | lenient |
+| 289 | QUERY_USER_PAGE_PROFILE | 1 | `str` (00549904) | strict |
 | 290 | QUERY_COUPLE_AVATAR_PAGE | 1 | `str` (0053DEEA) | min-guard |
 | 292 | SAVE_COUPLE_MESSAGE | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | min-guard |
 | 293 | QUERY_COUPLE_MESSAGE | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | min-guard |
@@ -153,10 +153,10 @@
 | 296 | REFRESH_LOBBY_SOCIAL_LISTS | 1 | `(empty)` (004A49D8) | none |
 | 297 | MEMO_SEND | 1 | `str str str` (004810F3) | none |
 | 298 | MEMO_LIST_INBOX | 3 | `str u8` (0047F58F, 005E415C, 005E415C) | strict |
-| 299 | MEMO_DELETE_ONE | 1 | `str u32` (0047FDCB) | lenient |
-| 300 | MEMO_DELETE | 1 | `str` (0047F5F7) | lenient |
+| 299 | MEMO_DELETE_ONE | 1 | `str u32` (0047FDCB) | strict |
+| 300 | MEMO_DELETE | 1 | `str` (0047F5F7) | strict |
 | 301 | LOBBY_VERIFY_ACK | 1 | `(empty)` (004C99DC) | none |
-| 302 | COUPLE_PAGE_SYNC_ACK | 1 | `(empty)` (004BC236) | none |
+| 302 | COUPLE_PAGE_SYNC_ACK | 1 | `(empty)` (004BC236) | strict |
 | 303 | STAGE_EQUIP_REFRESH_ACK | 3 | `u8` (004BB107, 0055195E)<br>`(empty)` (005382EA) | none |
 | 304 | COUPLE_PROPOSE | 1 | `u8 str str` (005BA82D) | none |
 | 305 | COUPLE_PROPOSAL_REPLY | 1 | `u8 u8` (005B9FD6) | none |
@@ -164,16 +164,16 @@
 | 307 | GACHAPON_SPIN | 1 | `u32` (005C3330) | none |
 | 308 | CLOSE_GACHAPON_OR_BASKET_UI | 2 | `(empty)` (005BF559, 005C2A43) | none |
 | 309 | SHOP_BUY_ITEM_WITH_PASSWORD | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | lenient |
-| 310 | SHOP_SLOT_CONFIRM | 1 | `u8` (0058EBFE) | lenient |
+| 310 | SHOP_SLOT_CONFIRM | 1 | `u8` (0058EBFE) | strict |
 | 311 | REQUEST_LOCAL_GUILD_AND_USER_SYNC | 1 | `(empty)` (004A4A0F) | none |
 | 312 | MAGIC_BASKET_SPIN | 1 | `u8 u32 u32 u32 u32` (005C1CBD) | none |
 | 313 | MAGIC_BASKET_QUERY_POOL | 1 | `u8` (005C0C05) | none |
 | 314 | MAGIC_BASKET_QUERY_CONTENTS | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | none |
 | 315 | MAGIC_BASKET_QUERY_ITEM | 1 | `u32 u8` (005BF4F8) | none |
-| 316 | SINGLE_SERVER_ENTER_SHOP | 1 | `u8` (00529AFB) | lenient |
+| 316 | SINGLE_SERVER_ENTER_SHOP | 1 | `u8` (00529AFB) | strict |
 | 317 | LEAVE_SHOP | 1 | `u8` (00529A40) | strict |
 | 318 | SHOP_MODE_2_NOTIFY | 1 | `(empty)` (00529D8E) | none |
-| 320 | SERVER_PING_ECHO_REPLY | 1 | `u32 str u32` (004BB408) | lenient |
+| 320 | SERVER_PING_ECHO_REPLY | 1 | `u32 str u32` (004BB408) | strict |
 | 321 | USER_MARKET_ENTER | 1 | `u8 u8` (005723F6) | none |
 | 322 | NEXON_CLUB_OR_COMPAT_SPEAKER | 1 | `str str` (004B0A63) | none |
 | 323 | CHECK_USER_MARKET_AVAILABLE | 1 | `u8 u8` (004BAC7B) | none |
