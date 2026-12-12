@@ -8467,14 +8467,15 @@ test("shop placement: client tab rules (sub_588733 / sub_588833) and S2C 193 kin
     // Lucci-priced rows sit in the Lucci currency group (+260 = 1).
     expect(kind1.currency).toBe(1);
     expect(kind1.payType).toBe(1);
-    // Display name is the kind number; no asset name leaks into the shop name.
-    expect(kind1.name).toBe("Item #1");
+    // Display name is the Fx asset short name (round 69 operator choice).
+    expect(kind1.name).toBe(shop.fxShopDisplayName(shop.buildFxShopRows(fx).rows.find((r) => r.kind === 1)!.assetName));
+    expect(kind1.name).not.toMatch(/^Item #/);
     expect(byKind.get(26)!.tab).toBe(2);
     // Items the client has no tab for are kept, but drawn in tab 1 through the flag fallback.
     const skeleton0 = byKind.get(7)!;
     expect(skeleton0.saleFlags).toBe(1);
     expect(skeleton0.tab).toBe(1);
-    expect(skeleton0.name).toBe("Item #7");
+    expect(skeleton0.name).toBe(shop.fxShopDisplayName(shop.buildFxShopRows(fx).rows.find((r) => r.kind === 7)!.assetName));
     expect(skeleton0.currency).toBe(1);
     // Legacy item-type kinds are kept for operator/fixture rows.
     expect(ctx.toShopCatalogEntry(null, 9999, "x").kind).toBe(ctx.toUserItemType(undefined, 9999));

@@ -35,14 +35,18 @@ export interface FxShopRow {
 }
 
 /**
- * Display name. No Chinese item-name table exists in the client resources (`csysstr.ssd` and `stringtable.ini`
- * hold no item-name keys; see OPEN_ITEMS 21.2), so the name is the ItemAttr kind number (`Item #20`).
+ * Display name = the Fx asset short name (e.g. `Item/Fire` -> `Fire`), the operator's choice (round 69).
+ * No Chinese item-name table exists in the client resources (OPEN_ITEMS 21.2), so the English asset name is shown.
  */
-export function fxShopDisplayName(kind: number): string {
+export function fxShopDisplayName(assetName: string): string {
+  return legacyAssetDisplayName(assetName);
+}
+
+/** Placeholder written by round 67 (`Item #<kind>`). Rows still carrying it are renamed to `fxShopDisplayName`. */
+function placeholderKindName(kind: number): string {
   return `Item #${kind}`;
 }
 
-/** The asset-based name written by earlier builds. Rows still carrying it are renamed to `fxShopDisplayName`. */
 function legacyAssetDisplayName(assetName: string): string {
   return assetName.replace(/^(Item|Icon)\//, "");
 }
@@ -64,7 +68,7 @@ export function buildFxShopRows(fx: FxGameData): { rows: FxShopRow[]; skipped: n
       assetName: it.name2,
       row: {
         item_id: FX_SHOP_ID_BASE + it.kind,
-        name: fxShopDisplayName(it.kind),
+        name: fxShopDisplayName(it.name2),
         slot_type: it.category === 1 ? 1 : 2,
         part_slot: 0,
         price_lucci: FX_SHOP_DEFAULT_PRICE_LUCCI,
@@ -105,8 +109,11 @@ export function ensureFxShopCatalog(
       changed = true;
       repriced++;
     }
-    // Earlier builds named rows after the asset (`Fire`); an operator rename is kept, the auto name is replaced.
-    if (existing.name === legacyAssetDisplayName(assetName) && existing.name !== row.name) {
+    // Round-67 rows carry `Item #<kind>`; an operator rename is kept, only the auto name is replaced.
+    if (
+      (existing.name === placeholderKindName(kind) || existing.name === legacyAssetDisplayName(assetName)) &&
+      existing.name !== row.name
+    ) {
       next.name = row.name;
       changed = true;
     }
