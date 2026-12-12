@@ -41,7 +41,7 @@
 | 46 | RECOVER_PASSWORD_QUERY | 1 | `str str str (00495C32 L135215-L135250, per branch)` (00495C32) | strict |
 | 47 | CHECK_SSN | 1 | `str str` (00493A3F) | strict |
 | 64 | REQUEST_ONLINE_USER_LIST | 1 | `u16` (004A48F2) | strict |
-| 65 | SAVE_MY_PAGE_PROFILE | 1 | `u8 str str u8 str u8 str u16 str u8` (005495CD) | lenient |
+| 65 | SAVE_MY_PAGE_PROFILE | 1 | `u8 str str u8 str u8 str u16 str u8` (005495CD) | strict |
 | 66 | QUERY_USER_INFO | 6 | `str u8` (00465373, 0047E9F0, 004BABA0, 005BDD85)<br>`str u8 u8` (004BC193, 004BC236) | min-guard |
 | 67 | QUERY_ROOM_DETAIL | 2 | `u16 u32` (004C266D, 004C50C4) | min-guard |
 | 68 | FIND_USER | 4 | `str` (004AEB10, 0053DEEA, 0053DF86, 0054ABB7) | min-guard |
@@ -163,7 +163,7 @@
 | 306 | COUPLE_DIVORCE | 1 | `u8` (005BA899) | none |
 | 307 | GACHAPON_SPIN | 1 | `u32` (005C3330) | strict |
 | 308 | CLOSE_GACHAPON_OR_BASKET_UI | 2 | `(empty)` (005BF559, 005C2A43) | none |
-| 309 | SHOP_BUY_ITEM_WITH_PASSWORD | 1 | `台版不可達（韓國遮罩 sub_5CDBD9(1) 門控）；布局未逐欄核對` (0058EAEF) | lenient |
+| 309 | SHOP_BUY_ITEM_WITH_PASSWORD | 1 | `台版不可達（韓國遮罩 sub_5CDBD9(1) 門控）；布局未逐欄核對` (0058EAEF) | strict |
 | 310 | SHOP_SLOT_CONFIRM | 1 | `u8` (0058EBFE) | strict |
 | 311 | REQUEST_LOCAL_GUILD_AND_USER_SYNC | 1 | `(empty)` (004A4A0F) | none |
 | 312 | MAGIC_BASKET_SPIN | 1 | `u8 u32 u32 u32 u32` (005C1CBD) | none |

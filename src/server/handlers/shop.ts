@@ -1483,7 +1483,11 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
       return true;
 
     case C2S_OP.SHOP_BUY_ITEM_WITH_PASSWORD: {
-      const pw = r.remaining >= 2 ? r.str() : "";
+      // Native sender CA.exe `sub_58B871` (via `sub_58EAEF`): `str password`, then the C2S 270 body `u32 itemId, u32 opt`.
+      // The native path is gated by the Korean mask (`sub_5CDBF2`/`sub_5CDBD9`), so it is never sent in TW.
+      // Any other length is dropped before the password check or any charge.
+      const pw = r.tryStr();
+      if (pw === null || !r.hasExactly(8)) return true;
       if (!session.account || !rt.ctx.store.verifyAccountPassword(session.account.id, pw)) {
         session.sendPacket(buildS2C199EquipResult(SHOP_BUY_RESULT.NEXON_PASS_MISMATCH));
         session.sendPacket(buildS2C198CashUpdate(session.account?.cash ?? 0, 1));

@@ -391,46 +391,69 @@ function handleExchangeAction(rt: RouterRuntime, session: ClientSession, r: Pack
 
 function handleMyPageOrGuildSave(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
   if (!canUseCharacterSocialActions(session)) return;
+  // Native C2S 65 (CA.exe `CMyPageDialog::sub_5495CD`, the only sender) is exactly 10 fields:
+  //   u8 localSlot, str passwordDialogValue, str realName, u8 gender, str intro, u8 publicFlag,
+  //   str comment, u16 0, str coupleBio, u8 flag.
+  // Guild creation is a second, non-native shape kept by decision: u8 localSlot, str name, str notice, nothing after.
+  // Any other body is dropped before any side effect.
+  if (r.remaining < 1) return;
   const localSlot = r.u8();
   const ch = session.localChars[localSlot];
   if (!ch) return;
-  const firstStr = r.str();
-  const secondStr = r.remaining >= 2 ? r.str() : "";
-  if (r.remaining > 0) {
-    // Real CA.exe `CMyPageDialog::sub_5495CD`:
-    // u8 localSlot, str passwordDialogValue, str realName, u8 gender, str intro, u8 publicFlag, str comment, u16 0, str coupleBio, u8 flag.
-    // The first string is populated by `CUserPasswordDlg`; its server-side meaning/storage is not established, so it is not treated as account authentication here.
-    const gender = r.remaining >= 1 ? r.u8() : ch.gender;
-    const intro = (r.remaining >= 2 ? r.str() : "").slice(0, 90);
-    const publicFlag = r.remaining >= 1 ? r.u8() : (ch.profile_public ?? 1);
-    const comment = (r.remaining >= 2 ? r.str() : "").slice(0, 64);
-    if (r.remaining >= 2) r.u16();
-    const coupleBio = (r.remaining >= 2 ? r.str() : "").slice(0, 128);
-    if (r.remaining >= 1) r.u8();
-    const updated = rt.ctx.store.updateCharacterProfile(ch.sn, {
-      realName: secondStr.slice(0, 24),
-      gender,
-      intro,
-      comment,
-      publicFlag,
-    });
-    if (updated) session.updateCachedChar(updated);
-    if (coupleBio.length > 0 && rt.ctx.store.getCouple(ch.sn)) {
-      rt.ctx.store.updateCoupleBio(ch.sn, coupleBio);
-    }
-    rt.syncAfterInventoryChange(session, ch.sn, false);
-    session.sendPacket(
-      buildS2C224MyPageResult(
-        true,
-        intro,
-        smartStreamVersion(rt.ctx.smartData.fxstock),
-        smartStreamVersion(rt.ctx.smartData.stringtable),
-        smartStreamVersion(rt.ctx.smartData.packagemap),
-      ),
-    );
-    rt.pushGuildSync(session);
+  const firstStr = r.tryStr();
+  if (firstStr === null) return;
+  const secondStr = r.tryStr();
+  if (secondStr === null) return;
+  if (r.remaining === 0) {
+    handleGuildCreate(rt, session, ch, firstStr, secondStr);
     return;
   }
+  // The first two strings are the password-dialog value and the real name (see above); they are not authentication.
+  if (r.remaining < 1) return;
+  const gender = r.u8();
+  const intro = r.tryStr();
+  if (intro === null || r.remaining < 1) return;
+  const publicFlag = r.u8();
+  const comment = r.tryStr();
+  if (comment === null || r.remaining < 2) return;
+  r.u16();
+  const coupleBio = r.tryStr();
+  if (coupleBio === null || !r.hasExactly(1)) return;
+  r.u8();
+  const introText = intro.slice(0, 90);
+  const commentText = comment.slice(0, 64);
+  const coupleBioText = coupleBio.slice(0, 128);
+  const updated = rt.ctx.store.updateCharacterProfile(ch.sn, {
+    realName: secondStr.slice(0, 24),
+    gender,
+    intro: introText,
+    comment: commentText,
+    publicFlag,
+  });
+  if (updated) session.updateCachedChar(updated);
+  if (coupleBioText.length > 0 && rt.ctx.store.getCouple(ch.sn)) {
+    rt.ctx.store.updateCoupleBio(ch.sn, coupleBioText);
+  }
+  rt.syncAfterInventoryChange(session, ch.sn, false);
+  session.sendPacket(
+    buildS2C224MyPageResult(
+      true,
+      introText,
+      smartStreamVersion(rt.ctx.smartData.fxstock),
+      smartStreamVersion(rt.ctx.smartData.stringtable),
+      smartStreamVersion(rt.ctx.smartData.packagemap),
+    ),
+  );
+  rt.pushGuildSync(session);
+}
+
+function handleGuildCreate(
+  rt: RouterRuntime,
+  session: ClientSession,
+  ch: { sn: number; char_id: string },
+  firstStr: string,
+  secondStr: string,
+): void {
   const cleanGuildName = firstStr.trim().slice(0, 32);
   if (cleanGuildName.length > 0) {
     if (rt.ctx.store.getGuildByName(cleanGuildName)) {

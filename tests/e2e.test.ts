@@ -12765,7 +12765,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
       // 1. C2S 65 guild hijack blocked + C2S 297 mute memo block
       c1.drainQueue();
-      c1.send(PacketWriter.base(C2S_OP.SAVE_MY_PAGE_PROFILE, 2).u8(0).str("OrigGuild40"));
+      c1.send(PacketWriter.base(C2S_OP.SAVE_MY_PAGE_PROFILE, 2).u8(0).str("OrigGuild40").str(""));
       const rSysGuild = new PacketReader((await c1.waitForOpcode(S2C_OP.SYSTEM_CHAT_TEXT)).payload, 3);
       expect(rSysGuild.u16()).toBe(S2C_OP.SYSTEM_CHAT_TEXT);
       expect(rSysGuild.str()).toContain("已被使用");
