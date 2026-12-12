@@ -720,12 +720,28 @@ export function getMapLobbyProfile(data: FxGameData | null | undefined, mapName:
   };
 }
 
+/**
+ * Theme key for a map's thumbnail (`"Theme/" + theme`, S2C 205 +156). The base name is the map name without trailing
+ * digits; when Fx.idx stores that key with different casing (e.g. `forest` vs `Theme/Forest`), the archive's exact
+ * spelling is returned so the client looks up an entry that exists. Falls back to the base name when no entry matches.
+ */
+export function themeKeyFor(name: string, data: FxGameData | null | undefined): string {
+  const theme = name.replace(/\d+$/, "");
+  if (!data) return theme;
+  if (data.entries.has("Theme/" + theme)) return theme;
+  const want = ("Theme/" + theme).toLowerCase();
+  for (const key of data.entries.keys()) {
+    if (key.toLowerCase() === want) return key.slice("Theme/".length);
+  }
+  return theme;
+}
+
 /** Builds the S2C 205 map table entries: id = index in `maps` (the mapId space used by `setMap`). */
 export function buildDynMapEntries(
   maps: readonly string[],
   data: FxGameData | null | undefined,
-): Array<{ name: string; maxPlayers: number; teamMode: number }> {
-  return maps.map((name) => ({ name, ...getMapLobbyProfile(data, name) }));
+): Array<{ name: string; maxPlayers: number; teamMode: number; theme: string }> {
+  return maps.map((name) => ({ name, ...getMapLobbyProfile(data, name), theme: themeKeyFor(name, data) }));
 }
 
 /** Return the `.bmd` player spawn point count (`2`, `4`, `6`, or `8`, defaulting to `8` if unavailable). */

@@ -150,6 +150,7 @@ function loadWorkspaceSmartData(config: ServerConfig, store: GameStore): SmartDa
     // List every ItemAttr item in the shop before fxstock is built (existing rows are kept).
     const shopFx = ensureFxShopCatalog(store, fxGameData);
     if (shopFx.skipped.length > 0) console.warn(`[shop] ${shopFx.skipped.length} ItemAttr kinds have no Fx asset and were not listed`);
+    if (shopFx.repriced > 0) console.warn(`[shop] re-priced ${shopFx.repriced} placeholder rows to the current default price`);
   }
   return {
     csysstr: loadOptionalSsi1SmartStream("csysstr.ssd"),

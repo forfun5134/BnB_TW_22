@@ -508,6 +508,8 @@ export interface DynMapEntry {
   name: string;
   maxPlayers: number;
   teamMode: number;
+  /** Thumbnail theme key (`Theme/<theme>`); defaults to the name without trailing digits. */
+  theme?: string;
 }
 
 export function buildDynMapInfoSmartStream(entries: readonly DynMapEntry[], compress = true): Uint8Array {
@@ -517,7 +519,7 @@ export function buildDynMapInfoSmartStream(entries: readonly DynMapEntry[], comp
   const ss = new SmartBodyWriter().u16(entries.length);
   entries.forEach((entry, id) => {
     const name = entry.name;
-    const theme = name.replace(/\d+$/, "");
+    const theme = entry.theme ?? name.replace(/\d+$/, "");
     ss.u32(id)
       .u8(0) // +4 category
       .str(name) // +8

@@ -8392,6 +8392,75 @@ test("S2C 205 map table: every Fx.idx map has nonzero +205 maxPlayers and +213 t
   expect(ss.smartStreamVersion(stream)).not.toBe(0);
 });
 
+test("S2C 205 thumbnail theme: every Fx.idx map resolves to an existing Theme/ entry (case-insensitive match)", async () => {
+  const fx = await import("../src/protocol/fxidx.ts");
+  const { existsSync } = await import("node:fs");
+  if (!existsSync("Fx.idx") || !existsSync("Fx.idd")) return;
+  const maps = fx.loadFxIdxMaps("Fx.idx");
+  const gameData = fx.loadFxGameData("Fx.idx", "Fx.idd");
+  expect(gameData).not.toBeNull();
+  const entries = fx.buildDynMapEntries(maps, gameData);
+  const themeKeys = new Set([...gameData!.entries.keys()].filter((k) => k.startsWith("Theme/")));
+  const missing: string[] = [];
+  for (const e of entries) {
+    if (!themeKeys.has("Theme/" + e.theme)) missing.push(`${e.name}->${e.theme}`);
+  }
+  expect(missing).toEqual([]);
+  // Cased variants of the base name resolve to the archive spelling, not the raw lowercase/mixed form.
+  expect(entries.find((e) => e.name === "forest21")!.theme).toBe("Forest");
+  expect(entries.find((e) => e.name === "kfg01")!.theme).toBe("KFG");
+  expect(entries.find((e) => e.name === "Pangland13")!.theme).toBe("PangLand");
+});
+
+test("shop catalog: every ItemAttr item with a Fx asset is listed; operator rows are kept; legacy placeholder is re-priced", async () => {
+  const fx = await import("../src/protocol/fxidx.ts");
+  const shop = await import("../src/server/shop-fx-catalog.ts");
+  const { GameStore } = await import("../src/db/store.ts");
+  const { existsSync, mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  if (!existsSync("Fx.idx") || !existsSync("Fx.idd")) return;
+  const gameData = fx.loadFxGameData("Fx.idx", "Fx.idd")!;
+  const { rows, skipped } = shop.buildFxShopRows(gameData);
+  // 131 ItemAttr kinds; kind 34..44 (EventItem00..10) have no asset in Fx.idx and are not listed.
+  expect(gameData.items.length).toBe(131);
+  expect(rows.length + skipped.length).toBe(131);
+  expect(skipped).toEqual([34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]);
+  expect(new Set(rows.map((r) => r.row.item_id)).size).toBe(rows.length);
+  for (const r of rows) {
+    expect(r.row.price_lucci).toBe(shop.FX_SHOP_DEFAULT_PRICE_LUCCI);
+    expect(gameData.entries.has(r.assetName)).toBe(true);
+    expect(r.row.item_id).toBe(shop.FX_SHOP_ID_BASE + r.kind);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "bnb-shopcat-"));
+  const store = new GameStore(join(dir, "shop.sqlite"), false, 10);
+  try {
+    const first = shop.ensureFxShopCatalog(store, gameData);
+    expect(first.inserted).toBe(rows.length);
+    expect(first.repriced).toBe(0);
+    expect(store.listShopItems().length).toBe(rows.length);
+    // Second run is idempotent.
+    const again = shop.ensureFxShopCatalog(store, gameData);
+    expect(again.inserted).toBe(0);
+    expect(again.repriced).toBe(0);
+    // Operator edits survive: a non-placeholder price and a renamed row are kept.
+    const operatorRow = rows[0]!.row;
+    store.upsertShopItem({ ...operatorRow, price_lucci: 4321, name: "OperatorName" });
+    // A row still at the legacy placeholder price is moved to the current default.
+    const legacyRow = rows[1]!.row;
+    store.upsertShopItem({ ...legacyRow, price_lucci: shop.FX_SHOP_LEGACY_PLACEHOLDER_PRICE_LUCCI });
+    const third = shop.ensureFxShopCatalog(store, gameData);
+    expect(third.repriced).toBe(1);
+    expect(store.getShopItem(operatorRow.item_id)!.price_lucci).toBe(4321);
+    expect(store.getShopItem(operatorRow.item_id)!.name).toBe("OperatorName");
+    expect(store.getShopItem(legacyRow.item_id)!.price_lucci).toBe(shop.FX_SHOP_DEFAULT_PRICE_LUCCI);
+    // Names resolve to the Fx asset for template display.
+    expect(shop.fxShopAssetNameFor(legacyRow.item_id)).toBe(rows[1]!.assetName);
+  } finally {
+    store.close();
+  }
+});
+
 test("S2C 205 fxdynmapinfo layout mirrors CGameStage::sub_4DFE20 and S2C 207 announces the same version", async () => {
   const ss = await import("../src/protocol/smartstream.ts");
   const packets = await import("../src/server/packets.ts");
