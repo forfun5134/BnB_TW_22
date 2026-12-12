@@ -890,3 +890,65 @@
 - **殘留風險（須營運者決定）**：隱藏後，協定層仍可透過 C2S 270／279／288 購買或送禮這七個 ID（非玩家可見的商城路徑，但不是嚴格禁止）。獎池仍可能發放這些道具。若要嚴格禁止，需改寫 e2e 固定資料並移除獎池引用。
 - CharTE／EmoTE 道具（AvatarDeco、CharDeco、GradeDeco、BombDeco、LadderDeco、IDDX、EmoTE Character、IDDeco、Fanfare、Wave）：營運者決定「全都要」且定價 100 lucci。範本 kind 與各家族參數的對應、分頁歸屬仍未證實（見 §25.6），本回合未上架。
 - 驗證：typecheck 0；protocol 98/0；e2e 與 `bun run check` 見 commit 訊息。
+
+## 26. 第七十一回合：全面交叉盤點（方法、結果與狀態）
+
+**方法**：（1）機械掃描 `scripts/audit/scan_unknowns.py --list`：184 行，LENIENT_TAIL 34、TEXT_SLICE 64、OR_ONE_FALLBACK 4、CLAMP 5、NOT_IMPLEMENTED 5、UNVERIFIED_MARK 47；（2）`grep TODO|FIXME|HACK|XXX` 於 `server/src`：0 筆；（3）逐項核對 §3、§4、§6、§18.4、§21.2、§24.4、§25 的「未解」清單；（4）對每項未閉合者記錄「所需證據」。掃描命中只計數，不代表錯誤，逐項判定如下。
+
+### 26.1 本回合已解決或更正（有證據）
+
+| # | 項目 | 結論與證據 |
+|---|---|---|
+| 26.1a | UNKNOWNS_CROSSCHECK C3（§5.5 含 130、§5.6 含 270–280） | **關閉**。§5.5 已無 S2C 130 列。§5.6 的 270–275、277、280 是 `CUserMarketStage::sub_574380`（`CA.exe.c` L331700）的**接收分派**：`sub_697510(a3)` 讀取 u16 後以 switch 分派至 `sub_5725C0`、`sub_5725A4`、`sub_57226C`、`sub_5734F0` 等（L331715–331760）。因此 §5.6 條目有反編譯依據，**不是文件錯置**。伺服器不送這些封包，是「不實作市集」的範圍缺口（見 26.2）。 |
+| 26.1b | UNKNOWNS_CROSSCHECK C2（S2C 55） | **部分更正，仍未解**。先前「`sub_72D240` 分派中未找到 55」的搜尋位置錯誤：`sub_72D240`（L693003）是**出站**序列化狀態機（寫入 `p_n12`，呼叫 `sub_730B30`）。已排除的候選：`CGOBomber::sub_4503B5`（L75882，`case 55` 屬炸彈狀態機）、CRT 數學函式（L702488、L703013）。**真正的 S2C 接收分派仍未找到**，C2 維持未解（見 26.2）。 |
+| 26.1c | 測試臨時目錄洩漏 | **已修正**。`protocol.test.ts` 的 "shop placement" 與 "shop catalog" 兩測試以 `mkdtempSync` 建目錄但未刪除，`/tmp` 累積約 25 個 `bnb-placement-*`、`bnb-shopcat-*`。已於 `finally` 加入 `rmSync(dir, { recursive: true, force: true })`；重跑後 0 殘留，protocol 98/0。其餘 `mkdtempSync` 呼叫點均已有清除。 |
+| 26.1d | CharTE／EmoTE `ObjectTable`（§25.6 的待查項） | **已解讀：不是道具範本表**。`CharTE.idd`（偏移 50958157、長 186756、mask 631087499）與 `EmoTE.idd`（偏移 44308635、長 404648、mask 458281104）以 `decryptFxIdd` 同一演算法解密後，為 `[u32 len][name][u32 offset]` 的索引（CharTE 634 筆、EmoTE 1397 筆，`_ForITE` 為類別標記），之後的 blob 是**動畫幀序列**（例：`_ForITE/C00-WalkLeft` 後接 6 個 u32 幀號）。**不含 kind、價格、參數、分頁**。因此「CharTE 範本 kind 可由 ObjectTable 取得」的假設**否定**。證據：`server/scripts/assets/decrypt_fx_idd.py`（與 `decryptFxIdd` 同演算法）；重現指令見該檔頭註解。 |
+| 26.1e | §25.6 家族計數 | **複核吻合**。以基底名（去除 `LayerAdjust`／`LayerStatic`）計數與 `r69_te.json` 一致：AvatarDeco 623、CharDeco 597、CharDecoAdj 169、GradeDeco 84、BombDeco 36、LadderDeco 10、IDDX 12、Item 2、Icon 762；Character 555、IDDeco 187、Fanfare 12、Wave 11、Slot 767、Icon 917。 |
+| 26.1f | `social.ts` L1007 `Math.min(255, Math.max(0, periodDays))` | **no-op，無風險**。`periodDays` 來自 `r.u8()`（0..255），夾值不改變任何值。先前列為「收緊未做」的 L971／L1007 不需要改碼。GM 送 0 的語意見 26.4。 |
+| 26.1g | `OR_ONE_FALLBACK` 4 處 | **正確**。`game.ts` L143、L637、L668 的 `(rm.nextBombId & 0xffff) \|\| 1`：伺服器內部計數器循環 1..0xFFFF，0 不得作為炸彈 ID，`\|\| 1` 只把 0 映成 1，非客戶端輸入。 |
+| 26.1h | `CLAMP` 5 處 | **逐處判定**：`shop.ts` L1046 `Math.min(255, …)` 為 S2C 185 的 u8 寫入（§7.23，協定限制）；`shop.ts` L1417、`social.ts` L129、`context.ts` L948 為時間差計算；`social.ts` L1007 見 26.1f。無未記錄的靜默截斷。 |
+| 26.1i | `NOT_IMPLEMENTED` 5 處 | **逐處判定**：`config.ts` L254 `qmarkTokenItemId` 為「須明確設定才可啟用」的功能閘（非缺口）；`cp950.ts` L73、L89 為不可表示碼點的 `?` 回退（設計）；`packet.ts` L424 degree 1..3 未支援（§18.4h，未見客戶端送出證據）；`smartstream.ts` L102 對未知 `compFlag` 拋例外。 |
+| 26.1j | SmartStream 例外的行為 | **已確認 fail-closed**。`session.ts` L385–395 的 `onFrame` 在 `try` 內執行，任何 handler 例外（含 SmartStream 解碼）都會記錄並 `close()` 該連線，不會中斷整個伺服器。 |
+
+### 26.2 仍未解（本地可再做，但需要更多反編譯或實機）
+
+| # | 項目 | 目前狀態 | 下一步（具體） |
+|---|---|---|---|
+| 26.2a | **CharTE／EmoTE 道具上架**（用戶決定：全部上架、100 lucci） | **阻擋，未上架**。已驗證的部分：圖示資源存在且名稱可由範本推得（`Icon/CharDeco_A0012icon` 227 筆、`Icon/Emotion_A000icon` 75 筆、`Icon/Bomb001icon` 35 筆、`Icon/GradeDeco_S001icon` 4 筆、`Icon/LadderDeco_A001icon` 8 筆、`Icon/ItemIDdeco_C001` 60 筆）。格式字串（`CharDeco_%c%04dIcon` 等）與實際名稱的差異只在結尾大小寫（`Icon` 對 `icon`）。**未證實**：(1) 客戶端資源查找是否忽略大小寫；(2) 伺服器範本應送的 kind 與 paramA／B／C（格式字串需要的字母與數字來源未定）；(3) kind 2／15／38 直接以範本名稱（+32）組裝時，裝備資源是否同時可解析。ObjectTable 已否定作為來源（26.1d）。 | (a) 在 `sub_5971F6` 的使用端確認資源查找是否大小寫不敏感（可比照 §4.x 的 theme 大小寫處理）；(b) 追蹤客戶端如何用範本 kind 與參數組出裝備資源（而非只組圖示）；(c) 在未證實前不上架，以免商城出現無法顯示或無法裝備的道具。 |
+| 26.2b | 「玩家人數已超過地圖限制」（Village10） | **未結案**（同 §25.2、§25.8）。`sub_4D453A` 的 `n8`、`n8_1`、`i_4` 來源未定，`+152` 各值語意未閉合。 | 反編譯 `sub_4D453A` 的上游呼叫點（L191576、L193185），定 `i_4` 來源，以測試證明。 |
+| 26.2c | 地圖分類（「把實際地圖弄成分類」） | **未證實**。截圖分組與字串表類別（`VillageRandom` 等）一致，但伺服器送的分類欄位與客戶端分組依據未對應。`+152` 送 1 使所有地圖落入同一分支（§25.8）。 | 確認 `+152` 各值的客戶端分組語意後，才能決定是否改值。 |
+| 26.2d | 地圖列表「??」狀態值 | **來源已定位，語意未定**（`sub_4DE7FC` 回 0 → 顯示 `??`）。 | 同 26.2b。 |
+| 26.2e | 商城 placement 未核項 | `+80` 初始值、flags 0x40／0x100／0x200 的 UI 可見性、頂層 1 子分頁編號。 | 逐一反編譯 `sub_593CA5` 讀取的 +36、+48、+84 欄位與 UI 使用端。 |
+| 26.2f | UNKNOWNS C2（S2C 55 送出點） | 未解（26.1b）。 | 找出 S2C 接收分派（需追蹤主 TCP 接收函式，非 `sub_72D240`）。 |
+| 26.2g | LENIENT_TAIL 34 處 | 未完成。已收緊 10 個 opcode（§24.3），餘 34 處需逐一對照送出函式（§24.4 表）。 | 每項找出所有送出點與變體後收緊；有多變體者保留寬鬆並註明。 |
+| 26.2h | TEXT_SLICE 64 處 | **阻擋**：客戶端輸入框上限來源未證實（§18.4d、§13.3d）。 | 找到 `EM_SETLIMITTEXT` 或控制項長度來源。反編譯中無直接呼叫點（§7.19）。 |
+| 26.2i | UNVERIFIED_MARK 47 處 | 多數為 §3、§7 已列條目的註解，不是新缺口。 | 逐條對應到 §3／§7，確保註解與表格一致。 |
+| 26.2j | e2e Pass 41 偶發失敗 | **本回合未重現**：`bun run check` 404/0。先前「併行負載下偶發」的根因未定位（§1.11 殘餘）。 | 若再出現，記錄失敗時的併行測試名稱與 roomSn，比對 §1.11 的 roomSn 機制。 |
+| 26.2k | 地圖「不可列」的 `PremiumOnly` 等通行證欄位 | 字串表含 `PremiumOnly`、`CanSelectWithoutPremiumGoToBuy`，伺服器是否送對應旗標未核對。 | 反編譯地圖可選判定 `sub_4DDE17`、`sub_4DDC1C` 的通行證分支。 |
+
+### 26.3 外部證據阻擋（本回合未變，見 §3、§4、§8）
+
+§3.1–3.16 共 16 項（UDP 行為、relay_mode 官方值、Web／GI token issuer、Nexon Club discriminator、法定姓名、StageClear 權威等）、§4.1–4.5 共 5 項（Bun TCP backlog 寫死 512、每 peer 獨立 UDP socket、DB 靜態加密、客戶端 TLS、IPv6）、§8 驗證缺口（未與 CA.exe 互通、Windows 未測、備份未於正式主機演練）。這些需要實機、官方資料或營運環境，本地無法閉合。
+
+### 26.4 營運決策（需用戶決定）
+
+1. **七筆非 Fx 占位列的購買與送禮**：目前僅從 S2C 193 目錄隱藏（`d93e836`）；協定層仍可購買或送禮這七個 ID，寶箱與籃子獎池仍可能發放它們。若要嚴格禁止，需改寫十幾處 e2e 固定資料並移除獎池引用。**待決定**。
+2. **GM 舉報的禁言天數 0**：`accountRestrictionUntilMs(0)` 回傳永久（`PERMANENT_RESTRICTION_UNTIL_MS`）。客戶端 UI 是否會送 0、以及 0 是否代表永久，未證實。目前行為為「0 = 永久」（§7.16）。**待決定**是否改為拒絕 0 或要求明確天數。
+3. **CharTE／EmoTE 上架範圍與定價**：用戶已決定「全部上架、100 lucci」（§25.7），但實作受 26.2a 阻擋。**待決定**：若客戶端無法正確顯示或裝備，是否改為只上架已驗證的家族。
+4. 其餘 §6.1–6.12 不變（經濟參數、legacy 中繼、密碼找回、記錄保留、`BNB_PUBLIC_IP` 等）。
+
+### 26.5 硬編碼清單（主要，已分類）
+
+- 協定與 wire 固定值（§7.1、§7.3、§7.14）：`MTUDP_MAX_SUBFRAME_BYTES = 256`、`ROOM_SLOT_COUNT = 8`、`MAX_CA_QUEST_SELECTOR = 19`、`MAX_SHOP_ITEM_QTY = 999`、`MAX_SHOP_PERIOD_DAYS = 3650`、解析防護上限（`MAX_SHOP_CART_ENTRIES = 64` 等）。
+- 客戶端範圍來源未證實（§7.4、§7.19、§7.25）：交易格數、座標上限、房間標題與密碼輸入框上限。
+- 可配置（`BNB_*`，§1.x）：道具天數、起始道具與券天數、Survival 命數、兔子追蹤 ID 上限、管理上限、大聲公類型上限（5）、圖格界限（13×15，§1.36）。
+- 政策字串或標記（§7.9、§7.16）：`PERMANENT_RESTRICTION_UNTIL_MS`、`DELETED_CHAR_ID_MARKER`、`MAX_ACCOUNT_RESTRICTION_DAYS = 3650`。
+- 資源或地圖相關：`DEFAULT_TW_MAP_ID = 302`（§7.17）、`FALLBACK_FX_ITEM_KIND_COUNT = 131`（§7.11，已核對）、`GACHAPON_BOX_ITEM_ID = 3001`、`BASKET_BOX_ITEM_ID = 3002`（§1.28，客戶端協定識別碼）。
+- 種子資料（§7.7）：首次建庫的目錄、獎池、起始券（含七筆非 Fx 占位列）。
+
+### 26.6 本回合驗證
+
+- `bun run typecheck`（server）：exit 0。
+- `bun test server/tests/protocol.test.ts`（根目錄）：98 pass、0 fail；`/tmp` 無 `bnb-placement-*`、`bnb-shopcat-*` 殘留。
+- `bun run check`（server）：見 commit 訊息與本回合最終輸出。
+- 掃描：`scan_unknowns.py --list` 輸出與 §24、§25 的計數一致（LENIENT_TAIL 34、TEXT_SLICE 64、UNVERIFIED 47）。

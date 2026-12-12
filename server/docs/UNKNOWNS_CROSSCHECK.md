@@ -43,8 +43,8 @@
 | # | 錯誤 | 更正 |
 |---|---|---|
 | C1 | `PROTOCOL_SPEC.md` 第 475 行、`PROJECT_AUDIT.md` 第 345／351 行寫 S2C 76 builder「未實作」 | 已依 R1 更正 |
-| C2 | `PROTOCOL_SPEC.md` §5 行 468 寫 S2C 55 為「0 bytes（NOP）」，依據 `L171347` | **引用失效**：`L171347` 位於 `CGameServerPacketHandler::possible_ctor_or_dtor_11`（`004BE255`），與分派無關。**S2C 55 NOP 未證實**，列為待查。 |
-| C3 | `PROTOCOL_SPEC.md` §5.5 範圍 `104..130,267` 含 130；§5.6 範圍 `261,270..280` | `S2C_OP` 無 S2C 130、270–280；枚舉中 130 為 C2S `SUBSTAGE_CHANGE_LOAD_READY`、270 為 C2S `SHOP_BUY_ITEM`。**疑為文件表格錯置**，待逐一對照送出端。 |
+| C2 | `PROTOCOL_SPEC.md` §5 行 468 寫 S2C 55 為「0 bytes（NOP）」，依據 `L171347` | **第七十一回合更正：仍未解**。`sub_72D240` 不是 S2C 分派，而是出站序列化狀態機（OPEN_ITEMS §26.1b）；已排除 `CGOBomber::sub_4503B5`（L75882）與 CRT 函式。**引用失效**：`L171347` 位於 `CGameServerPacketHandler::possible_ctor_or_dtor_11`（`004BE255`），與分派無關。**S2C 55 NOP 未證實**，列為待查。 |
+| C3 | **第七十一回合：已關閉（不是文件錯置）**。§5.5 已無 S2C 130 列；§5.6 的 270–275、277、280 為 `CUserMarketStage::sub_574380`（L331700）的接收分派，有反編譯依據（OPEN_ITEMS §26.1a）。伺服器不送是範圍缺口，不是文件錯誤。原敘述：`PROTOCOL_SPEC.md` §5.5 範圍 `104..130,267` 含 130；§5.6 範圍 `261,270..280` | `S2C_OP` 無 S2C 130、270–280；枚舉中 130 為 C2S `SUBSTAGE_CHANGE_LOAD_READY`、270 為 C2S `SHOP_BUY_ITEM`。**疑為文件表格錯置**，待逐一對照送出端。 |
 | C4 | `OPEN_ITEMS` §11.2 的計數不可重現 | 以 `scan_unknowns.py` 為準 |
 
 ### 2.3 既有項目重新核對（維持不變，附新證據）

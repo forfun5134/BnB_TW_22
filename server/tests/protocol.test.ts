@@ -8485,6 +8485,7 @@ test("shop placement: client tab rules (sub_588733 / sub_588833) and S2C 193 kin
     expect(ctx.toShopCatalogEntry(null, 9999, "x").kind).toBe(ctx.toUserItemType(undefined, 9999));
   } finally {
     store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -8534,6 +8535,7 @@ test("shop catalog: every ItemAttr item with a Fx asset is listed; operator rows
     expect(shop.fxShopAssetNameFor(legacyRow.item_id)).toBe(rows[1]!.assetName);
   } finally {
     store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
