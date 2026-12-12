@@ -956,15 +956,25 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
     }
 
     case C2S_OP.REGISTER_ACCOUNT_AND_PT_ID: {
-      if (!canUseRegistrationFlow(session) || r.remaining < 4) return true;
-      const loginId = r.str().trim();
-      const password = r.str();
-      const ptId = r.remaining >= 2 ? r.str().trim() : "";
-      const f4 = r.remaining >= 2 ? r.str() : "";
-      const f5 = r.remaining >= 2 ? r.str() : "";
-      const gender = r.remaining >= 1 ? r.u8() : 0;
-      const nick = ptId || f4.trim() || f5.trim() || loginId;
-      registerAccount(rt, session, loginId, password, nick, gender, { ssn: f4, email: f5 });
+      // Native sender (C2S 35, CA.exe 0049AB07, linear, no branch): str×5, u8, str×2. Any other length is dropped
+      // before any side effect. The u8 is a state-derived flag in the native code (`this+1780 == 4`); it is still read
+      // as `gender` here, which is unproven (OPEN_ITEMS).
+      if (!canUseRegistrationFlow(session)) return true;
+      const f0 = r.tryStr();
+      const f1 = f0 === null ? null : r.tryStr();
+      const f2 = f1 === null ? null : r.tryStr();
+      const f3 = f2 === null ? null : r.tryStr();
+      const f4 = f3 === null ? null : r.tryStr();
+      if (f0 === null || f1 === null || f2 === null || f3 === null || f4 === null || r.remaining < 1) return true;
+      const gender = r.u8();
+      const t0 = r.tryStr();
+      const t1 = t0 === null ? null : r.tryStr();
+      if (t0 === null || t1 === null || !r.hasExactly(0)) return true;
+      const loginId = f0.trim();
+      const password = f1;
+      const ptId = f2.trim();
+      const nick = ptId || f3.trim() || f4.trim() || loginId;
+      registerAccount(rt, session, loginId, password, nick, gender, { ssn: f3, email: f4 });
       return true;
     }
 

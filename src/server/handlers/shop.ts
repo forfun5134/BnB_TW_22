@@ -785,7 +785,9 @@ function handleUseCouponBox(rt: RouterRuntime, session: ClientSession, r: Packet
 
 function handleGachaDraw(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
   if (!session.activeChar) return;
-  const coinSn = r.remaining >= 4 ? r.u32() : 0;
+  // Native sender (C2S 307, CA.exe 005C3330): exactly one u32. Other lengths are dropped before any side effect.
+  if (!r.hasExactly(4)) return;
+  const coinSn = r.u32();
   const chars = session.activeChars;
   const tokenItemId = rt.ctx.config.gachaponTokenItemId;
   const targetChar =

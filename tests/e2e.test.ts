@@ -4007,12 +4007,12 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     expect([r5Dup.u16(), r5Dup.u8()]).toEqual([5, 1]);
 
     // C2S 35: register account -> S2C 6 (0 OK), duplicate -> S2C 6 (1)
-    regClient.send(PacketWriter.base(C2S_OP.REGISTER_ACCOUNT_AND_PT_ID, 2).str("newClient99").str("secret99").str("註冊新玩家"));
+    regClient.send(PacketWriter.base(C2S_OP.REGISTER_ACCOUNT_AND_PT_ID, 2).str("newClient99").str("secret99").str("註冊新玩家").str("").str("").u8(0).str("").str(""));
     const s6Ok = await regClient.waitForOpcode(S2C_OP.REGISTER_RESULT);
     const r6Ok = new PacketReader(s6Ok.payload, 3);
     expect([r6Ok.u16(), r6Ok.u8()]).toEqual([6, 0]);
 
-    regClient.send(PacketWriter.base(C2S_OP.REGISTER_ACCOUNT_AND_PT_ID, 2).str("newClient99").str("secret99").str("註冊新玩家"));
+    regClient.send(PacketWriter.base(C2S_OP.REGISTER_ACCOUNT_AND_PT_ID, 2).str("newClient99").str("secret99").str("註冊新玩家").str("").str("").u8(0).str("").str(""));
     const s6Dup = await regClient.waitForOpcode(S2C_OP.REGISTER_RESULT);
     const r6Dup = new PacketReader(s6Dup.payload, 3);
     expect([r6Dup.u16(), r6Dup.u8()]).toEqual([6, 1]);
@@ -14683,7 +14683,12 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.REGISTER_ACCOUNT_AND_PT_ID, 2)
           .str("u".repeat(33))
           .str("pw")
-          .str("Nick"),
+          .str("Nick")
+          .str("")
+          .str("")
+          .u8(0)
+          .str("")
+          .str(""),
       );
       const rLongId = new PacketReader((await regClient.waitForOpcode(S2C_OP.REGISTER_RESULT)).payload, 3);
       expect([rLongId.u16(), rLongId.u8()]).toEqual([S2C_OP.REGISTER_RESULT, REGISTER_RESULT.ERROR]);
@@ -14692,7 +14697,12 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.REGISTER_ACCOUNT_AND_PT_ID, 2)
           .str("p47Valid")
           .str("p".repeat(65))
-          .str("Nick"),
+          .str("Nick")
+          .str("")
+          .str("")
+          .u8(0)
+          .str("")
+          .str(""),
       );
       const rLongPw = new PacketReader((await regClient.waitForOpcode(S2C_OP.REGISTER_RESULT)).payload, 3);
       expect([rLongPw.u16(), rLongPw.u8()]).toEqual([S2C_OP.REGISTER_RESULT, REGISTER_RESULT.ERROR]);
@@ -15616,7 +15626,12 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.REGISTER_ACCOUNT_AND_PT_ID, 2)
           .str("disabled-account-create")
           .str("pw")
-          .str("停用註冊"),
+          .str("停用註冊")
+          .str("")
+          .str("")
+          .u8(0)
+          .str("")
+          .str(""),
       );
       await expectRegistrationDenied(
         PacketWriter.base(C2S_OP.REGISTER_PT_ID, 2).str("pw").str("disabled-pt-create").u8(0),

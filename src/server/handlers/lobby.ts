@@ -575,7 +575,8 @@ export function handleLobbyPacket(rt: RouterRuntime, session: ClientSession, op:
       // Native sender (C2S 87): 004B247D writes `u16`; 004D1E59 writes `u16 u32`. Other lengths are rejected whole.
       if (!r.hasExactly(2) && !r.hasExactly(6)) return true;
       const mapId = r.u16();
-      const flags = r.remaining >= 4 ? r.u32() : 0;
+      // After the length guard the remainder is 0 (u16 form) or 4 (u16 u32 form); exact, not optional.
+      const flags = r.hasExactly(4) ? r.u32() : 0;
       rt.ctx.rooms.setMap(session, mapId, flags);
       return true;
     }

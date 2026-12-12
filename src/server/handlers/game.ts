@@ -850,7 +850,8 @@ export function handleGamePacket(
 
     case C2S_OP.GAME_INTEGRITY_WARNING_LOG: {
       // Native sender (C2S 143, `sub_587967`) writes exactly `str itemName, u8 itemIdx, u8 itemKind`.
-      const strLen = r.remaining >= 2 ? r.peekU16At(0) : 0;
+      if (r.remaining < 2) return true;
+      const strLen = r.peekU16At(0);
       if (strLen <= 0 || strLen > MAX_INTEGRITY_ITEM_NAME_BYTES || 2 + strLen + 2 !== r.remaining) return true;
       const itemName = r.str();
       const itemIdx = r.u8();

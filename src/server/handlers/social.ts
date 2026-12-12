@@ -196,8 +196,9 @@ function startExchangeSession(rt: RouterRuntime, initiator: ClientSession, accep
 
 function handleExchangeEnter(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
   if (!canUseCharacterSocialActions(session) || session.role !== "channel") return;
-  const targetId = r.remaining >= 2 ? r.str() : "";
-  if (!targetId) return;
+  // Native sender (C2S 101, CA.exe 0055B5B0): exactly one str. Other lengths are dropped.
+  const targetId = r.tryStr();
+  if (targetId === null || !r.hasExactly(0) || !targetId) return;
   if (session.exchange && session.exchange.partnerCharId === targetId) {
     const partner = rt.getSessionById(session.exchange.partnerSessionId);
     if (partner?.activeChar) {
@@ -599,9 +600,13 @@ function handleSendMemo(rt: RouterRuntime, session: ClientSession, r: PacketRead
 
 function handleCoupleProposal(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
   if (!canUseCharacterSocialActions(session) || session.role !== "channel") return;
+  // Native sender (C2S 304, CA.exe 005BA82D, linear): u8 slot, str target, str message. Other lengths are dropped.
+  if (r.remaining < 1) return;
   const localSlot = r.u8();
-  const targetId = r.str();
-  const msg = (r.remaining >= 2 ? r.str() : "").slice(0, 200);
+  const targetId = r.tryStr();
+  const msgRaw = targetId === null ? null : r.tryStr();
+  if (targetId === null || msgRaw === null || !r.hasExactly(0)) return;
+  const msg = msgRaw.slice(0, 200);
   const proposer = session.localChars[localSlot];
   if (!proposer) return;
   const targetChar = rt.ctx.store.getCharacterByCharId(targetId) ?? rt.ctx.store.getCharacterByNick(targetId);
