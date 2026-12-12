@@ -848,3 +848,23 @@
 - 非 Fx 商品（種子列 1001、1002、1003、2001、2002、2003、3001）：沒有 ItemAttr，仍走舊路徑。依 `toUserItemType` 分別送 kind 2、15、19，圖示借用 FX 資產（`FX_ITEM_NAME_BY_ID`），分頁依 kind 推導而非依其真實用途。這是需要營運決定的範圍問題（見 §25.5）。
 - 價格列「Lucci 0 → 100」：右側 100 為 priceLucci（`sub_48B1F2` 的 `+152` 分支）。左側 0 的來源尚未確定（可能是折扣前價格或 `sub_591691` 的結果），未以推測修改。
 - 「FREE」徽章：只出現在部分商品（截圖中 kind 0、7、10、30），與 saleFlags、kind、價格都無一致對應。判定欄位未找到，未以推測修改。
+
+### 25.6 第六十九回合：CharTE／EmoTE 道具（商城範圍的關鍵發現）
+
+- 先前記錄「CharTE／EmoTE 以 FX_IDX_KEY 解密無效」有誤。客戶端 `CA.exe.c` L376954–376955 以 `0x05B201FC` 掛載 `CharTE` 與 `EmoTE`（`Fx` 為 `0x719CAB30`）。以該金鑰解密，`CharTE.idx`（3046 筆）與 `EmoTE.idx`（3005 筆）的條目數與位元組完全吻合，名稱可讀。
+- 資源家族（基底名，去除 `LayerAdjust`／`LayerStatic`）：
+  - CharTE：AvatarDeco 623、CharDeco 597、CharDecoAdj 169（調整資料）、GradeDeco 84、BombDeco 36、LadderDeco 10、IDDX 12、Item 2、Icon 762（圖示）。
+  - EmoTE：Character 555（表情）、IDDeco 187、Fanfare 12、Wave 11、Slot 767（槽位）、Icon 917（圖示）。
+  - CharTE／EmoTE 內沒有屬性表（無價格、無分頁、無 kind）。屬性只能經由範本推得。
+- 範本分派（`sub_5971F6`，L365219）：以範本 kind（+20）決定資源鍵的組法。kind 2、15、38 直接使用範本名稱（+32）；kind 3、4、10、12、14、16、18、19、28、29 用數值參數（paramA +56、paramB +68、paramC +80）經格式字串組出圖示或資源名：
+  - `Icon/CharDeco_%c%04dIcon`（kind 12，paramB 轉字母）；`Icon/Emotion_%c%03dIcon`（kind 3，paramB 轉字母）；`Icon/Bomb%03dicon`（kind 14）；`Icon/GradeDeco_S%03dicon`（kind 28）；`Icon/LadderDeco_%c%03dicon`（kind 29）；`Icon/ItemIDdeco_C%03d`（kind 18）；`Item/Bomber%d`（kind 16）。
+  - 各分支先以驗證函式（如 `sub_57CCF2`、`sub_57CBDC`）確認資源是否存在，失敗則退回 `Icon/Slot000` 或 `Shop/EmotSmile`。
+- 目前伺服器的範本只送 kind 2／15／19／38，且 paramA、paramB 只對 kind 19 有值，因此 CharTE／EmoTE 道具目前沒有正確的範本 kind 與參數。這是「不只 Fx 有道具」的根本原因。
+- 未證實：各家族的 kind 與參數對應（例如 CharDeco 的 paramC 如何對應數字部分）、每個家族要上架的範圍、以及每筆的分頁（kind → 分頁由 `sub_588733`／`sub_588833` 決定）。
+- 結論：不以推測上架。需由營運方決定納入的家族與定價（見 §25.7）。
+
+### 25.7 待決定事項
+
+1. 納入哪些家族上架（AvatarDeco、CharDeco、GradeDeco、BombDeco、LadderDeco、IDDX、Character 表情、IDDeco、Fanfare、Wave；或僅部分）。
+2. 每個家族的定價（統一 100 lucci，或另訂）。
+3. 卡片名稱：依已選擇「英文資產名」，CharTE／EmoTE 道具以其資源基底名顯示。
