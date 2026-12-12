@@ -34,7 +34,7 @@
 | # | 項目 | 證據 | 處置 |
 |---|---|---|---|
 | R1 | **S2C 76 flag≠0 SmartStream 未實作**（`buildS2C76ChannelVersionCheck` 原本一律拒絕） | `sub_4B945F`／`sub_5D3E91`（`CA.exe.c` L422278）：`sub_6974B0` 讀 u8 flag，非零才 `sub_697660` 讀 SmartStream；else 分支讀本地 `channel2_??.ssd`（`sub_699410`，`CreateFileA`） | **已實作**：提供 `smartBlob` 時編碼 `u8 flag` + `smartStream(blob)`（`u32 len`＋位元組，與其他 S2C SmartStream 相同）；未提供仍拒絕。`tests/s2c-76.test.ts` 3/3。生產端仍不送出（觸發未證實，登記於 `unsent-builders`）。 |
-| R2 | §4.1 Bun TCP backlog「型別未提供」 | 安裝的 `bun-types` 版本 1.4.5（與 `bun` 1.4.5 一致）中，`backlog` 出現 **0** 次 | **已證實（型別層）**。運行時行為未實測；維持「由 OS 設定」的結論。 |
+| R2 | §4.1 Bun TCP backlog「型別未提供」 | 安裝的 `bun-types` 版本 1.4.5（與 `bun` 1.4.5 一致）中，`backlog` 出現 **0** 次 | **已證實（型別層與運行時源碼）**。`bun-v1.4.5` 源碼 `bsd.c` L1197 寫死 backlog 512；應用層不可設定，有效值 `min(512, somaxconn)`。見 OPEN_ITEMS 12.17。 |
 | R3 | §10.4 文字上限的客戶端來源 | `CA.exe.c` 中 `SetLimitText`／`LimitText`／`EM_SETLIMITTEXT` **0** 次；`0xC5` 出現 2 次，皆為 `sub_66C560(0x24,0x69,0xC5)` 的 UI 版面模板 ID（非上限值） | **未找到證據**（負向結果）。維持原狀，列於第 4 節。 |
 | R4 | `OPEN_ITEMS` §9 未呼叫構造器「58」 | 構造器 58 個；但 `buildS2C228ChatNotice` 同時服務 228、229、230，對應 **60 個 opcode** | 已於 `OPCODE_COVERAGE.md`、`PACKET_CATALOG.md` 更正為 60；登記理由已註明（`f071d82`）。 |
 
