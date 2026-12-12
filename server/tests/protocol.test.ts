@@ -8454,6 +8454,10 @@ test("shop placement: client tab rules (sub_588733 / sub_588833) and S2C 193 kin
   const dir = (await import("node:fs")).mkdtempSync(`${(await import("node:os")).tmpdir()}/bnb-placement-`);
   const store = new GameStore(`${dir}/p.sqlite`, false, 10);
   try {
+    // Round 69: the non-Fx seed placeholders stay in the table (reward pools and coupons reference them) but are
+    // not sold: hidden from the S2C 193 catalog.
+    store.upsertShopItem({ item_id: 1001, name: "針 (Needle)", slot_type: 1, part_slot: 1, price_lucci: 500, price_cash: 0, period_days: 30, qty: 10 });
+    expect(store.getShopItem(1001)).not.toBeNull();
     shop.ensureFxShopCatalog(store, fx);
     const bytes = ctx.buildShopCatalogBytes(store);
     const entries = ss.readShopCatalogSmartStream(bytes);
@@ -8649,7 +8653,10 @@ test("Pass 50: every ItemAttr item is listed in the shop with an Fx asset, keeps
     // 11 EventItem kinds (34..44) have neither name1 nor name2 in Fx.idx, so the client cannot draw them: not listed.
     expect(first.skipped).toEqual([34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]);
     expect(first.inserted).toBe(fx.items.length - first.skipped.length);
+    // Round 69: the seven non-Fx seed placeholders stay in the table but are hidden from the S2C 193 catalog.
     expect(store.listShopItems().length).toBe(seeded + first.inserted);
+    const listedIds = new Set(readShopCatalogSmartStream(buildShopCatalogBytes(store)).map((e) => e.itemId));
+    for (const id of [1001, 1002, 1003, 2001, 2002, 2003, 3001]) expect(listedIds.has(id)).toBe(false);
 
     // Operator edits survive a re-run (no overwrite of existing rows).
     const cat60 = store.getShopItem(FX_SHOP_ID_BASE + 60)!;
@@ -8671,7 +8678,7 @@ test("Pass 50: every ItemAttr item is listed in the shop with an Fx asset, keeps
     const entries = readShopCatalogSmartStream(buildShopCatalogBytes(store));
     const ids = new Set(entries.map((e) => e.itemId));
     for (const it of fx.items) expect(ids.has(FX_SHOP_ID_BASE + it.kind)).toBe(!first.skipped.includes(it.kind));
-    expect(entries.length).toBe(seeded + first.inserted);
+    expect(entries.length).toBe(fx.items.length - first.skipped.length);
   } finally {
     store.close();
   }

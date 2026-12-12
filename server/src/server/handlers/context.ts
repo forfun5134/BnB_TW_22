@@ -6,6 +6,7 @@ import {
   type ServerConfig,
 } from "../../config.ts";
 import type { CharacterRow, GameStore, ShopCatalogRow } from "../../db/store.ts";
+import { UNLISTED_SHOP_ITEM_IDS } from "../../db/store.ts";
 import {
   BASKET_BOX_ITEM_ID,
   COUPON_RESULT,
@@ -177,7 +178,7 @@ export function toShopCatalogEntry(
 }
 
 export function buildShopCatalogBytes(store: GameStore, overrideItem?: ShopCatalogRow): Uint8Array {
-  const catalog = store.listShopItems();
+  const catalog = store.listShopItems().filter((it) => !UNLISTED_SHOP_ITEM_IDS.has(it.item_id));
   if (overrideItem) {
     const index = catalog.findIndex((item) => item.item_id === overrideItem.item_id);
     if (index >= 0) catalog[index] = overrideItem;

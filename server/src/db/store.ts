@@ -355,6 +355,12 @@ export interface GameStoreOptions {
   economy?: EconomyPolicy;
 }
 
+/**
+ * Non-Fx seed placeholders (round 69, operator decision: not sold). The rows stay in `shop_catalog` because gachapon /
+ * basket reward pools and coupon rules reference them; they are hidden from the S2C 193 catalog only.
+ */
+export const UNLISTED_SHOP_ITEM_IDS: ReadonlySet<number> = new Set([1001, 1002, 1003, 2001, 2002, 2003, 3001]);
+
 export class GameStore {
   public readonly db: Database;
   public readonly passwordHashCost: number;

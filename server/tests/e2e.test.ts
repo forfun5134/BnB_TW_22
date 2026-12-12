@@ -2374,7 +2374,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     r193.u16();
     const catalogEntries = readShopCatalogSmartStream(r193.smartStream());
     expect(catalogEntries.length).toBeGreaterThanOrEqual(4);
-    expect(catalogEntries.some((x) => x.itemId === 2001 && x.priceLucci > 0)).toBe(true);
+    // Round 69: the non-Fx seed placeholders are hidden from the catalog; every listed row is an Fx item (id >= 20000).
+    expect(catalogEntries.some((x) => x.itemId === 2001)).toBe(false);
+    expect(catalogEntries.every((x) => x.itemId >= 20000 && x.priceLucci > 0)).toBe(true);
 
     c1Game.send(PacketWriter.base(C2S_OP.REQUEST_STRING_TABLE, 2));
     const s200 = await c1Game.waitForOpcode(S2C_OP.STRING_TABLE_SYNC);
@@ -13010,9 +13012,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       const r193 = new PacketReader((await cA.waitForOpcode(S2C_OP.SHOP_CATALOG_FXSTOCK)).payload, 3);
       r193.u16();
       const stock39 = readShopCatalogSmartStream(r193.smartStream());
-      expect(stock39.find((x) => x.itemId === 1001)?.kind).toBe(2);
-      expect(stock39.find((x) => x.itemId === 2001)?.kind).toBe(15);
-      expect(stock39.find((x) => x.itemId === 3001)?.kind).toBe(19);
+      // Round 69: the non-Fx seed placeholders are hidden from the catalog; no seed id is listed.
+      expect(stock39.some((x) => [1001, 1002, 1003, 2001, 2002, 2003, 3001].includes(x.itemId))).toBe(false);
     } finally {
       cA?.close();
     }
