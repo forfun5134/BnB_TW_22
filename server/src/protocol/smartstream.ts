@@ -496,35 +496,45 @@ export function readChannelListSmartStream(smartStream: Uint8Array): Required<Ch
  *     str theme (+156, image path `Theme/<theme>`) | str (+180) | u8 (+204) | u8 (+205)
  *     u32 colorRGB (+208, `sub_66C560`) | u8 gate (+212) | u8 (+213) | u8 key (+214)
  *     u32 (+216) | u8 (+220) | u32 (+224)
+ * `maxPlayers` is written to +205 and `teamMode` to +213: the client rejects a map when either is 0
+ * (`sub_4DDD7B`, `sub_4DDF5F` via `sub_4DE664`/`sub_4DE6DB`). Both come from the `.bmd` header (`fxidx.ts`).
  * `sub_4DFD98` keeps records whose category equals the channel class (`this+18`), `sub_4DDDAC`
  * accepts state 1/5/6/7, so every entry uses category 0 (all server channel types map to class 0),
- * state 1 (selectable), gate 0 (no premium gate). `id` equals the index in `Fx.idx` (`maps`), which is
+ * state 1 (selectable), +212 gate 0 (no premium gate). `id` equals the index in `Fx.idx` (`maps`), which is
  * the mapId space used by `setMap`. The theme is the map family (name without trailing digits).
  */
-export function buildDynMapInfoSmartStream(mapNames: readonly string[], compress = true): Uint8Array {
-  if (mapNames.length > 0xffff) {
-    throw new RangeError(`fxdynmapinfo entry count exceeds u16: ${mapNames.length}`);
+/** One S2C 205 map record. `maxPlayers` → +205 (nonzero gate in `sub_4DE664`/`sub_4DE6DB`); `teamMode` → +213. */
+export interface DynMapEntry {
+  name: string;
+  maxPlayers: number;
+  teamMode: number;
+}
+
+export function buildDynMapInfoSmartStream(entries: readonly DynMapEntry[], compress = true): Uint8Array {
+  if (entries.length > 0xffff) {
+    throw new RangeError(`fxdynmapinfo entry count exceeds u16: ${entries.length}`);
   }
-  const ss = new SmartBodyWriter().u16(mapNames.length);
-  mapNames.forEach((name, id) => {
+  const ss = new SmartBodyWriter().u16(entries.length);
+  entries.forEach((entry, id) => {
+    const name = entry.name;
     const theme = name.replace(/\d+$/, "");
     ss.u32(id)
-      .u8(0)
-      .str(name)
-      .str(name)
-      .u8(1)
-      .u8(0)
-      .str(theme)
-      .str("")
-      .u8(0)
-      .u8(0)
-      .u32(0)
-      .u8(0)
-      .u8(0)
-      .u8(0)
-      .u32(0)
-      .u8(0)
-      .u32(0);
+      .u8(0) // +4 category
+      .str(name) // +8
+      .str(name) // +80
+      .u8(1) // +152 state (1 = selectable)
+      .u8(0) // +153
+      .str(theme) // +156
+      .str("") // +180
+      .u8(0) // +204 level cap (sub_4DDC87 vs sub_5ED43B(0xB,0) in sub_4DE786); 0 = no restriction
+      .u8(entry.maxPlayers) // +205 (nonzero required: sub_4DE664 / sub_4DE6DB reject 0)
+      .u32(0) // +208 RGB (sub_66C560; 0 = default)
+      .u8(0) // +212 (written 0; semantics unverified)
+      .u8(entry.teamMode) // +213 (nonzero required for mode 1 in sub_4DE664)
+      .u8(0) // +214 group key (sub_4DDD19; merged by sub_4DF0AF)
+      .u32(0) // +216 (written 0; semantics unverified)
+      .u8(0) // +220 (written 0; semantics unverified)
+      .u32(0); // +224 (written 0; semantics unverified)
   });
   return ss.toSmartStream(compress);
 }

@@ -10,7 +10,7 @@ import {
 } from "../config.ts";
 import { parseFieldEncryptionKey } from "../db/fieldCrypto.ts";
 import { GameStore, MAX_INVENTORY_ITEMS_PER_CHARACTER } from "../db/store.ts";
-import { loadFxGameData, loadFxIdxMaps } from "../protocol/fxidx.ts";
+import { buildDynMapEntries, loadFxGameData, loadFxIdxMaps } from "../protocol/fxidx.ts";
 import { EXCHANGE_ACTION, STAGE_ID } from "../protocol/opcodes.ts";
 import {
   buildChannelListSmartStream,
@@ -144,6 +144,7 @@ function buildChannelListBytes(config: ServerConfig): Uint8Array {
 
 function loadWorkspaceSmartData(config: ServerConfig, store: GameStore): SmartDataCache {
   const maps = loadFxIdxMaps();
+  const fxGameData = loadFxGameData();
   return {
     csysstr: loadOptionalSsi1SmartStream("csysstr.ssd"),
     filterstr: loadOptionalSsi1SmartStream("filterstr.ssd"),
@@ -152,10 +153,10 @@ function loadWorkspaceSmartData(config: ServerConfig, store: GameStore): SmartDa
     packagemap: buildEmptyPackageMapSmartStream(),
     multisvr: buildMultiSvrBytes(config, config.loginPort),
     dynimg: buildEmptyDynImgSmartStream(),
-    dynmapinfo: buildDynMapInfoSmartStream(maps),
+    dynmapinfo: buildDynMapInfoSmartStream(buildDynMapEntries(maps, fxGameData)),
     channelList: buildChannelListBytes(config),
     maps,
-    fxGameData: loadFxGameData(),
+    fxGameData,
   };
 }
 

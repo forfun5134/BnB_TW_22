@@ -8368,11 +8368,30 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
   });
 });
 
+test("S2C 205 map table: every Fx.idx map has nonzero +205 maxPlayers and +213 teamMode (client gates sub_4DDD7B / sub_4DDF5F)", async () => {
+  const fx = await import("../src/protocol/fxidx.ts");
+  const ss = await import("../src/protocol/smartstream.ts");
+  const { existsSync } = await import("node:fs");
+  // Fx.idx/Fx.idd live at the workspace root; `bun run test` runs from there. Skip when the client assets are absent.
+  if (!existsSync("Fx.idx") || !existsSync("Fx.idd")) return;
+  const maps = fx.loadFxIdxMaps("Fx.idx");
+  expect(maps.length).toBe(319);
+  const gameData = fx.loadFxGameData("Fx.idx", "Fx.idd");
+  expect(gameData).not.toBeNull();
+  const entries = fx.buildDynMapEntries(maps, gameData);
+  for (const e of entries) {
+    expect(Number.isInteger(e.maxPlayers) && e.maxPlayers >= 1 && e.maxPlayers <= 255).toBe(true);
+    expect(Number.isInteger(e.teamMode) && e.teamMode >= 1 && e.teamMode <= 255).toBe(true);
+  }
+  const stream = ss.buildDynMapInfoSmartStream(entries);
+  expect(ss.smartStreamVersion(stream)).not.toBe(0);
+});
+
 test("S2C 205 fxdynmapinfo layout mirrors CGameStage::sub_4DFE20 and S2C 207 announces the same version", async () => {
   const ss = await import("../src/protocol/smartstream.ts");
   const packets = await import("../src/server/packets.ts");
   const names = ["Bonus01", "Bula00", "Desert12"];
-  const stream = ss.buildDynMapInfoSmartStream(names);
+  const stream = ss.buildDynMapInfoSmartStream(names.map((name, i) => ({ name, maxPlayers: [8, 4, 2][i]!, teamMode: 1 })));
   const body = ss.unpackSmartStream(stream);
   const dv = new DataView(body.buffer, body.byteOffset, body.byteLength);
   let off = 0;
@@ -8403,9 +8422,12 @@ test("S2C 205 fxdynmapinfo layout mirrors CGameStage::sub_4DFE20 and S2C 207 ann
     expect(u8()).toBe(0); // +153
     expect(str()).toBe(name.replace(/\d+$/, "")); // +156 theme key → "Theme/<theme>"
     expect(str()).toBe(""); // +180
-    expect([u8(), u8()]).toEqual([0, 0]); // +204, +205
+    expect(u8()).toBe(0); // +204
+    expect(u8()).toBeGreaterThan(0); // +205 maxPlayers (nonzero, else sub_4DE664/sub_4DE6DB filter the map out)
     expect(u32()).toBe(0); // +208 RGB (sub_66C560)
-    expect([u8(), u8(), u8()]).toEqual([0, 0, 0]); // +212 gate, +213, +214 key
+    expect(u8()).toBe(0); // +212
+    expect(u8()).toBeGreaterThan(0); // +213 teamMode (nonzero)
+    expect(u8()).toBe(0); // +214
     expect(u32()).toBe(0); // +216
     expect(u8()).toBe(0); // +220
     expect(u32()).toBe(0); // +224

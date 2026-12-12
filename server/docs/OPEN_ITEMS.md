@@ -464,7 +464,7 @@
 - 生成器：`gen_table.py`、`server_reads.ts`、`build_packet_catalog.py` 皆由工作樹重新產生。
 - `bun run check`（`server/`）：exit 0，393 pass／0 fail（含本回合新增的 C2S 75 槽位碼用例）。**第四十七回合終（本節之後的最終版）**：`bun run check` exit 0，394 pass／0 fail（含 17q 的 C2S 79 用例）；`bun test server/tests/e2e.test.ts` 84 pass／0 fail。
 - 本回合另：寫入寬度以反組譯核實（17j）；`005D8879` 以二進位掃描判定為死碼（17p）；`scan_unknowns.py --list` 重核為 118（17l）。
-- 第四十九回合：`bun run check`（`server/`）396 pass／0 fail；e2e（根目錄 `bun test server/tests/e2e.test.ts`）85 pass／0 fail。新增協定層用例（205 逐欄解析＋207 版本）與 e2e 用例（登入後 207 版本、C2S 282 → S2C 205 位元組相同）。`buildS2C205DynMapInfo` 已自 `unsent-builders` 移除（現由產線呼叫）。Windows `bun start` 修法（用戶選定 (a)）為本機 `.env` 設定，見 README，不改程式。
+- 第四十九回合：`bun run check`（`server/`）397 pass／0 fail；e2e（根目錄 `bun test server/tests/e2e.test.ts`）85 pass／0 fail。新增協定層用例（205 逐欄解析＋207 版本）與 e2e 用例（登入後 207 版本、C2S 282 → S2C 205 位元組相同）。`buildS2C205DynMapInfo` 已自 `unsent-builders` 移除（現由產線呼叫）。Windows `bun start` 修法（用戶選定 (a)）為本機 `.env` 設定，見 README，不改程式。
 
 ## 18. 第四十九回合：全面盤點（未知、疑慮、硬編碼、未實作）
 
@@ -474,8 +474,10 @@
 
 | # | 項目 | 證據與結果 |
 |---|---|---|
-| 18.1a | 遊戲內「選擇地圖」列表空白（17u） | 根因：C2S 282 被靜默吞掉，S2C 207 版本恆為 0。已由 `buildDynMapInfoSmartStream` 回 S2C 205，207 版本與 205 一致（`660fccd`）。e2e 85/0、check 396/0。**實機未驗證**，見 18.4a。 |
+| 18.1a | 遊戲內「選擇地圖」列表空白（17u） | 第一層根因（已修正前狀態）：C2S 282 被靜默吞掉，S2C 207 版本恆為 0。已由 `buildDynMapInfoSmartStream` 回 S2C 205，207 版本與 205 一致（`660fccd`）。e2e 85/0、check 396/0。**實機未驗證**，見 18.4a。 |
 | 18.1b | `buildS2C205DynMapInfo` 原登記為「伺服器不提供」 | 錯誤判斷，已移出 `unsent-builders` 並更新文件。 |
+| 18.1d | 列表仍為空（第二層根因：205 記錄的 +205／+213 為 0） | 客戶端 `sub_4DDD7B` 讀 u8 +205、`sub_4DDF5F` 讀 u8 +213；`sub_4DE664`／`sub_4DE6DB` 要求其非零，因此 205 即使送達也會濾掉全部地圖（與截圖一致：左側面板有 `Bonus01` 與縮圖路徑，列表為空）。修正：+205 = BMD 表頭 `maxPlayers`，+213 = BMD `teamMode`（`parseBmdMap` 現解析這兩欄；`getMapLobbyProfile`、`buildDynMapEntries`）。Fx.idx 319 張經 `readFxEntry` 解碼後皆為 `ver=1000`，`maxPlayers`∈{1,2,3,4,8}、`teamMode`∈{1,2,3,4}，全部在 1..255。BMD 無法讀取時退回 8／1 並記錄於 `warnAssetFallback`。測試：協定層新增「319 張皆非零」與 S2C 205/207 版本一致；變異（+205 寫 0）會 1 fail，已還原。e2e 85/0。**實機未驗證**，需用戶於 Windows 實機確認列表出現地圖。 |
+| 18.1e | 資產路徑相對 cwd | `loadFxIdxMaps`／`loadFxGameData` 預設 `"Fx.idx"`、`"Fx.idd"`，相對於程序工作目錄。`bun start` 會 `cd ..` 至根目錄，正常；若直接在 `server/` 內以其他方式啟動，會找不到資產並退回空表（會記錄 `[assets]` 警告）。未改為以原始碼位置解析，以免與其他 14 個資產的既有慣例不一致。 |
 | 18.1c | `CHANNEL_NO_LIMIT_MAX = 255` 的比較語意 | 反編譯 `CA.exe.c` L324351：`value > maxLevel` 才拒絕，上限含端點，因此 255 不擋任何合法值、250 會誤擋 251–255。註解已更正。被比較值是否為角色等級仍見 18.4e。 |
 | 18.1d | `bombId = (n & 0xffff) \|\| 1` 的 `\|\| 1` 回退（3 處） | 計數器純伺服器內部，循環 1..0xFFFF，不會再產生 0；回退只涵蓋初始零值。已加註解。 |
 | 18.1e | `shop.ts` `restrictDays`、`social.ts` `daysClamped` 的 `Math.min(255, …)` | 來源為 GM 指令或玩家檢舉的 u8 欄位，clamp 與 S2C 185 的 u8 寬度一致，屬協定限制（見 7.23），不是客戶端輸入的靜默改寫。 |
@@ -527,7 +529,7 @@
 
 ### 18.7 本回合驗證
 
-- `bun run check`（`server/`）：396 pass／0 fail。
+- `bun run check`（`server/`）：397 pass／0 fail（typecheck 通過）。
 - e2e（根目錄 `bun test server/tests/e2e.test.ts`）：85 pass／0 fail。
 - `cmp CA.exe.c references/decompilation/CA.exe.c`：一致。
 - Windows `bun start` 方案：沙箱實測三組設定（見 18.1f）。

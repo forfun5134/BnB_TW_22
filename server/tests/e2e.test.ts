@@ -8057,8 +8057,10 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       c1.send(PacketWriter.base(C2S_OP.CLIENT_SETTINGS_SYNC, 2).u32(0x0000_00a5));
       c1.send(PacketWriter.base(C2S_OP.LOBBY_CREATE_READY_ACK, 2));
       const r207 = new PacketReader((await c1.waitForOpcode(S2C_OP.CHANNEL_MODE_INFO)).payload, 3);
+      const fxMod = await import("../src/protocol/fxidx.ts");
+      const fxData = fxMod.loadFxGameData();
       const dynMaps = (await import("../src/protocol/smartstream.ts")).buildDynMapInfoSmartStream(
-        (await import("../src/protocol/fxidx.ts")).loadFxIdxMaps(),
+        fxMod.buildDynMapEntries(fxMod.loadFxIdxMaps(), fxData),
       );
       const dynVersion = (await import("../src/protocol/smartstream.ts")).smartStreamVersion(dynMaps);
       expect([r207.u16(), r207.u8(), r207.u32()]).toEqual([S2C_OP.CHANNEL_MODE_INFO, 0, dynVersion]);

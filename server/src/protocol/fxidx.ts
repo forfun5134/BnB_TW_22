@@ -63,6 +63,10 @@ export interface FxBmdMapData {
   rows: number;
   cols: number;
   spawnCount: number;
+  /** BMD header `maxPlayers` (ver >= 1000); 0 when the legacy header carries no value. */
+  maxPlayers: number;
+  /** BMD header `teamMode` (ver >= 1000); 0 when the legacy header carries no value. */
+  teamMode: number;
   /** Row-major tile kind (`0` = obstacle/passable, `1` = empty `block=-1`, `2` = destructible Box `category=2`) */
   tileMask: Uint8Array;
   overrides: Array<{ name: string; weight: number }>;
@@ -384,8 +388,12 @@ export function parseBmdMap(
   const ver = buf.readInt32LE(pos);
   pos += 4;
   let cols: number;
+  let maxPlayers = 0;
+  let teamMode = 0;
   if (ver >= 1000) {
-    pos += 8; // maxPlayers, teamMode
+    maxPlayers = buf.readInt32LE(pos);
+    teamMode = buf.readInt32LE(pos + 4);
+    pos += 8;
     cols = buf.readInt32LE(pos);
     pos += 4;
   } else {
@@ -466,7 +474,7 @@ export function parseBmdMap(
     fixedDrops.push({ name, col, row, chance });
   }
 
-  return { rows, cols, spawnCount, tileMask, overrides, rate, fixedDrops };
+  return { rows, cols, spawnCount, maxPlayers, teamMode, tileMask, overrides, rate, fixedDrops };
 }
 
 function parseBomberAttr(raw: Uint8Array): Map<string, FxBomberAttr> {
@@ -688,6 +696,36 @@ export function getMapBoardSize(
   if (!data) return null;
   const bmd = getBmdMap(data, mapName);
   return bmd ? { rows: bmd.rows, cols: bmd.cols } : null;
+}
+
+/** Lobby map-profile values for the S2C 205 record: BMD `maxPlayers` (1..255) and `teamMode` (1..255). */
+export interface FxMapLobbyProfile {
+  maxPlayers: number;
+  teamMode: number;
+}
+
+/**
+ * Lobby profile for a map. Falls back to 8 players / team mode 1 (the most frequent values in the shipped
+ * Fx.idx) when the `.bmd` is unavailable or the header value is outside the u8 range the client stores.
+ */
+export function getMapLobbyProfile(data: FxGameData | null | undefined, mapName: string): FxMapLobbyProfile {
+  const fallback: FxMapLobbyProfile = { maxPlayers: 8, teamMode: 1 };
+  if (!data) return fallback;
+  const bmd = getBmdMap(data, mapName);
+  if (!bmd) return fallback;
+  const inU8 = (v: number) => Number.isInteger(v) && v >= 1 && v <= 255;
+  return {
+    maxPlayers: inU8(bmd.maxPlayers) ? bmd.maxPlayers : fallback.maxPlayers,
+    teamMode: inU8(bmd.teamMode) ? bmd.teamMode : fallback.teamMode,
+  };
+}
+
+/** Builds the S2C 205 map table entries: id = index in `maps` (the mapId space used by `setMap`). */
+export function buildDynMapEntries(
+  maps: readonly string[],
+  data: FxGameData | null | undefined,
+): Array<{ name: string; maxPlayers: number; teamMode: number }> {
+  return maps.map((name) => ({ name, ...getMapLobbyProfile(data, name) }));
 }
 
 /** Return the `.bmd` player spawn point count (`2`, `4`, `6`, or `8`, defaulting to `8` if unavailable). */
