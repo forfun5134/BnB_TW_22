@@ -623,12 +623,19 @@ export function buildS2C75UserRefreshTrigger(entries: Array<{ id: number; val: s
  */
 /**
  * CA.exe `sub_4B945F`: `u32 version`; only when it equals the client's table value does the client read `u8 flag`
- * (`sub_5D3E91`), and a non-zero flag is followed by a SmartStream (`sub_697660`). This builder does not encode that
- * SmartStream, so a non-zero flag is refused instead of emitting a packet the client would misparse.
+ * (`sub_5D3E91`, which reads the flag byte via `sub_6974B0`). A non-zero flag is followed by a SmartStream
+ * (`sub_697660`). The caller must supply that SmartStream as `smartBlob`; a non-zero flag without it is refused, so
+ * the builder never emits a packet the client would misparse.
  */
-export function buildS2C76ChannelVersionCheck(version: number, matchedFlag?: number): PacketWriter {
+export function buildS2C76ChannelVersionCheck(version: number, matchedFlag?: number, smartBlob?: Uint8Array): PacketWriter {
   if (matchedFlag !== undefined && matchedFlag !== 0) {
-    throw new RangeError("S2C 76 matchedFlag != 0 requires a SmartStream payload (not implemented)");
+    if (!smartBlob) {
+      throw new RangeError("S2C 76 matchedFlag != 0 requires a SmartStream payload (smartBlob)");
+    }
+    return PacketWriter.base(S2C_OP.CHANNEL_VERSION_CHECK)
+      .u32(version >>> 0)
+      .u8(matchedFlag & 0xff)
+      .smartStream(smartBlob);
   }
   const w = PacketWriter.base(S2C_OP.CHANNEL_VERSION_CHECK).u32(version >>> 0);
   if (matchedFlag !== undefined) {

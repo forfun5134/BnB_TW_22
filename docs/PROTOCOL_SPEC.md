@@ -472,7 +472,7 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`66`** | `sub_4A51B5` | 好友 / 公會成員分頁名單 (`CLobbyStage` `LB_Bt_Guild`，每頁上限 11 筆)：`u16 page_offset, u8 cnt`, `cnt * UserSimpleInfo(sub_4A4FBD)` |
 | **`69`** | `sub_4A5114` | 全部線上玩家分頁名單 (`CLobbyStage` `LB_Bt_All`，每頁上限 11 筆)：`u16 page_offset, u8 cnt`, `cnt * UserSimpleInfo(sub_4A4FBD)` |
 | **`75`** | `sub_4B94A6` | 觸發 `CUser` 刷新（`u32 cnt, cnt*[u32, str]`，並送 `C2S 9` & `83`） |
-| **`76`** | `sub_4B945F` | `u32 check_val`（驗證 `channel2_??.ssd` 版本同步）；**版本相符時**再讀 `u8 flag`（`sub_5D3E91`），flag≠0 才讀 SmartStream。`buildS2C76ChannelVersionCheck(v, matchedFlag?)`：不傳 flag = 不相符路徑（僅 u32）；`flag=0` = 相符路徑（u32 + u8 0）；`flag≠0` 需 SmartStream，builder 拒絕（`RangeError`）。由 `tests/s2c-76.test.ts` 守門 |
+| **`76`** | `sub_4B945F` | `u32 check_val`（驗證 `channel2_??.ssd` 版本同步）；**版本相符時**再讀 `u8 flag`（`sub_5D3E91`），flag≠0 才讀 SmartStream。`buildS2C76ChannelVersionCheck(v, matchedFlag?)`：不傳 flag = 不相符路徑（僅 u32）；`flag=0` = 相符路徑（u32 + u8 0）；`flag≠0` 後接 `smartStream(smartBlob)`（`u32 len` + bytes，與其他 S2C SmartStream 相同編碼）；builder 於未提供 `smartBlob` 時拒絕（`RangeError`）。生產端不送出（觸發未證實）。由 `tests/s2c-76.test.ts` 守門 |
 | **`78`** | `sub_4B990D` -> `sub_5935DC` | `u32 cnt`, `cnt * [ u8 flag, u32 val, str name ]` |
 | **`89`** | `sub_4B992F` | `u8 local_slot, u32 vip_hours` (`sub_5ED327`) |
 | **`99`** | `sub_4B9D81` | `u16 code`（`11` -> 觸發 `C2S 78` 離開房間/程式） |

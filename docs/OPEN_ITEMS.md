@@ -324,3 +324,17 @@
 - `CA.exe.c` 在工作樹中為刪除狀態（已追蹤），`references/` 未追蹤。兩者皆未還原、未提交。
 - 反編譯核對工具（`scripts/native-layouts/`）依賴未追蹤的 `references/`；新 clone 無法重現。
 
+
+## 12. 第四十一回合交叉盤點（指向整合文件）
+
+完整盤點、機械掃描基線與決定清單見 `docs/UNKNOWNS_CROSSCHECK.md`；可重現計數見 `scripts/audit/scan_unknowns.py`。本節只記錄對上文狀態的變更：
+
+| # | 變更 | 依據 |
+|---|---|---|
+| 12.1 | **S2C 76 flag≠0 已實作（builder）**：提供 `smartBlob` 時編碼 `u8 flag` + SmartStream；生產端仍不送出（觸發未證實）。原「builder 未實作」之敘述已更正 | `sub_5D3E91`、`sub_6974B0`、`sub_697660`（`CA.exe.c` L422278、L596384、L596527）；`tests/s2c-76.test.ts` 3/3 |
+| 12.2 | §4.1 Bun TCP backlog：安裝的 `bun-types` 1.4.5 中無 `backlog`（0 次），**型別層已證實**；運行時未實測 | `node_modules/bun-types` 搜尋 |
+| 12.3 | §10.4 文字上限：反編譯中無 `SetLimitText`／`LimitText`／`EM_SETLIMITTEXT`；`0xC5` 為 UI 模板 ID，非上限值。**來源仍未找到** | `CA.exe.c` 搜尋 |
+| 12.4 | §9 未呼叫的 `buildS2C*` 為 58 個構造器，對應 **60 個 opcode**（228／229／230 共用 `buildS2C228ChatNotice`） | `tests/unsent-builders.test.ts`；`docs/PACKET_CATALOG.md` |
+| 12.5 | `PROTOCOL_SPEC.md` §5 行 468 的 S2C 55「NOP」引用 `L171347`，該行不屬於分派，**引用失效，未證實** | `CA.exe.c` L171347 所在函式 |
+| 12.6 | `OPEN_ITEMS` §11.2 的寬鬆讀取（51）與文字截斷（54）計數不可重現；以 `scripts/audit/scan_unknowns.py` 為準（LENIENT_TAIL 43、TEXT_SLICE 64） | 固定正規式重算 |
+| 12.7 | `CA.exe.c` 為已追蹤檔，工作樹中被刪除（` D`），待使用者決定還原或正式刪除 | `git ls-files`、`git status` |
