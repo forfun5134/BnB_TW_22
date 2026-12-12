@@ -1098,6 +1098,45 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     }
   });
 
+  test("C2S 81 and C2S 306 drop non-native payloads without side effects, then accept the native form", async () => {
+    const suffix = Date.now();
+    const acct = server.store.createAccountWithCharacter(`nativeNeg${suffix}`, "pw", "Native Neg");
+    const partnerAcct = server.store.createAccountWithCharacter(`nativeNegP${suffix}`, "pw", "Native Partner");
+    const ch = acct.characters[0]!;
+    const partnerCh = partnerAcct.characters[0]!;
+    server.store.setCouple(ch.sn, partnerCh.sn, 1);
+    const { client } = await enterChannelClient(server.ports.gamePort, [{ charId: ch.char_id, charSn: ch.sn }]);
+    await Bun.sleep(20);
+    client.drainQueue();
+
+    // C2S 306 COUPLE_DIVORCE is exactly one u8 (CA.exe 005BA899). Short, empty, and trailing-byte forms are dropped.
+    client.send(PacketWriter.base(C2S_OP.COUPLE_DIVORCE, 2));
+    client.send(PacketWriter.base(C2S_OP.COUPLE_DIVORCE, 2).u8(0).u8(0));
+    client.send(PacketWriter.base(C2S_OP.COUPLE_DIVORCE, 2).u8(0).u32(0));
+    await Bun.sleep(150);
+    expect(client.drainQueue().filter((f) => f.opcode === S2C_OP.COUPLE_DIVORCE_NOTICE)).toEqual([]);
+    expect(server.store.getCouple(ch.sn)?.partner_char_id).toBe(partnerCh.char_id);
+
+    client.send(PacketWriter.base(C2S_OP.COUPLE_DIVORCE, 2).u8(0));
+    await client.waitForOpcode(S2C_OP.COUPLE_DIVORCE_NOTICE);
+    expect(server.store.getCouple(ch.sn)).toBeNull();
+
+    // C2S 81 CREATE_PRACTICE_ROOM is `u8 count` followed by exactly `count` u8 slot codes (CA.exe 004CCCE2).
+    // Count larger than the bytes present, trailing bytes after one slot code, and an empty payload are all dropped.
+    client.drainQueue();
+    client.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(2).u8(1));
+    client.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(0).u32(0));
+    client.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2));
+    await Bun.sleep(150);
+    expect(client.drainQueue().filter((f) => f.opcode === S2C_OP.PRACTICE_ROOM_RESULT)).toEqual([]);
+
+    client.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(0));
+    const s88 = await client.waitForOpcode(S2C_OP.PRACTICE_ROOM_RESULT);
+    const r88 = new PacketReader(s88.payload, 3);
+    expect([r88.u16(), r88.u8()]).toEqual([S2C_OP.PRACTICE_ROOM_RESULT, 0]);
+    client.close();
+  });
+
   test("Exchange and couple requests expire and are cleared when the proposer disconnects", async () => {
     const suffix = Date.now();
     const exchangeA = server.store.createAccountWithCharacter(`socialExA${suffix}`, "pw", "Exchange A");

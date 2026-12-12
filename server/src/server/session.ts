@@ -49,8 +49,13 @@ export function getSessionIndexGeneration(): number {
   return sessionIndexGeneration;
 }
 
+/**
+ * Canonical remote address string for per-IP caps, audit rows, and the IP echoed in S2C greetings.
+ * A socket with no remote address (already closed) yields "" rather than being attributed to loopback:
+ * "127.0.0.1" would merge unknown peers with real local clients under one per-IP cap.
+ */
 export function normalizeRemoteIp(rawAddr: string | undefined): string {
-  if (!rawAddr) return "127.0.0.1";
+  if (!rawAddr) return "";
   if (rawAddr.startsWith("::ffff:")) return rawAddr.slice(7);
   if (rawAddr === "::1") return "127.0.0.1";
   return rawAddr;
