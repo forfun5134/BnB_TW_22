@@ -419,8 +419,11 @@ export function handleGamePacket(
           rm.mode === ROOM_MODE.STAGE_CLEAR &&
           (r.remaining === 5 || (subType === GAME_EVENT_SUB_OP.RESCUE_TEAMMATE && r.remaining === 6)))
       ) {
-        const gx = r.remaining >= 2 ? r.u16() : 0;
-        const gy = r.remaining >= 2 ? r.u16() : 0;
+        // RESCUE_COIN is admitted by subType alone, so it needs x/y plus its three fixed bytes (7 after the action).
+        // TEAMMATE/BUBBLE are admitted only at remaining 5 or 6, so the same reads are always in range for them.
+        if (subType === GAME_EVENT_SUB_OP.RESCUE_COIN && r.remaining < 7) return true;
+        const gx = r.u16();
+        const gy = r.u16();
         let targetSlot = roomSlot;
         let rescuerSlot = roomSlot;
         let itemId = 0;
@@ -430,49 +433,39 @@ export function handleGamePacket(
         let isNativeStageClearTouch = false;
         if (subType === GAME_EVENT_SUB_OP.RESCUE_COIN) {
           normalizeRescueCoinS2C = true;
-          if (r.remaining >= 8) {
-            // Real CA.exe paid `C2S 113 0xF0`: freeUsed=0 and cashConsumed=1; reject contradictory claims.
-            const freeUsed = r.u8();
-            r.u8(); // itemKind
-            const cashConsumed = r.u8();
-            const rawItemId = r.u32();
-            const charIdx = r.u8();
-            if (freeUsed !== 0 || cashConsumed !== 1 || rawItemId === 0) {
+          // Native sender CA.exe 0044EB32 (sub_44EB32): after the action byte and x/y it writes
+          //   u8 freeUsed (n7), u8 target (a2), u8 cashFlag (= 1 - freeUsed).
+          // FREE (freeUsed=1, cashFlag=0): nothing follows; exactly 3 bytes after x/y.
+          // CASH (freeUsed=0, cashFlag=1): u32 itemId, u8 charIdx, then either one 0xFF (no string) or a non-empty str.
+          // Any other shape is rejected whole, before any side effect. The target byte is the dead teammate's slot and
+          // must name an occupied slot.
+          const freeUsed = r.u8();
+          const rawTarget = r.u8();
+          const cashFlag = r.u8();
+          if (rawTarget >= rm.slots.length || rm.slots[rawTarget]?.charSn == null) {
+            malformedRescueCoin = true;
+          } else {
+            targetSlot = rawTarget;
+          }
+          if (malformedRescueCoin) {
+            // rejected below
+          } else if (freeUsed === 1 && cashFlag === 0) {
+            if (r.remaining !== 0) malformedRescueCoin = true;
+          } else if (freeUsed === 0 && cashFlag === 1) {
+            if (r.remaining < 5) {
               malformedRescueCoin = true;
             } else {
-              itemId = rawItemId;
-            }
-            if (charIdx !== 0xff) {
-              if (r.remaining < 2) {
-                malformedRescueCoin = true;
+              const rawItemId = r.u32();
+              if (rawItemId === 0) malformedRescueCoin = true;
+              else itemId = rawItemId;
+              r.u8(); // charIdx
+              if (r.remaining === 1) {
+                if (r.u8() !== 0xff) malformedRescueCoin = true;
               } else {
-                const charIdLength = r.u16();
-                if (charIdLength > r.remaining) malformedRescueCoin = true;
-                else r.skip(charIdLength);
+                const tail = r.tryStr();
+                if (tail === null || tail === "" || r.remaining !== 0) malformedRescueCoin = true;
               }
             }
-          } else if (r.remaining === 7) {
-            const rawTarget = r.u8();
-            r.u8(); // compatibility item-kind byte
-            const consumeFlag = r.u8();
-            const rawItemId = r.u32();
-            // Native C2S 113 layout `u8 action, u16 x, u16 y, u8, u8, u8, u32` (CA.exe 0044E498, 00508BE0, 0051D02B):
-            // after action and coordinates, `{ targetSlot, itemKind, consumeFlag=1, u32 itemId }`.
-            if (consumeFlag !== 1 || rawItemId === 0) malformedRescueCoin = true;
-            if (rawTarget < rm.slots.length && rm.slots[rawTarget]?.charSn !== null) targetSlot = rawTarget;
-            itemId = rawItemId;
-          } else if (r.remaining >= 3 && r.remaining <= 4) {
-            // Real CA.exe free rescue: `{ freeUsed=1, itemKind, cashConsumed=0[, charIdx] }`.
-            const freeUsed = r.u8();
-            r.u8(); // itemKind
-            const cashConsumed = r.u8();
-            if (freeUsed !== 1 || cashConsumed !== 0) malformedRescueCoin = true;
-            if (r.remaining === 1) r.u8(); // optional charIdx
-          } else if (r.remaining === 5) {
-            const consumeFlag = r.u8();
-            const rawItemId = r.u32();
-            if (consumeFlag !== 1 || rawItemId === 0) malformedRescueCoin = true;
-            itemId = rawItemId;
           } else {
             malformedRescueCoin = true;
           }

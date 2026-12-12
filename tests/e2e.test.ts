@@ -7683,10 +7683,12 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .u8((GAME_EVENT_SUB_OP.RESCUE_COIN << 4) | 0)
           .u16(5)
           .u16(6)
-          .u8(1)
           .u8(0)
           .u8(1)
-          .u32(3001),
+          .u8(1)
+          .u32(3001)
+          .u8(0)
+          .u8(0xff),
       );
       const r160Coin = new PacketReader((await c1.waitForOpcode(S2C_OP.STAGE_CLEAR_STATE_160)).payload, 3);
       expect([r160Coin.u16(), r160Coin.u8(), r160Coin.u8()]).toEqual([S2C_OP.STAGE_CLEAR_STATE_160, 1, 1]);
@@ -7705,10 +7707,12 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
             .u8((GAME_EVENT_SUB_OP.RESCUE_COIN << 4) | 0)
             .u16(7)
             .u16(8)
-            .u8(1)
             .u8(0)
+            .u8(1)
             .u8(consumeFlag)
-            .u32(itemId),
+            .u32(itemId)
+            .u8(0)
+            .u8(0xff),
         );
         await Bun.sleep(20);
         const rejectedFrames = [...c1.drainQueue(), ...c2.drainQueue()];
@@ -10090,10 +10094,12 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .u8((GAME_EVENT_SUB_OP.RESCUE_COIN << 4) | 1)
           .u16(5)
           .u16(6)
-          .u8(2)
           .u8(0)
+          .u8(2)
           .u8(1)
-          .u32(3001),
+          .u32(3001)
+          .u8(0)
+          .u8(0xff),
       );
       await cAlly.waitForOpcode(S2C_OP.STAGE_CLEAR_STATE_160);
       expect(server.store.getInventory(h1.sn).find((i) => i.item_id === 3001)!.qty).toBe(2);
@@ -10422,10 +10428,12 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .u8((GAME_EVENT_SUB_OP.RESCUE_COIN << 4) | 0)
           .u16(55)
           .u16(66)
-          .u8(1)
           .u8(0)
           .u8(1)
-          .u32(3001),
+          .u8(1)
+          .u32(3001)
+          .u8(0)
+          .u8(0xff),
       );
       const r144Coin = new PacketReader((await cAlly.waitForOpcode(S2C_OP.GAME_PLAYER_EVENT)).payload, 3);
       expect([
