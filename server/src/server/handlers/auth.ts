@@ -2,6 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ipv4ToUint32, ipv4ToUint32Net, normalizeC2S5ChannelType, resolveChannelEntries } from "../../config.ts";
 import type { AccountRow, CharacterRow } from "../../db/store.ts";
 import { SOCKET_CONSTANTS } from "../../protocol/cipher.ts";
+import { traceShop } from "../shop-trace.ts";
 import { buildGuildIconI16 } from "../../protocol/guildicon.ts";
 import {
   AUTH_FLAG_MASK,
@@ -1240,10 +1241,15 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
       if (arg === STAGE_TRANSITION_TARGET.DEDICATED_SHOP_DEFAULT || arg === STAGE_TRANSITION_TARGET.SHOP) {
         session.pendingShopExit = false;
         if (!session.account || !session.activeChar || !rt.canEnterShop(session)) {
+          traceShop(
+            session,
+            `C2S 37 arg=${arg} denied: account=${session.account ? 1 : 0} activeChar=${session.activeChar ? 1 : 0} canEnterShop=${session.account && session.activeChar ? (rt.canEnterShop(session) ? 1 : 0) : 0} stage=${session.stage} -> S2C 48 ok=0`,
+          );
           session.sendPacket(buildS2C48ShopRedirect(false, 0, 0, 0));
           return true;
         }
         if (rt.ctx.config.singleServerShopMode) {
+          traceShop(session, `C2S 37 arg=${arg} single-server mode -> S2C 261(1)`);
           session.sendPacket(buildS2C261LobbySync(1));
         } else {
           const shopToken = rt.issueToken(
@@ -1256,6 +1262,10 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
             session.channelEntryIndex ?? undefined,
           );
           const ports = rt.ctx.getPortInfo();
+          traceShop(
+            session,
+            `C2S 37 arg=${arg} separate-shop mode -> S2C 48 ok=1 publicIp=${rt.ctx.config.publicIp} shopPort=${ports.shopPort} (ticket issued, value not logged)`,
+          );
           session.sendPacket(
             buildS2C48ShopRedirect(true, shopToken, ipv4ToUint32(rt.ctx.config.publicIp), ports.shopPort),
           );

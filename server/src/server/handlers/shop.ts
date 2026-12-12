@@ -27,6 +27,7 @@ import {
 } from "../../protocol/opcodes.ts";
 import { type PacketReader, PacketWriter } from "../../protocol/packet.ts";
 import { smartStreamVersion } from "../../protocol/smartstream.ts";
+import { traceShop } from "../shop-trace.ts";
 import {
   buildS2C16ShopEnter,
   buildS2C17ForceDisconnect,
@@ -245,6 +246,7 @@ function handleShopAuth(rt: RouterRuntime, session: ClientSession, r: PacketRead
   r.u8(); // mode
   const declaredCount = r.u8();
   if (declaredCount > MAX_SHOP_AUTH_CHARS) {
+    traceShop(session, `C2S 38 dropped: count=${declaredCount} > max -> S2C 19 u8=1`);
     session.sendPacket(PacketWriter.base(S2C_OP.CHARACTER_INFO_SYNC).u8(1));
     return;
   }
@@ -254,10 +256,16 @@ function handleShopAuth(rt: RouterRuntime, session: ClientSession, r: PacketRead
   const entries: Array<{ id: string; sn: number }> = [];
   for (let i = 0; i < cnt; i++) {
     const id = r.tryStr();
-    if (id === null || r.remaining < 4) return;
+    if (id === null || r.remaining < 4) {
+      traceShop(session, `C2S 38 dropped silently: malformed entry ${i + 1}/${cnt} (no reply sent)`);
+      return;
+    }
     entries.push({ id, sn: r.u32() });
   }
-  if (r.remaining !== 5) return;
+  if (r.remaining !== 5) {
+    traceShop(session, `C2S 38 dropped silently: trailer remaining=${r.remaining}, expected 5 (no reply sent)`);
+    return;
+  }
   const localSlot = r.u8();
   const token = r.u32();
 
@@ -269,9 +277,14 @@ function handleShopAuth(rt: RouterRuntime, session: ClientSession, r: PacketRead
     (session.role === "shop" && token === 0) ||
     (session.role === "channel" && (token !== 0 || !rt.canEnterShop(session)))
   ) {
+    traceShop(
+      session,
+      `C2S 38 rejected: role=${session.role} token=${token === 0 ? "0" : "nonzero"} canEnterShop=${session.role === "channel" ? (rt.canEnterShop(session) ? 1 : 0) : "n/a"} -> S2C 19 u8=1`,
+    );
     session.sendPacket(PacketWriter.base(S2C_OP.CHARACTER_INFO_SYNC).u8(1));
     return;
   }
+  traceShop(session, `C2S 38 parsed: role=${session.role} token=${token === 0 ? "0" : "nonzero"} entries=${entries.length} localSlot=${localSlot}`);
 
   const primary = entries[0] ?? { id: "", sn: 0 };
   let tokAllowedSns: Set<number> | null = null;
@@ -286,6 +299,7 @@ function handleShopAuth(rt: RouterRuntime, session: ClientSession, r: PacketRead
     }
     const tok = rt.consumeValidToken(token, "shop", session.remoteIp);
     if (!tok) {
+      traceShop(session, "C2S 38 ticket rejected (unknown, expired, consumed, wrong purpose, or IP mismatch) -> S2C 19 u8=1");
       if (session.role === "shop") {
         rt.allowRateLimitedAction(tokenFailureKey, rt.ctx.config.rateLimits.shopTokenFailurePerIp, rt.ctx.config.rateLimitWindows.shopTokenWindowMs);
       }
@@ -295,6 +309,7 @@ function handleShopAuth(rt: RouterRuntime, session: ClientSession, r: PacketRead
     const tokChar = rt.ctx.store.getCharacterBySn(tok.charSn);
     const tokAcc = rt.ctx.store.getAccountById(tok.accountId);
     if (!tokChar || !tokAcc) {
+      traceShop(session, "C2S 38 ticket valid but character/account missing -> S2C 19 u8=1");
       session.sendPacket(PacketWriter.base(S2C_OP.CHARACTER_INFO_SYNC).u8(1));
       return;
     }
@@ -1626,12 +1641,20 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
 
     case C2S_OP.SINGLE_SERVER_ENTER_SHOP: {
       // Native sender (C2S 316, CA.exe sub_529AFB branch A) writes exactly one u8.
-      if (r.remaining !== 1) return true;
+      if (r.remaining !== 1) {
+        traceShop(session, `C2S 316 dropped silently: remaining=${r.remaining}, expected 1 (no reply sent)`);
+        return true;
+      }
       const localSlot = r.u8();
       if (!rt.ctx.config.singleServerShopMode || !rt.canEnterShop(session) || !session.localChars[localSlot]) {
+        traceShop(
+          session,
+          `C2S 316 slot=${localSlot} denied: singleServerShopMode=${rt.ctx.config.singleServerShopMode ? 1 : 0} canEnterShop=${rt.canEnterShop(session) ? 1 : 0} localChar=${session.localChars[localSlot] ? 1 : 0} -> S2C 261(0)`,
+        );
         session.sendPacket(buildS2C261LobbySync(0));
         return true;
       }
+      traceShop(session, `C2S 316 slot=${localSlot} accepted -> S2C 261(1)`);
       session.activeSlot = localSlot;
       session.inShop = true;
       session.sendPacket(buildS2C261LobbySync(1));

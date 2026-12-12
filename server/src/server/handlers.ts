@@ -7,6 +7,7 @@ import { handleLobbyPacket } from "./handlers/lobby.ts";
 import { handleShopPacket } from "./handlers/shop.ts";
 import { handleSocialPacket } from "./handlers/social.ts";
 import type { ClientSession } from "./session.ts";
+import { SHOP_TRACE_OPS, traceShop } from "./shop-trace.ts";
 
 export type { ServerRouterContext } from "./handlers/context.ts";
 
@@ -59,6 +60,13 @@ export class PacketRouter {
     const r = new PacketReader(frame.payload, frame.degree);
     const op = r.u16();
 
+    if (SHOP_TRACE_OPS.has(op)) {
+      traceShop(
+        session,
+        `recv ${formatC2SOp(op)} len=${frame.payload.length} stage=${session.stage} account=${session.account ? 1 : 0} activeChar=${session.activeChar ? 1 : 0}`,
+      );
+    }
+
     try {
       if (handleAuthPacket(this.rt, session, op, r)) return true;
       if (
@@ -72,6 +80,7 @@ export class PacketRouter {
       if (handleSocialPacket(this.rt, session, op, r)) return true;
       if (handleShopPacket(this.rt, session, op, r)) return true;
       if (handleGamePacket(this.rt, session, op, r, frame)) return true;
+      if (SHOP_TRACE_OPS.has(op)) traceShop(session, `unhandled ${formatC2SOp(op)} (no handler accepted it)`);
       return false;
     } catch (err) {
       if (err instanceof PacketTruncatedError) {

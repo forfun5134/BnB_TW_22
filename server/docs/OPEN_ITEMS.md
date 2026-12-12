@@ -579,3 +579,38 @@
 - `bun test server/tests/protocol.test.ts`（根目錄）：93 pass／0 fail。
 - 變異（皆已還原並以 cmp 確認）：71 恢復為密語開關 → Pass-18 1 fail；交換 selIdx 作為人數 → 1 fail。
 
+
+## 20. 第五十一回合：商城無法進入（診斷，待用戶確認，未修改行為）
+
+**症狀**：用戶回報「商城無法進入」。未提供錯誤訊息、停止步驟、單機／多機、`BNB_PUBLIC_IP` 與 `BNB_SINGLE_SHOP` 設定、啟動 log。**尚未實機重現，未找到已證實的根因。**
+
+**已證實（反編譯 `CA.exe.c`，唯讀）**：
+- S2C 263 的 u8 旗標寫入 `dword_929D6C+228`（L180362，分派點 `sub_4C86A2` 所在函式，L180340 起）。
+- `sub_529AFB`（L269441）：`+228 != 0` → 送 C2S 316（頻道內原地進入商城）；`+228 == 0` → 送 C2S 37（arg 11）→ 等 S2C 48 → 連 Shop TCP。
+- S2C 48 讀取（`sub_529E8D`）：u8 ok, u8 flag, u32 srvKey（讀後丟棄）, u32 ip, u16 port。
+- `sub_529AFB` 在 `+228==0` 分支開頭有守衛（L269441 起）：若 `sub_5A9F9E(dword_929D6C)`（即 `dword_929D6C+104` 指向的物件）非零且其 `+28` 非零，則呼叫 `sub_589DB9` 送 **C2S 269 `u8 0`**（`SHOP_OPEN_OR_TAB_READY`）並 return 0，**不送 C2S 37**。
+- 伺服器對 C2S 269 只回 **S2C 198**（現金餘額，`shop.ts` L1487–1490），不回 S2C 261 或 48。因此若守衛被觸發，客戶端不會進入任何商城流程，畫面上表現為「點了沒反應」。這與用戶回報的症狀相符（單機、預設設定、點擊後完全無反應）。
+- **未證實**：`+104` 物件的 `+28` 何時為非零（未辨識寫入者）。守衛是否被觸發，尚無證據。
+
+**未證實（推論，需實機或更多反編譯證據）**：
+- C2S 38 的 token 取自 `dword_92AAF4+8`（`sub_5B988A` 附近）。`dword_92AAF4` 為 guessed-type 全域變數，與 QMARK 串流的關聯未證實；其值與 S2C 48 ticket 的關係亦未證實。
+- `L169200–169232` 區段（`CCreditStage` 處理函式內）與 C2S 38 token 來源未定案。
+- 由上述推論：在 `BNB_SINGLE_SHOP=false`（預設）時，原生客戶端可能無法提交 Shop TCP ticket。這**尚未證實**。
+
+**候選方案（未套用，須用戶確認）**：將 `BNB_SINGLE_SHOP` 預設改為 `true`（原生客戶端走 C2S 316 / S2C 261 路徑，伺服器 e2e 已覆蓋此流程）。此為行為變更，且會影響 `protocol.test.ts` 預設斷言與 `e2e.test.ts` Pass 45、`protocol.test.ts` TOKEN_TTL 測試（需顯式 `singleServerShopMode: false`）。未經實機重現，不套用。
+
+**需要用戶提供的證據**：
+1. 實際錯誤訊息或停在哪一步（例如進入商城按鈕無反應、出現哪個對話框、是否出現 S2C 261／48）。
+2. 單機或多機；`BNB_PUBLIC_IP`、`BNB_SINGLE_SHOP`、`BNB_SHOP_PORT` 的實際設定。
+3. 伺服器啟動 log 與商城操作時的伺服器 log（尤其 `[session:*/shop]` 與 token 相關拒絕訊息）。
+
+**觀察（與商城無直接關係，未證實）**：診斷 log 中 game TCP 埠收到 `GET ` 前綴並觸發 rolling key mismatch（疑為 HTTP 探測）。
+
+**診斷 log（已加入，非行為變更）**：`server/src/server/shop-trace.ts`。伺服器每次收到 C2S 37／38／269／316／317 都會印出 `[shop:<session>/<role>] recv …`；各分支（C2S 37 的拒絕／單服／多服、C2S 38 的靜默丟棄與拒絕、C2S 316 的接受與拒絕）亦會印出結果。log 不含 ticket、token、密碼。
+
+判讀方式（請用戶在伺服器運行時重現一次，並貼出 `[shop:` 開頭的行）：
+- **沒有任何 `[shop:` 行**：客戶端未送出商城封包，問題在客戶端前段（按鈕、狀態或 `sub_529AFB` 守衛），例如只出現 C2S 269 的守衛路徑時，log 只會顯示 `recv SHOP_OPEN_OR_TAB_READY(269)`。
+- **只有 `recv SHOP_OPEN_OR_TAB_READY(269)`**：守衛分支被觸發（見上文），下一步追 `+104` 物件 `+28` 的寫入點。
+- **`recv STAGE_TRANSITION_REQUEST(37)` 後出現 `denied`**：列出 account／activeChar／canEnterShop／stage，可直接判斷拒絕條件。
+- **出現 `separate-shop mode -> S2C 48 ok=1`**：伺服器已回應；若客戶端仍無反應，問題在 S2C 48 之後的 Shop TCP 連線或 ticket 提交，需對照 `shop:<session>/shop` 的 `C2S 38` 行。
+- **`C2S 38 dropped silently`**：伺服器未回覆的情況，最可能是尾段長度與原生布局不符，需比對 remaining 數值。
