@@ -7610,7 +7610,12 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         C2S_OP.USER_MARKET_CANCEL_LISTING,
         C2S_OP.USER_MARKET_CLAIM_ITEM,
       ]) {
-        c1.send(PacketWriter.base(op, 2).u32(99));
+        // CATEGORY_FILTER uses its native exact layout `u8 u8 u16 u8` (sub_570B4D); the others take `u32`.
+        const body =
+          op === C2S_OP.USER_MARKET_CATEGORY_FILTER
+            ? PacketWriter.base(op, 2).u8(0).u8(0).u16(0).u8(0)
+            : PacketWriter.base(op, 2).u32(99);
+        c1.send(body);
         const r269 = new PacketReader((await c1.waitForOpcode(S2C_OP.USER_MARKET_STATUS)).payload, 3);
         expect([r269.u16(), r269.u8()]).toEqual([S2C_OP.USER_MARKET_STATUS, 0]);
       }

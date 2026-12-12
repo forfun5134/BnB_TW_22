@@ -14,8 +14,8 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 
 CATEGORIES = [
     # (id, description, regex, directories)
-    ("LENIENT_TAIL", "optional tail read with silent default: `remaining >= N ? read : default`",
-     r"remaining\s*>=?\s*\d+\s*\?", ["server/src/server/handlers"]),
+    ("LENIENT_TAIL", "optional tail read with silent default: `remaining >= N ? read : default` or `if (r.remaining >= N) read`",
+     r"remaining\s*>=?\s*[0-9]+", ["server/src/server/handlers"]),
     ("TEXT_SLICE", "text truncation `.slice(0, N)` (client UI limit unverified)",
      r"\.slice\(0,\s*[^)]*\)", ["server/src/server", "server/src/db"]),
     ("OR_ONE_FALLBACK", "`|| 1` fallback that may hide a client-sent 0",

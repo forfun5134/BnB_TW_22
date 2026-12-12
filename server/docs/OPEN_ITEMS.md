@@ -738,3 +738,76 @@
 
 **已知重複顯示名**（資料本身即如此，非上架錯誤）：Kart 55／56，CoinBronze 58／68，CoinSilver 59／69，CoinGold 60／70，CoinPocketSilver 62／71，CoinPocketGold 63／72，CoinPocket 64／65。
 
+
+## 24. 第五十一回合：全面盤點（機械掃描修正、文件更正、尾端讀取收緊）
+
+**起點**：`c93b68a`。本節以 `scripts/audit/scan_unknowns.py --list` 重跑為基線，所有計數以腳本為準。
+
+### 24.1 掃描器修正（先前的計數失真）
+
+- `LENIENT_TAIL` 的正規式只匹配三元式 `remaining >= N ? …`，漏掉實際程式中的 `if (r.remaining >= N) …`。結果基線顯示 0，實為 **47**。已修正為同時匹配兩種寫法。
+- 因此 §11.2 與 `UNKNOWNS_CROSSCHECK.md` §1 的「43」與掃描器的「0」都不可作為依據；以修正後的腳本為準。
+
+### 24.2 文件更正（已核對）
+
+- `UNKNOWNS_CROSSCHECK.md` C2（S2C 55「0 bytes NOP」）與 C3（§5.5 `104..130,267`、§5.6 `261,270..280`）：**目前 `PROTOCOL_SPEC.md` 已修正**（§5.5 明列 S2C 55 為未證實；§5.6 註明 270–280 等在 `S2C_OP` 無定義，僅為 C2S 側或客戶端讀取器）。舊文件的 C2、C3 為過時記錄。
+- 以 `S2C_OP` 與 `PROTOCOL_SPEC.md` §5 比對：文件有、枚舉無者僅 S2C 55（已標未證實）；枚舉有、§5 表格未以獨立列列出者為 131、178、179、266（實際分別見 §5.2–5.5 的 `CEvent2004Component`、`CBulaComponent`、`STAGE_CLEAR_COMPLETE_PROMPT` 等列，屬格式差異，非缺漏）。
+
+### 24.3 本回合收緊（尾端讀取改為原生精確長度）
+
+每個 opcode 的布局依據為 `CA.exe.c` 中**唯一**的送出函式（以 `//----- (地址)` 定位，逐一讀取 `CSendPacket` 寫入序列）：
+
+| C2S | 名稱 | 送出函式 | 原生布局（已讀取） | handler 改為 |
+|---:|---|---|---|---|
+| 315 | MAGIC_BASKET_QUERY_ITEM | `sub_5BF4F8` | `u32 u8` | 精確 5 |
+| 321 | USER_MARKET_ENTER | `sub_5723F6` | `u8 u8` | 精確 2 |
+| 323 | CHECK_USER_MARKET_AVAILABLE | `sub_4BAC7B` | `u8 u8` | 精確 2 |
+| 324 | USER_MARKET_LEAVE | `sub_5722B3` | `u8` | 精確 1 |
+| 325 | USER_MARKET_CATEGORY_FILTER | `sub_570B4D` | `u8 u8 u16 u8` | 精確 5 |
+| 328 | USER_MARKET_SEARCH | `sub_56EF5B` | `str u16 u8` | 尾段精確 3 |
+| 330 | USER_MARKET_CLAIM_ITEM | `sub_577C7E` | `u32` | 精確 4 |
+| 332 | TELEMETRY_REPLY_332 | `sub_4B8F3F` | `u32` | 精確 4 |
+| 333 | TELEMETRY_REPLY_333 | `sub_4BAE58` | `u32` | 精確 4 |
+| 149 | REQUEST_UDP_SERVER_RELAY | `sub_57BEF6`（else 分支） | `u8` | 精確 1 |
+
+- 非原生長度一律以既有慣例靜默丟棄（`return true`，與 `social.ts` 檢舉路徑相同）。
+- 測試：`e2e.test.ts` 「USER_MARKET 共用」迴圈中 CATEGORY_FILTER 改送原生 5 位元組（原先送 `u32`，屬非原生）。其餘既有測試的 payload 已符合原生布局。
+- **未收緊（布局未證實，保留寬鬆）**：C2S 326 BUY_OR_BID、C2S 327 CANCEL_LISTING（送出端未讀取）、C2S 314 MAGIC_BASKET_QUERY_CONTENTS。
+- **未收緊（有風險，需單獨證據）**：C2S 93 START_MATCH_REQUEST 的 13 位元組地圖選擇變體（`u32 u32 u8 u32`）。原生表只見 `u32` 送出點，但地圖選擇功能依賴此變體，無法排除其他送出點，故保留。
+
+### 24.4 剩餘尾端讀取（34 處，需逐一查證）
+
+| 位置 | opcode | 原生布局（表格，單變體者已讀取） | 狀態 |
+|---|---|---|---|
+| `auth.ts` 1075–1076 | 32 CLIENT_SETTINGS_SYNC | `u8 str str u8 u32`（0055FB0B，單一送出點） | 送出函式（對話框路徑）未完整讀取；候選收緊 |
+| `game.ts` 133 | （`flags & 0x20`，op 待確認） | — | 未對應 opcode |
+| `game.ts` 382–395 | 113 GAME_PLAYER_EVENT_ACTION | 14 送出點、多變體 | 需逐 subOp |
+| `game.ts` 602–615 | 117 NPC_SCRIPT_EMOTE | 11 送出點、多變體 | 需逐變體 |
+| `game.ts` 631–659 | 118 NPC_AI_EVENT | 4 送出點、多變體 | 需逐變體 |
+| `game.ts` 730–742 | 119 NPC_BOSS_OR_GHOST_ACTION | 表格「未解析」 | 阻擋（sub_57B69C 寫入點未找到） |
+| `game.ts` 877 | 147 P2P_DIRECT_CONNECT_ACK | `u8 u32 u8`（0057BEF6，單一送出點） | 候選收緊（待讀 handler 全段） |
+| `game.ts` 1209–1213 | 146 TIMEBOMB_ACTION | 7 送出點、多變體 | 需逐變體 |
+| `lobby.ts` 711–… | 93 START_MATCH_REQUEST | `u32`（004D5DB1） | 保留（見 24.3） |
+| `lobby.ts` 815 | 104 PREVIEW_ROOM_INFO | `u16 u32 u8`（004BE3C5，單一送出點） | 候選收緊（需同步改 e2e 7291 的 6 位元組測試） |
+| `shop.ts` 621、730–731、848–860 | 待確認（EQUIP_SYNC／其他） | — | 需對應 opcode |
+| `shop.ts` 1453 | 327 USER_MARKET_CANCEL_LISTING | 未證實 | 保留 |
+| `shop.ts` 1647 | 314 MAGIC_BASKET_QUERY_CONTENTS | 未證實 | 保留 |
+| `social.ts` 803 | 66 QUERY_USER_INFO | `str u8`／`str u8 u8`（兩變體） | 候選：限定 1 或 2 位元組 |
+
+### 24.5 其他機械命中的判定
+
+- **OR_ONE_FALLBACK（4）**：`game.ts` 143、637、668 的 `(rm.nextBombId & 0xffff) || 1` 為伺服器內部炸彈 ID，非客戶端輸入；`(n % 0xffff) + 1` 不再產生 0，`|| 1` 只處理初值 0。**設計，不改。** 第 4 處為掃描命中的註解。
+- **CLAMP（5）**：`context.ts` 927、`social.ts` 129 為伺服器時間計算；`shop.ts` 1417 為 RTT（伺服器計時）。`social.ts` 1007 的 `Math.min(255, Math.max(0, periodDays))` 因 `periodDays` 為 `u8`，**為恆等運算**（無作用，保留以免改動 S2C 185 相關讀者）。`shop.ts` 1046 `Math.min(255, …)` 為 S2C 185 的 u8 欄位寬度限制：超過 255 天時客戶端只會顯示 255，伺服器仍以完整天數執行禁言。**不是缺陷，但屬已知顯示上限。**
+- **NOT_IMPLEMENTED（5）**：`config.ts` 254（QMark 需明確設定）、`cp950.ts` 73/89（不可映射碼位回退 `?`）、`packet.ts` 424（degree 1..3 初始問候，無證據）、`smartstream.ts` 102（只接受 compFlag 0/1）。**皆為刻意設計或協定限制。**
+- **UNVERIFIED_MARK（47）**：多為 §3、§18.4、§21.2 已登記的項目（如 relay_mode 語意、`+212/+220/+224`、`+216` 索引比對、`rabbit` 追蹤上限、legacy 中繼格式）。**不新增判定。**
+- **TEXT_SLICE（64）**：客戶端輸入上限來源未找到（§18.4d、R3 負向結果）；管理 API 的截斷為營運政策。**外部證據阻擋。**
+
+### 24.6 未解的外部阻擋與營運決策（不變）
+
+- §3（16 項）、§4（5 項）、§6（12 項）、§19.4（C2S 309 門控）、§20（商城無反應根因，需用戶實機 `[shop:` log）、§21.2 其餘項目。
+- 本回合未改動的營運決策：商城價格（100 Lucci，用戶已決定）、11 項無資產物品略過（用戶已決定）。
+
+### 24.7 本回合驗證
+
+- 掃描器：LENIENT_TAIL 47 → 34（10 個 opcode 收緊）。
+- tsc exit 0；e2e 87/0（收緊後）。

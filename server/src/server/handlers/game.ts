@@ -1218,7 +1218,8 @@ export function handleGamePacket(
     }
 
     case C2S_OP.REQUEST_UDP_SERVER_RELAY:
-      if (r.remaining >= 1) rt.ctx.rooms.requestRelayPeer(session, r.u8());
+      if (r.remaining !== 1) return true; // `u8` (sub_57BEF6, C2S 149)
+      rt.ctx.rooms.requestRelayPeer(session, r.u8());
       return true;
 
     case C2S_OP.STAGE_CLEAR_FINISH: {

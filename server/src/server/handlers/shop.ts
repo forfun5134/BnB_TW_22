@@ -1421,22 +1421,35 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
       return true;
     }
 
+    // Native layouts below are exact (single send site each, CA.exe.c; see NATIVE_C2S_LAYOUTS.md).
     case C2S_OP.TELEMETRY_REPLY_332:
-      if (r.remaining >= 4) session.lastTelemetry332 = r.u32();
+      if (r.remaining !== 4) return true; // `u32` (sub_4B8F3F)
+      session.lastTelemetry332 = r.u32();
       return true;
 
     case C2S_OP.TELEMETRY_REPLY_333:
-      if (r.remaining >= 4) session.lastTelemetry333 = r.u32();
+      if (r.remaining !== 4) return true; // `u32` (sub_4BAE58)
+      session.lastTelemetry333 = r.u32();
       return true;
 
     case C2S_OP.USER_MARKET_CATEGORY_FILTER:
-      if (r.remaining >= 1) r.u8();
+      if (r.remaining !== 5) return true; // `u8 u8 u16 u8` (sub_570B4D)
+      r.u8();
+      r.u8();
+      r.u16();
+      r.u8();
       session.sendPacket(buildS2C269UserMarketStatus(false));
       return true;
 
+    case C2S_OP.USER_MARKET_CLAIM_ITEM:
+      if (r.remaining !== 4) return true; // `u32` (sub_577C7E)
+      r.u32();
+      session.sendPacket(buildS2C269UserMarketStatus(false));
+      return true;
+
+    // BUY_OR_BID / CANCEL_LISTING: send-site layouts not yet verified (OPEN_ITEMS 23.x); kept lenient.
     case C2S_OP.USER_MARKET_BUY_OR_BID:
     case C2S_OP.USER_MARKET_CANCEL_LISTING:
-    case C2S_OP.USER_MARKET_CLAIM_ITEM:
       if (r.remaining >= 4) r.u32();
       session.sendPacket(buildS2C269UserMarketStatus(false));
       return true;
@@ -1629,7 +1642,8 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
 
     case C2S_OP.MAGIC_BASKET_QUERY_CONTENTS:
     case C2S_OP.MAGIC_BASKET_QUERY_ITEM: {
-      if (op === C2S_OP.MAGIC_BASKET_QUERY_ITEM && r.remaining >= 4) r.u32();
+      if (op === C2S_OP.MAGIC_BASKET_QUERY_ITEM && r.remaining !== 5) return true; // `u32 u8` (sub_5BF4F8)
+      if (op === C2S_OP.MAGIC_BASKET_QUERY_ITEM) r.u32();
       if (r.remaining >= 1) r.u8();
       session.sendPacket(
         buildS2C259BasketInfo(
@@ -1687,21 +1701,24 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
     }
 
     case C2S_OP.CHECK_USER_MARKET_AVAILABLE: {
-      if (r.remaining >= 1) r.u8();
-      if (r.remaining >= 1) r.u8();
+      if (r.remaining !== 2) return true; // `u8 u8` (sub_4BAC7B)
+      r.u8();
+      r.u8();
       session.sendPacket(buildS2C269UserMarketStatus(false)); // UserMarket disabled in TW feat 28=0
       return true;
     }
 
     case C2S_OP.USER_MARKET_ENTER: {
-      if (r.remaining >= 1) r.u8();
-      if (r.remaining >= 1) r.u8();
+      if (r.remaining !== 2) return true; // `u8 u8` (sub_5723F6)
+      r.u8();
+      r.u8();
       session.sendPacket(buildS2C269UserMarketStatus(false));
       return true;
     }
 
     case C2S_OP.USER_MARKET_LEAVE: {
-      if (r.remaining >= 1) r.u8();
+      if (r.remaining !== 1) return true; // `u8` (sub_5722B3)
+      r.u8();
       const channelPeer =
         session.role === "shop" && session.activeChar
           ? rt.findOnlineByCharSn(session.activeChar.sn, session.id)
@@ -1718,9 +1735,11 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
     }
 
     case C2S_OP.USER_MARKET_SEARCH: {
-      if (r.remaining >= 2) r.str();
-      if (r.remaining >= 2) r.u16();
-      if (r.remaining >= 1) r.u8();
+      if (r.remaining < 2) return true;
+      r.str(); // `str u16 u8` (sub_56EF5B); the trailing part must match exactly
+      if (r.remaining !== 3) return true;
+      r.u16();
+      r.u8();
       session.sendPacket(buildS2C269UserMarketStatus(false));
       return true;
     }
