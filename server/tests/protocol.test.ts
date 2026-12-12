@@ -97,7 +97,8 @@ import {
 import { GameServer, buildMultiSvrSsi1File } from "../src/server/app.ts";
 import { PacketRouter } from "../src/server/handlers.ts";
 import { handleGamePacket } from "../src/server/handlers/game.ts";
-import { RouterRuntime, buildCatalogItemTemplates, toShopCatalogEntry, type ServerRouterContext } from "../src/server/handlers/context.ts";
+import { FX_SHOP_ID_BASE, ensureFxShopCatalog, fxShopAssetNameFor } from "../src/server/shop-fx-catalog.ts";
+import { RouterRuntime, buildCatalogItemTemplates, buildShopCatalogBytes, toShopCatalogEntry, type ServerRouterContext } from "../src/server/handlers/context.ts";
 import { RoomManager } from "../src/server/rooms.ts";
 import { ClientSession, MAX_QUEUED_TCP_WRITE_BYTES_PER_SESSION } from "../src/server/session.ts";
 import type { AuthTokenEntry, SmartDataCache } from "../src/server/types.ts";
@@ -132,7 +133,6 @@ import {
   loadFxGameData,
   loadFxIdxMaps,
   resolveGroupMapIds,
-  getMapLobbyProfile,
   resolveTwMapPath,
 } from "../src/protocol/fxidx.ts";
 import { buildGuildIconI16, decodeGuildIconI16 } from "../src/protocol/guildicon.ts";
@@ -8446,12 +8446,13 @@ test("S2C 205 fxdynmapinfo layout mirrors CGameStage::sub_4DFE20 and S2C 207 ann
   expect([r207.u16(), r207.u8(), r207.u32()]).toEqual([S2C_OP.CHANNEL_MODE_INFO, 0, version]);
 });
 
-test("Pass 49: room capacity follows the selected map's BMD maxPlayers and restores the requested cap", () => {
+test("Pass 49: room capacity follows the selected map's spawn-point count and restores the requested cap", () => {
   const maps = loadFxIdxMaps();
   const fx = loadFxGameData();
   if (!fx) throw new Error("Fx.idx/Fx.idd required");
-  const capOf = (id: number) => getMapLobbyProfile(fx, resolveTwMapPath(id, maps)).maxPlayers;
-  // A small map (BMD maxPlayers < 8) and the default Village10 (8) must both exist in the real asset set.
+  // Cap = BMD spawn-point count (CGameMapInfoList +36). Village10 has 6 spawns, so a small map and an 8-spawn map must exist.
+  const capOf = (id: number) => getMapSpawnCount(fx, resolveTwMapPath(id, maps));
+  expect(capOf(302)).toBe(6);
   const smallId = maps.findIndex((_, i) => capOf(i) < 8);
   const bigId = maps.findIndex((_, i) => capOf(i) >= 8);
   expect(smallId).toBeGreaterThanOrEqual(0);
@@ -8492,6 +8493,44 @@ test("Pass 49: room capacity follows the selected map's BMD maxPlayers and resto
     rooms.setMap(sHost, 0xffff, 0);
     expect(rm.maxPlayers).toBe(8);
     rooms.forceEndMatch(rm, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test("Pass 50: every ItemAttr item is listed in the shop with an Fx asset, keeps operator edits, and round-trips through fxstock", () => {
+  const fx = loadFxGameData();
+  if (!fx) throw new Error("Fx.idx/Fx.idd required");
+  const store = new GameStore(":memory:");
+  try {
+    const seeded = store.listShopItems().length;
+    const first = ensureFxShopCatalog(store, fx);
+    // 11 EventItem kinds (34..44) have neither name1 nor name2 in Fx.idx, so the client cannot draw them: not listed.
+    expect(first.skipped).toEqual([34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]);
+    expect(first.inserted).toBe(fx.items.length - first.skipped.length);
+    expect(store.listShopItems().length).toBe(seeded + first.inserted);
+
+    // Operator edits survive a re-run (no overwrite of existing rows).
+    const cat60 = store.getShopItem(FX_SHOP_ID_BASE + 60)!;
+    store.upsertShopItem({ ...cat60, price_lucci: 5 });
+    expect(ensureFxShopCatalog(store, fx).inserted).toBe(0);
+    expect(store.getShopItem(FX_SHOP_ID_BASE + 60)!.price_lucci).toBe(5);
+
+    // Each listed item resolves to an Fx asset; quick-slot consumables (category 1) take tab 1.
+    for (const it of fx.items) {
+      if (first.skipped.includes(it.kind)) continue;
+      expect(fx.entries.has(it.name2)).toBe(true);
+      expect(fxShopAssetNameFor(FX_SHOP_ID_BASE + it.kind)).toBe(it.name2);
+      const row = store.getShopItem(FX_SHOP_ID_BASE + it.kind)!;
+      expect(row.slot_type).toBe(it.category === 1 ? 1 : 2);
+      expect(row.name.length).toBeGreaterThan(0);
+    }
+
+    // S2C 193 (fxstock) carries every listed item with its id.
+    const entries = readShopCatalogSmartStream(buildShopCatalogBytes(store));
+    const ids = new Set(entries.map((e) => e.itemId));
+    for (const it of fx.items) expect(ids.has(FX_SHOP_ID_BASE + it.kind)).toBe(!first.skipped.includes(it.kind));
+    expect(entries.length).toBe(seeded + first.inserted);
   } finally {
     store.close();
   }

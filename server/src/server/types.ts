@@ -118,7 +118,7 @@ export interface RoomState {
   mapId: number;
   stateFlag: number; // 0 = waiting, 1 = playing
   maxPlayers: number;
-  /** Capacity requested at creation (2..8); `maxPlayers` is min(this, the selected map's BMD maxPlayers). */
+  /** Capacity requested at creation (2..8); `maxPlayers` is min(this, the selected map's BMD spawn-point count). */
   requestedMaxPlayers: number;
   ruleFlags: number;
   itemMode: number;

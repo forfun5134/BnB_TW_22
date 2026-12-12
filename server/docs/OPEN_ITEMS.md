@@ -677,45 +677,62 @@
 
 **待用戶驗證**：重新啟動伺服器（不設 `BNB_SINGLE_SHOP`）後，於大廳點商城，預期 log 為 `C2S 316 slot=0 accepted -> S2C 261(1)` 並進入商城；若仍失敗，請再貼 `[shop:` 行。
 
-## 22. 第五十七回合：「玩家人數已超過地圖限制，所以無法開始遊戲」
+## 22. 「玩家人數已超過地圖限制，所以無法開始遊戲」（第五十七至五十八回合）
 
-**用戶回報**：截圖為遊戲內公告「玩家人數已超過地圖限制，所以無法開始遊戲」，地圖 Village10。
+**用戶回報**：Village10 上仍出現公告（截圖兩次），且人數上限修正前後皆然。
 
 **已由反編譯確認的機制**：
-- 字串 key `SmallMapPlayer`，位於 `Fx.idd`；顯示函式 `sub_4D47D5`（`CA.exe.c` L190367 起）。
-- 開始遊戲檢查 `sub_4D453A`（L190240）回傳 4 時顯示此公告，條件為房間人數大於所選地圖的人數上限。
-- 人數上限經 `sub_4DE7FC` 讀取 `CGameMapInfoList` 記錄的 `+36`；該表由客戶端自行載入 `Map/*.bmd`（`sub_4E8597`，於 `sub_5A36C0` L377831 呼叫），不是 S2C 205 直接給定。
-- 記錄寫入鏈 `sub_4E8544` → `sub_4E7F59` → `sub_4E7E8F` / `sub_4E7EE5`，`this+36 = a2[9]`。依先前反編譯紀錄，`+36` 對應 BMD `maxPlayers`（`.bmd` +4）。
-  - **未完全證實**：`sub_4E8597` 中 `v40` 的欄位寫入在反編譯輸出中不可見，`+36` 與 BMD 欄位的對應僅依既有鏈條推定。曾以堆疊配置推測 `+36` 為 spawnCount，已撤回，因為與既有紀錄衝突且未驗證。
+- 字串 key `SmallMapPlayer`（`Fx.idd`）；顯示函式 `sub_4D47D5`（`CA.exe.c` L190367 起）。
+- 開始遊戲檢查 `sub_4D453A`（L190240）：`n2_2`＝已入座人數；若 `sub_4DD5CF()` 成立且所選地圖未被 `sub_4DDDAC` 排除，則 `n2_2 > sub_4DE7FC(地圖)` 時回傳 4。
+- `sub_4DE7FC` → `sub_4DDB1E` 取得房間地圖列表記錄的 `+216`，再以它為索引呼叫 `sub_4E7D30`，讀 `CGameMapInfoList` 記錄的 **`+36`**。
+- **`+36` = BMD spawn-point count（BMD +20）**：`sub_4E8597` 的堆疊區域配置為 `v40`＝`ebp-0x5C`，記錄 `+24..+48` 依序為 `n1000、n1000_2、v43(rows)、v44(spawnCount)、n8(maxPlayers)、v46、v47`。`sub_4E7EE5` 寫 `this+36 = a2[9]`，即 `v44`。
+- `+40` 為 BMD maxPlayers（`sub_4E7D4A`，用於 `sub_4D3B85` 的隊伍容量）。
+- 驗證數值：Village10（mapId 302）spawnCount **6**、maxPlayers 8；319 張中 spawnCount < 8 者 137 張。
 
-**伺服器前的缺陷（已修正）**：
-1. 房間人數上限寫死為 8（`handlers/lobby.ts` L228、L273 建房請求值；`rooms.ts` 以 `Math.min(8, …)` 夾住）。選了人數上限較小的地圖（BMD `maxPlayers` 為 1／2／3／4，共 159 張；8 人地圖 160 張）時，房間仍允許 8 人，開始遊戲即被客戶端以本公告拒絕。
-2. S2C 205 的 `+216` 原本寫死 0；客戶端 `sub_4DDB1E` 回傳該值並作為地圖索引。現改寫為 mapId（`smartstream.ts`）。
-   - **未驗證**：客戶端 `+216` 與伺服器地圖索引是否一致，需要實機確認。
+**更正（第五十八回合）**：第五十七回合先前把上限改用 BMD maxPlayers（`+40`），並將 `+36` 誤記為 maxPlayers。這導致 Village10 仍允許 8 人，公告因此未消失。已改為 spawnCount。
 
-**本回合變更**：
-- `rooms.ts`：新增 `mapPlayerCap(mapId)` = BMD `maxPlayers` 夾在 2..8（0xffff 與未知地圖為 8）。建房時 `maxPlayers = min(請求值, 地圖上限)`；`setMap` 換圖時同步更新上限，並保留 `requestedMaxPlayers` 以便換回大地圖時恢復。
-- `setMap`：若目前已入座人數超過新地圖上限，**拒絕換圖**（靜默忽略，與既有的 mapId 越界處理一致）。客戶端是否需要明確錯誤訊息，**未驗證**。
-- `types.ts`：`RoomState.requestedMaxPlayers`。
-- `smartstream.ts`：205 的 `+216 = mapId`。
-- `protocol.test.ts`：205 的 `+216` 斷言改為 `== 索引`；新增 Pass 49（地圖上限依 BMD、換圖後恢復請求值）。
-- `e2e.test.ts` Pass 27：建房封包尾端 u32 原為 `stockCrc & 0xff`（值 165 = MonPen19，上限 2）。依 Normal 布局，該 u32 是選定地圖索引，因此測試錯誤地把房間建在上限 2 的地圖上，第三人入房被正確拒絕。改為送 `0`（預設 Village10，上限 8），並加註。
+**伺服器行為（本回合）**：
+- `RoomManager.mapPlayerCap(mapId)` = BMD spawnCount 夾在 2..8（0xffff 與未知地圖為 8）。
+- 建房：`maxPlayers = min(請求值, 地圖上限)`；`requestedMaxPlayers` 保留請求值。
+- `setMap`：更新上限（換回大地圖時恢復請求值）；若目前入座人數超過新地圖上限則拒絕換圖。
+- 房間因此在 Village10 上最多 6 人（既有測試原為 8，已改為 6 並註明理由）。
+- S2C 205 `+216` 寫入 mapId（原為 0）；客戶端以它作為 CGameMapInfoList 的位置索引。
 
-**驗證**：
-- tsc exit 0。
-- e2e 全量：HEAD 為 87/0；本回合修改前（未修測試）為 86/1（Pass 27，上述原因）；修測試後 87/0。
-- protocol（自根目錄執行）：94/0（含新增 Pass 49）。
-- 注意：protocol 必須從根目錄執行，從 `server/` 執行會因資產路徑而失敗（11 fail），非本次改動造成。
+**未驗證（需實機）**：
+- 客戶端 CGameMapInfoList 的位置順序是否與 Fx.idx 地圖序號一致（`+216 = mapId` 的前提）。
+- 房間人數 `n2_2` 是否還計入其他項目（`sub_4D453A` 另加 `this+376` 的虛擬函式結果）。
+- 換圖被拒時客戶端是否有回饋。
+- 房間是否應保留 8 格而只在開始時檢查（原生行為的推測）；目前採「入房即限制」。
 
-**仍未驗證（需實機）**：
-- 遊戲內開始遊戲提示是否消失（需 Village10 以外的小地圖實測，例如 `MonPen19`）。
-- 客戶端 `+216` 索引與伺服器 mapId 是否一致。
-- `setMap` 因人數超過而拒絕換圖時，客戶端畫面是否有回饋。
-- `+36` 與 BMD `maxPlayers` 的對應（反編譯鏈未完全證實，見上）。
-
-### 22.1 第五十七回合決定（代理選擇，已記錄理由）
+### 22.1 決定紀錄（代理選擇，已記錄理由）
 
 - **已推送提交保留**：`068ab18`、`16240e6`、`808684d` 依 §19.5 已由用戶追認，維持不變。撤回已推送歷史的風險高於保留，且三者均有測試覆蓋（e2e 87/0、protocol 94/0）。§13 前段「待決」敘述為舊紀錄，以 §19.5 為準。
 - **商城預設 `BNB_SINGLE_SHOP=true`（`19c7e13`）保留**：此為分支擁有者提交，附用戶實機 log 作依據。本回合不再還原。實機驗證仍為待辦（見 §20.1）。
 - **商城 trace（`b8c71fe`）保留**：`traceShop` 只記錄 opcode、stage、分支與 token 是否為零，不記錄 token、票據、密碼或 payload。
 - **C2S 79 建房封包尾端 u32 採地圖索引語意**：依既有 C2S 75/79 Normal 布局（`lobby.ts` `selectedMapFromTail`）解讀；0 為預設地圖。此為代理決定，以既有解析器與反編譯布局為依據；若用戶另有證據，請告知。
+
+## 23. 商城無商品（第五十八回合）
+
+**用戶回報**：商城可進入，但完全沒有商品。
+
+**根因（已由程式碼與反編譯確認）**：
+- `shop_catalog` 只種入 7 筆占位商品（`item_id` 1001–3001，名稱如「針 (Needle)」），且不是遊戲的真實物品。
+- 客戶端 `sub_5891E4`／`sub_588733`／`sub_588833` 依 kind、sale flags 與物品模板決定每筆是否可見；占位商品的 `item_id` 與遊戲物品無關。
+- 遊戲的權威物品清單為 `Fx.idd` 的 `Attr/ItemAttr`（131 筆，kind 0–130）。
+
+**本回合變更**：
+- `server/src/server/shop-fx-catalog.ts`（新檔）：為每個 ItemAttr 物品建立商品，`item_id = 20000 + kind`，資產名取 `name2`（與既有 `FX_ITEM_NAME_BY_ID` 的慣例一致），`slot_type` 為 category 1 → 1，其他 → 2。
+- 啟動時 `ensureFxShopCatalog` 補上缺少的商品，既有列（含營運者修改的價格）不覆寫。
+- 物品模板（S2C 197）對這些 id 回傳 Fx 資產名。
+- **11 件未上架**：kind 34–44（`EventItem00–10`）在本地 `Fx.idx` 中 name1、name2 皆不存在，客戶端無法繪製，因此不列入。
+- 占位商品保留（既有測試依賴其 id）。
+
+**未驗證／需營運決定**：
+- **價格為占位**：每件 1000 lucci、0 cash（`FX_SHOP_DEFAULT_PRICE_LUCCI`）。資源中沒有定價表，需由營運者於管理介面逐項設定。
+- 上架範圍包含貨幣類（kind 58–72、Alphabet 73–83）；是否應在商城販售，需營運決定。
+- `slot_type`（分頁）對應為伺服器選擇，未經客戶端驗證。
+- 實機顯示未驗證：需 Windows 客戶端進入商城確認 120 件皆可見。
+- 顯示名稱取自資產名（英文），未使用 `stringtable.ini` 的本地化名稱。
+
+**驗證**：protocol 95/0（含 Pass 50：補上、重跑不覆寫、資產可解析、fxstock 往返）；e2e 87/0；tsc exit 0。
+

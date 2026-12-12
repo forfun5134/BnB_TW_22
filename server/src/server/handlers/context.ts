@@ -44,6 +44,7 @@ import {
 import type { RoomManager } from "../rooms.ts";
 import { toSessionAccount, type ClientSession } from "../session.ts";
 import type { AuthTokenEntry, RoomState, SmartDataCache } from "../types.ts";
+import { fxShopAssetNameFor } from "../shop-fx-catalog.ts";
 
 /**
  * Client Fx asset name per item id. Every name here is an entry of the client resource index `Fx.idx`
@@ -85,6 +86,7 @@ export function toUserItemTemplate(
   const itemType = toUserItemType(cat?.slot_type, itemId);
   const fxName =
     FX_ITEM_NAME_BY_ID.get(itemId) ??
+    fxShopAssetNameFor(itemId) ??
     (itemType === 2
       ? FX_FALLBACK_NAMES.activeConsumable
       : itemType === 19

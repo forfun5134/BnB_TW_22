@@ -12,7 +12,6 @@ import {
   type FxBomberStatCaps,
   type FxGameData,
   getBomberStatCaps,
-  getMapLobbyProfile,
   getMapSpawnCount,
   resolveGroupMapIds,
   resolveTwMapPath,
@@ -1046,16 +1045,16 @@ export class RoomManager {
   }
 
   /**
-   * Player capacity of a map = BMD maxPlayers (`.bmd` +4), the value the native client stores at CGameMapInfoList
-   * record +36 (`sub_4E7EE5`) and compares against the seated count before a match starts (`sub_4D453A` error 4
-   * "玩家人數已超過地圖限制", capacity via `sub_4DE7FC`). Clamped to the room range 2..8; 0xffff (random) and
-   * unknown maps keep 8.
+   * Player capacity of a map = BMD spawn-point count (`.bmd` +20). The native client stores it at CGameMapInfoList
+   * record +36 (`sub_4E8597` stack slot `v44` → `sub_4E7EE5` `this+36 = a2[9]`), and `sub_4D453A` refuses the match
+   * with error 4 "玩家人數已超過地圖限制" when seated players exceed it (`sub_4DE7FC` reads +36). BMD maxPlayers
+   * (+4) is a different field (`sub_4E7D4A`, +40). Clamped to the room range 2..8; 0xffff and unknown maps keep 8.
    */
   private mapPlayerCap(mapId: number): number {
     const maps = this.getMaps();
     if (mapId === 0xffff || mapId < 0 || mapId >= maps.length) return 8;
     const mapPath = resolveTwMapPath(mapId, maps);
-    return Math.max(2, Math.min(8, getMapLobbyProfile(this.getFxGameData(), mapPath).maxPlayers));
+    return Math.max(2, Math.min(8, getMapSpawnCount(this.getFxGameData(), mapPath)));
   }
 
   setMap(sess: ClientSession, mapId: number, flags: number): void {

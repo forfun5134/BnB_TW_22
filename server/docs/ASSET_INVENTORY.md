@@ -102,7 +102,7 @@
 | 道具／爆彈人屬性 | `Fx.idx` `Attr/*` | `loadFxGameData` |
 | 物件表 | `Fx.idx` `ObjectTable/ObjectTable` | 1187 項 |
 | csysstr / filterstr / stringtable | 磁碟 ssi1 | 缺檔→空串流 |
-| fxstock（商城目錄） | 由資料庫產生 | `buildShopCatalogBytes` |
+| fxstock（商城目錄） | 由資料庫產生；啟動時補上 Fx `ItemAttr` 物品（120 件，kind 34–44 無資產不列） | `buildShopCatalogBytes`、`ensureFxShopCatalog` |
 | multisvr | 由設定產生 | `buildMultiSvrBytes` |
 | fxdynimginfo（S2C 189） | 空 SmartStream | `buildEmptyDynImgSmartStream`（**[已證實]** 服務器不提供內容） |
 | channel list | 由設定產生 | `buildChannelListBytes` |

@@ -26,6 +26,7 @@ import {
 import { type AdminServerHandle, startAdminServer } from "./admin.ts";
 import { PacketRouter } from "./handlers.ts";
 import { buildShopCatalogBytes } from "./handlers/context.ts";
+import { ensureFxShopCatalog } from "./shop-fx-catalog.ts";
 import { RoomManager } from "./rooms.ts";
 import { ClientSession, bumpSessionIndexGeneration, normalizeRemoteIp } from "./session.ts";
 import type { AuthTokenEntry, SessionRole, SmartDataCache } from "./types.ts";
@@ -145,6 +146,11 @@ function buildChannelListBytes(config: ServerConfig): Uint8Array {
 function loadWorkspaceSmartData(config: ServerConfig, store: GameStore): SmartDataCache {
   const maps = loadFxIdxMaps();
   const fxGameData = loadFxGameData();
+  if (fxGameData) {
+    // List every ItemAttr item in the shop before fxstock is built (existing rows are kept).
+    const shopFx = ensureFxShopCatalog(store, fxGameData);
+    if (shopFx.skipped.length > 0) console.warn(`[shop] ${shopFx.skipped.length} ItemAttr kinds have no Fx asset and were not listed`);
+  }
   return {
     csysstr: loadOptionalSsi1SmartStream("csysstr.ssd"),
     filterstr: loadOptionalSsi1SmartStream("filterstr.ssd"),

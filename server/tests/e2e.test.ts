@@ -1221,7 +1221,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     const res = await client.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT);
     const r79 = new PacketReader(res.payload, 3);
     expect([r79.u16(), r79.u8()]).toEqual([S2C_OP.CREATE_ROOM_RESULT, 0]);
-    expect(server.rooms.listRooms().find((r) => r.title === title)?.maxPlayers).toBe(8);
+    // Default map Village10 has 6 spawn points (BMD +20), so the room seats at most 6 (native start limit).
+    expect(server.rooms.listRooms().find((r) => r.title === title)?.maxPlayers).toBe(6);
     client.close();
   });
 
@@ -5603,7 +5604,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       // Ladder tail 0x12345678 is out of range → default map 302; ruleFlags stay 0.
       expect(server.rooms.getRoom(exSn)!.ruleFlags).toBe(0);
       expect(server.rooms.getRoom(exSn)!.mapId).toBe(302);
-      expect(server.rooms.getRoom(exSn)!.maxPlayers).toBe(8);
+      expect(server.rooms.getRoom(exSn)!.maxPlayers).toBe(6); // default map 302 Village10: 6 spawn points
 
       // C2S 84 -> S2C 93 sets mode=1 (Kart), mannerFlag=1, clears pw="" without corrupting maxPlayers
       c1.drainQueue();
@@ -5617,7 +5618,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         1,
         1,
       ]);
-      expect(server.rooms.getRoom(exSn)!.maxPlayers).toBe(8);
+      expect(server.rooms.getRoom(exSn)!.maxPlayers).toBe(6); // default map 302 Village10: 6 spawn points
       expect(server.rooms.getRoom(exSn)!.password).toBe("");
       expect(server.rooms.getRoom(exSn)!.mode).toBe(1);
 
