@@ -67,7 +67,7 @@ const DISPOSITIONS: Record<string, { category: Category; reason: string }> = {
   buildS2C215RemoveCartItem: { category: "unverified-trigger", reason: "待結帳購物車移除：伺服器採單次結帳（C2S 288），未見待結帳購物車狀態" },
   buildS2C226ZzangNotice: { category: "unverified-trigger", reason: "聊天公告（zzang）：觸發未證實" },
   buildS2C227ZzangError: { category: "unverified-trigger", reason: "聊天錯誤（zzang）：觸發未證實" },
-  buildS2C228ChatNotice: { category: "unverified-trigger", reason: "聊天公告：觸發未證實" },
+  buildS2C228ChatNotice: { category: "unverified-trigger", reason: "聊天公告：觸發未證實。同一構造器亦服務 S2C 229、230（CHAT_NOTICE_229/230），三者皆無生產呼叫" },
   buildS2C232PermPair: { category: "unverified-trigger", reason: "權限 ID 同步（另一路徑）：觸發未證實" },
   buildS2C233SchoolZzangNotice: { category: "unverified-trigger", reason: "學校公告：觸發未證實" },
   buildS2C234ChatStatus234: { category: "unverified-trigger", reason: "聊天狀態（nick, status）：觸發未證實" },
