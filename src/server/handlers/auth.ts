@@ -934,14 +934,16 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
       return true;
 
     case C2S_OP.CLIENT_DIAGNOSTIC_LOG: {
-      const severity = r.remaining >= 1 ? r.u8() : 0;
-      const msg = (r.remaining >= 2 ? r.str() : "").slice(0, 256);
+      // Native sender (C2S 7, CA.exe sites 005A885A / 005D090B) writes exactly one str and nothing else.
+      // It carries no severity byte, so the stored severity is the constant 0.
+      const text = r.str();
+      if (r.remaining !== 0) return true;
       rt.ctx.rooms.addIntegrityWarning({
         atMs: Date.now(),
         username: session.account?.username ?? "",
         charId: session.activeChar?.char_id ?? "",
-        severity,
-        message: msg || `CLIENT_DIAG:${severity}`,
+        severity: 0,
+        message: text.slice(0, 256) || "CLIENT_DIAG",
       });
       return true;
     }

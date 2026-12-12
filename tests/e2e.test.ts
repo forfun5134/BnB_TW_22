@@ -14791,7 +14791,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       expect(leaked).not.toContain(S2C_OP.GAME_ITEM_THROW_TRANSFER);
 
       // Diagnostic & Report string clamping
-      cHost.send(PacketWriter.base(C2S_OP.CLIENT_DIAGNOSTIC_LOG, 2).u8(1).str("D".repeat(400)));
+      cHost.send(PacketWriter.base(C2S_OP.CLIENT_DIAGNOSTIC_LOG, 2).str("D".repeat(400)));
       cHost.send(
         PacketWriter.base(C2S_OP.REPORT_PLAYER, 2)
           .str(guestCh.char_id)
@@ -14802,6 +14802,10 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       await Bun.sleep(25);
       expect(server.rooms.listIntegrityWarnings(5)[0]!.message.length).toBe(256);
       expect(server.store.listPlayerReports(5)[0]!.reason.length).toBe(256);
+      // C2S 7 native layout is exactly one str: a packet with trailing bytes is rejected whole.
+      cHost.send(PacketWriter.base(C2S_OP.CLIENT_DIAGNOSTIC_LOG, 2).str("TRAILER-PROBE").u8(1));
+      await Bun.sleep(25);
+      expect(server.rooms.listIntegrityWarnings(5).some((w) => w.message === "TRAILER-PROBE")).toBe(false);
     } finally {
       cBanChan?.close();
       cBanShop?.close();
