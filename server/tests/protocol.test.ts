@@ -2677,6 +2677,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
       packagemap: emptyBuf,
       multisvr: emptyBuf,
       dynimg: emptyBuf,
+      dynmapinfo: emptyBuf,
       channelList: buildChannelListSmartStream([
         {
           name: "ch0",
@@ -4298,6 +4299,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
         packagemap: emptyBuf,
         multisvr: resourceSmart,
         dynimg: resourceSmart,
+        dynmapinfo: resourceSmart,
         channelList: buildChannelListSmartStream([
           {
             name: "ch0",
@@ -6047,6 +6049,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
       packagemap: emptyBuf,
       multisvr: emptyBuf,
       dynimg: emptyBuf,
+      dynmapinfo: emptyBuf,
       channelList: buildChannelListSmartStream([
         {
           name: "ch0",
@@ -8363,4 +8366,55 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
       store.close();
     }
   });
+});
+
+test("S2C 205 fxdynmapinfo layout mirrors CGameStage::sub_4DFE20 and S2C 207 announces the same version", async () => {
+  const ss = await import("../src/protocol/smartstream.ts");
+  const packets = await import("../src/server/packets.ts");
+  const names = ["Bonus01", "Bula00", "Desert12"];
+  const stream = ss.buildDynMapInfoSmartStream(names);
+  const body = ss.unpackSmartStream(stream);
+  const dv = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  let off = 0;
+  const u8 = () => dv.getUint8(off++);
+  const u16 = () => {
+    const v = dv.getUint16(off, true);
+    off += 2;
+    return v;
+  };
+  const u32 = () => {
+    const v = dv.getUint32(off, true);
+    off += 4;
+    return v;
+  };
+  const str = () => {
+    const n = u32();
+    const v = Buffer.from(body.subarray(off, off + n)).toString("latin1");
+    off += n;
+    return v;
+  };
+  expect(u16()).toBe(names.length);
+  names.forEach((name, i) => {
+    expect(u32()).toBe(i); // +0 id == mapId (index into Fx.idx)
+    expect(u8()).toBe(0); // +4 category == channel class 0 (sub_4DFD98)
+    expect(str()).toBe(name); // +8 display name
+    expect(str()).toBe(name); // +80
+    expect(u8()).toBe(1); // +152 state; sub_4DDDAC accepts 1/5/6/7
+    expect(u8()).toBe(0); // +153
+    expect(str()).toBe(name.replace(/\d+$/, "")); // +156 theme key → "Theme/<theme>"
+    expect(str()).toBe(""); // +180
+    expect([u8(), u8()]).toEqual([0, 0]); // +204, +205
+    expect(u32()).toBe(0); // +208 RGB (sub_66C560)
+    expect([u8(), u8(), u8()]).toEqual([0, 0, 0]); // +212 gate, +213, +214 key
+    expect(u32()).toBe(0); // +216
+    expect(u8()).toBe(0); // +220
+    expect(u32()).toBe(0); // +224
+  });
+  expect(off).toBe(body.length);
+
+  // S2C 207 u32 must equal the 205 SmartStream version, or the client rejects the table (sub_4DFE20 version check).
+  const version = ss.smartStreamVersion(stream);
+  expect(version).not.toBe(0);
+  const r207 = new PacketReader(packets.buildS2C207ChannelMode(0, version).toUint8Array(), 3);
+  expect([r207.u16(), r207.u8(), r207.u32()]).toEqual([S2C_OP.CHANNEL_MODE_INFO, 0, version]);
 });

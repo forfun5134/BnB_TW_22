@@ -196,7 +196,6 @@
 | `buildS2C174GameWordValue` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | 遊戲內數值（u16）：來源為客戶端遊戲狀態 |
 | `buildS2C181SpawnItem` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | 場內放置既有道具：道具生成由伺服器以 S2C 180 承載 |
 | `buildS2C190BadNetworkWarn` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | 網路不良警示：伺服器無法判定客戶端網路狀態 |
-| `buildS2C205DynMapInfo` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | 動態地圖資料（fxdynmapinfo.ssd）：伺服器不提供此資產，無權威來源 |
 | `buildS2C206StageClearScriptSync` | 伺服器不擁有該狀態（客戶端回報或客戶端本地） | 關卡／怪物腳本：伺服器不執行關卡腳本，僅驗證範圍 |
 | `buildS2C249ChatNop` | 規格列為忽略／NOP | 規格：忽略 / NOP，不需送出 |
 | `buildS2C14PingReply` | 觸發條件未證實（不盲送） | 心跳 Ping 回應（規格）；伺服器回應 C2S 14 使用 S2C 18，S2C 14 的主動發送條件未證實 處理端位址已由 CA.exe 函式橫幅核對存在（第十三輪第三回合續）；觸發條件仍需實機證據。 【第十四輪查證】處理端未定位：反編譯中 `case 14` 僅見於階段／狀態列舉（如 `sub_538B12` 的 S2C 204 結果碼），無 `sub_697510(...) == 14` 的 opcode 分派。【第十五輪補查】`CSessionStage::sub_4B7DF2` 與 `CChatStage::sub_4B0A63`（L159105，`n191 = sub_697510`）的分派中沒有 14 的分支；vtable `+200` 在多個物件上是通用虛擬呼叫（如 L85388、L86099），無法直接對應到 14 的處理端。builder 為 `u32 tick`，規格寫 `u32 timestamp 或 0 bytes`，兩者不一致；未解，不送。 |
@@ -456,6 +455,7 @@
 | 17r | C2S 288 尾端精確（**已實作**）；C2S 81 `hasExactly` 統一 | C2S 288 `sub_53809C` 布局恰為 `u32, u32 count, count×(u32,u32,u32)`，總長 `8 + 12·count`。原伺服器只檢查 `remaining ≥ count·12`，尾端多餘位元組被靜默接受；現改為 `hasExactly(count·12)`，不符即走既有失敗分支（S2C 204 + 198，不發放道具、不扣款）。新增負向斷言（購物車正向用例之後，尾端一個位元組不發放道具）；探測的失敗回覆以 `drainQueue` 清除，避免污染後續 `waitForOpcode`。變異：改前 `shop.ts` 2 fail（已還原並 `cmp`）。C2S 81 與 288 的檢查統一為 `hasExactly`，語意不變，使生成器分類器（`server_reads.ts`）正確辨識為 strict（原 `!==` 形式被判為 min-guard／none）。 | `shop.ts` `handleShopCartBuy`；`lobby.ts` `handlePracticeRoom`；`e2e.test.ts` |
 | 17s | 生成器與分類器（第四十七回合終） | `gen_table.py` 新增 79、288 覆寫（線性掃描對 79 誤記為 `str u8*6`、對 288 誤記為 `u32*5`，皆已改為迴圈感知的布局）。`server_reads.json` 覆寫（79、81、288 皆 strict；此前倉庫版 81 為 strict、重生版為 min-guard，已由 `hasExactly` 統一解決，不再分歧）。`NATIVE_C2S_LAYOUTS.md` 181 列、307 送出點；`PACKET_CATALOG.md` 重生。 | `server/scripts/native-layouts/`；`server/scripts/assets/build_packet_catalog.py` |
 | 17t | 14 節殘留項更正（§14 列已同步） | §14e「槽位代碼未由伺服器檢查」已不成立：C2S 75（普通與交換形態）與 C2S 81 皆以 `isNativeLobbySlotCode`（值域 {0..7, 12}，見 17o）逐一檢查，越界即整包丟棄。§14f「無專屬負向測試」已不成立：C2S 81 短封包、多餘位元組與非原生槽位的負向用例位於 `e2e.test.ts` 約 L1147–1158。§14a 的布局（`u8 count`、槽位、`u32`）為現行正確描述。 | §14；`lobby.ts` `handlePracticeRoom`；`e2e.test.ts` |
+| 17u | **地圖列表無法選擇（已實作）** | 根因：客戶端在 S2C 207 後讀取 `fxdynmapinfo.ssd`；快取缺失或版本不符時送 C2S 282（空封包，`sub_4DD5D3`）。伺服器原本把 282 靜默吞掉（`shop.ts` `QUICK_ACTION_ACK: return true`），且 S2C 207 版本欄位恆為 0，故客戶端表格永遠為空。修正：(1) `buildDynMapInfoSmartStream(maps)` 依 `sub_4DFE20` 反組譯布局產生 319 筆記錄（id＝Fx.idx 索引，類別 0，狀態 1，無權限閘），欄位順序與偏移見 PROTOCOL_SPEC 205 列；(2) C2S 282 回覆 S2C 205（每 IP 60 秒 30 次）；(3) S2C 207 u32 改為該表 SmartStream 版本（`smartStreamVersion`）。類別與篩選：`sub_4DFD98` 以 `this+18`（由頻道類型 `sub_59DBD9` 推得，一般 18／階梯 10／公會 77／交換 128 皆為 0）保留類別相符記錄，故全部設 0。**未證實**：名稱顯示欄位（+8、+80）與縮圖路徑 `Theme/<+156>`（以家族名稱為值）是否在客戶端畫面與資源中正確呈現，客戶端資源內未找到 `Theme/` 條目；需實機確認。地圖名稱為 Fx.idx 內部檔名（如 `Bula00`），非本地化名稱，`csysstr.ssd` 無對應鍵。 | 協定與 e2e 驗證；實機待確認 |
 
 **本回合驗證**
 
@@ -464,3 +464,4 @@
 - 生成器：`gen_table.py`、`server_reads.ts`、`build_packet_catalog.py` 皆由工作樹重新產生。
 - `bun run check`（`server/`）：exit 0，393 pass／0 fail（含本回合新增的 C2S 75 槽位碼用例）。**第四十七回合終（本節之後的最終版）**：`bun run check` exit 0，394 pass／0 fail（含 17q 的 C2S 79 用例）；`bun test server/tests/e2e.test.ts` 84 pass／0 fail。
 - 本回合另：寫入寬度以反組譯核實（17j）；`005D8879` 以二進位掃描判定為死碼（17p）；`scan_unknowns.py --list` 重核為 118（17l）。
+- 第四十九回合：`bun run check`（`server/`）396 pass／0 fail；e2e（根目錄 `bun test server/tests/e2e.test.ts`）85 pass／0 fail。新增協定層用例（205 逐欄解析＋207 版本）與 e2e 用例（登入後 207 版本、C2S 282 → S2C 205 位元組相同）。`buildS2C205DynMapInfo` 已自 `unsent-builders` 移除（現由產線呼叫）。Windows `bun start` 修法（用戶選定 (a)）為本機 `.env` 設定，見 README，不改程式。

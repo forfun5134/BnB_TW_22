@@ -8056,7 +8056,20 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       c1.send(PacketWriter.base(C2S_OP.ACCOUNT_DATA_ACK, 2));
       c1.send(PacketWriter.base(C2S_OP.CLIENT_SETTINGS_SYNC, 2).u32(0x0000_00a5));
       c1.send(PacketWriter.base(C2S_OP.LOBBY_CREATE_READY_ACK, 2));
-      await c1.waitForOpcode(S2C_OP.CHANNEL_MODE_INFO);
+      const r207 = new PacketReader((await c1.waitForOpcode(S2C_OP.CHANNEL_MODE_INFO)).payload, 3);
+      const dynMaps = (await import("../src/protocol/smartstream.ts")).buildDynMapInfoSmartStream(
+        (await import("../src/protocol/fxidx.ts")).loadFxIdxMaps(),
+      );
+      const dynVersion = (await import("../src/protocol/smartstream.ts")).smartStreamVersion(dynMaps);
+      expect([r207.u16(), r207.u8(), r207.u32()]).toEqual([S2C_OP.CHANNEL_MODE_INFO, 0, dynVersion]);
+      // C2S 282 (empty) = fxdynmapinfo cache miss (`sub_4DD5D3`) → S2C 205 carries the map table.
+      c1.drainQueue();
+      c1.send(PacketWriter.base(C2S_OP.QUICK_ACTION_ACK, 2));
+      const f205 = new PacketReader((await c1.waitForOpcode(S2C_OP.DYNMAP_INFO_SYNC)).payload, 3);
+      expect(f205.u16()).toBe(S2C_OP.DYNMAP_INFO_SYNC);
+      expect(Array.from(f205.smartStream())).toEqual(Array.from(dynMaps));
+      expect(f205.remaining).toBe(0);
+      c1.drainQueue();
       c1.send(PacketWriter.base(C2S_OP.CHANNEL_POST_SYNC_ACK, 2));
       const r289 = new PacketReader((await c1.waitForOpcode(S2C_OP.LADDER_RESTRICT_STATUS)).payload, 3);
       expect([r289.u16(), r289.u8()]).toEqual([S2C_OP.LADDER_RESTRICT_STATUS, 0]);

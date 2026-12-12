@@ -44,6 +44,7 @@ import {
   buildS2C200StringTable,
   buildS2C203InventoryDelta,
   buildS2C204BuyResult,
+  buildS2C205DynMapInfo,
   buildS2C207ChannelMode,
   buildS2C210PackageMap,
   buildS2C211LucciUpdate,
@@ -64,6 +65,10 @@ import {
 } from "../packets.ts";
 import { toSessionAccount, type ClientSession } from "../session.ts";
 import { type RouterRuntime, toStageId } from "./context.ts";
+
+/** C2S 282 → S2C 205 reply budget per remote IP (the table is ~tens of KB). */
+const DYNMAP_REQUEST_LIMIT = 30;
+const DYNMAP_REQUEST_WINDOW_MS = 60_000;
 
 const RESERVED_PRIVILEGE_META_RE = /(?:superchief|超級房長|banreflex|防踢)/i;
 // Project resource caps, not CA.exe wire maxima; reject over-limit batches rather than applying a prefix.
@@ -1423,7 +1428,7 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
 
     case C2S_OP.LOBBY_CREATE_READY_ACK:
       rt.ensureLobbyStageIfChannelSelect(session);
-      session.sendPacket(buildS2C207ChannelMode(0));
+      session.sendPacket(buildS2C207ChannelMode(0, smartStreamVersion(rt.ctx.smartData.dynmapinfo)));
       return true;
 
     case C2S_OP.CHANNEL_POST_SYNC_ACK:
@@ -1431,7 +1436,14 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
       return true;
 
     case C2S_OP.LOBBY_STAGE_ENTER_ACK:
+      return true;
+
     case C2S_OP.QUICK_ACTION_ACK:
+      // Empty C2S 282 = map-table cache miss/stale (`sub_4DD5D3`, sent after S2C 207 when `fxdynmapinfo.ssd`
+      // is absent or its version differs). Answer with S2C 205 so the client can build its map list.
+      if (rt.allowRateLimitedAction(`dynmap:ip:${session.remoteIp}`, DYNMAP_REQUEST_LIMIT, DYNMAP_REQUEST_WINDOW_MS)) {
+        session.sendPacket(buildS2C205DynMapInfo(rt.ctx.smartData.dynmapinfo));
+      }
       return true;
 
     case C2S_OP.CLOSE_GACHAPON_OR_BASKET_UI:

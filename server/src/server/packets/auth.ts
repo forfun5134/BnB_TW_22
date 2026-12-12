@@ -303,8 +303,9 @@ export function buildS2C65GuildIconMeta(guildId: number, name: string, iconVer: 
 }
 
 /** S2C 207 — Channel Mode info (`sub_4BCABF`) */
-export function buildS2C207ChannelMode(chMode = 0): PacketWriter {
-  return PacketWriter.base(S2C_OP.CHANNEL_MODE_INFO).u8(chMode).u32(0).u8(0).u16(0).u32(0).u8(0);
+export function buildS2C207ChannelMode(chMode = 0, dynMapVersion = 0): PacketWriter {
+  // u32 = `fxdynmapinfo.ssd` version (`sub_4BCABF` -> `sub_4E0207` stores it at `this+8`; `sub_4DFE20` compares it).
+  return PacketWriter.base(S2C_OP.CHANNEL_MODE_INFO).u8(chMode).u32(dynMapVersion >>> 0).u8(0).u16(0).u32(0).u8(0);
 }
 
 /** S2C 260 — Stage Transition Ack (`vtable[+300]`) */

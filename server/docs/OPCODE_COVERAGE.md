@@ -412,7 +412,7 @@
 | 202 | SHOP_MY_PAGE_STATUS | no (via builder) | yes | yes | unverified-trigger |
 | 203 | INVENTORY_INCREMENTAL_DELTA | no (via builder) | yes | yes |  |
 | 204 | COUPON_OR_BOX_RESULT | no (via builder) | yes | yes |  |
-| 205 | DYNMAP_INFO_SYNC | no (via builder) | yes | yes | not-owned-by-server |
+| 205 | DYNMAP_INFO_SYNC | yes (C2S 282 reply) | yes | yes | |
 | 206 | STAGE_CLEAR_SCRIPT_SYNC | no (via builder) | yes | yes | not-owned-by-server |
 | 207 | CHANNEL_MODE_INFO | no (via builder) | yes | yes |  |
 | 210 | PACKAGE_MAP_SYNC | no (via builder) | yes | yes |  |

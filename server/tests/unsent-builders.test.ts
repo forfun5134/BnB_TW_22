@@ -27,7 +27,6 @@ const DISPOSITIONS: Record<string, { category: Category; reason: string }> = {
   buildS2C173RleTileUpdate: { category: "not-owned-by-server", reason: "RLE 圖格更新：地圖格狀態由客戶端持有，非伺服器權威" },
   buildS2C174GameWordValue: { category: "not-owned-by-server", reason: "遊戲內數值（u16）：來源為客戶端遊戲狀態" },
   buildS2C181SpawnItem: { category: "not-owned-by-server", reason: "場內放置既有道具：道具生成由伺服器以 S2C 180 承載" },
-  buildS2C205DynMapInfo: { category: "not-owned-by-server", reason: "動態地圖資料（fxdynmapinfo.ssd）：伺服器不提供此資產，無權威來源" },
   buildS2C206StageClearScriptSync: { category: "not-owned-by-server", reason: "關卡／怪物腳本：伺服器不執行關卡腳本，僅驗證範圍" },
   buildS2C190BadNetworkWarn: { category: "not-owned-by-server", reason: "網路不良警示：伺服器無法判定客戶端網路狀態" },
 

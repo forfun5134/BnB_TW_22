@@ -14,6 +14,7 @@ import { loadFxGameData, loadFxIdxMaps } from "../protocol/fxidx.ts";
 import { EXCHANGE_ACTION, STAGE_ID } from "../protocol/opcodes.ts";
 import {
   buildChannelListSmartStream,
+  buildDynMapInfoSmartStream,
   buildEmptyDynImgSmartStream,
   buildEmptyPackageMapSmartStream,
   buildMultiSvrSmartStream,
@@ -142,6 +143,7 @@ function buildChannelListBytes(config: ServerConfig): Uint8Array {
 }
 
 function loadWorkspaceSmartData(config: ServerConfig, store: GameStore): SmartDataCache {
+  const maps = loadFxIdxMaps();
   return {
     csysstr: loadOptionalSsi1SmartStream("csysstr.ssd"),
     filterstr: loadOptionalSsi1SmartStream("filterstr.ssd"),
@@ -150,8 +152,9 @@ function loadWorkspaceSmartData(config: ServerConfig, store: GameStore): SmartDa
     packagemap: buildEmptyPackageMapSmartStream(),
     multisvr: buildMultiSvrBytes(config, config.loginPort),
     dynimg: buildEmptyDynImgSmartStream(),
+    dynmapinfo: buildDynMapInfoSmartStream(maps),
     channelList: buildChannelListBytes(config),
-    maps: loadFxIdxMaps(),
+    maps,
     fxGameData: loadFxGameData(),
   };
 }

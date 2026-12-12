@@ -152,6 +152,8 @@ export interface SmartDataCache {
   packagemap: Uint8Array;
   multisvr: Uint8Array;
   dynimg: Uint8Array;
+  /** `fxdynmapinfo.ssd` SmartStream (S2C 205); its adler version is announced in S2C 207. */
+  dynmapinfo: Uint8Array;
   channelList: Uint8Array;
   maps: string[];
   fxGameData?: FxGameData | null;

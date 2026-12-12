@@ -882,7 +882,7 @@ function handleChannelEnter(rt: RouterRuntime, session: ClientSession, r: Packet
     session.sendPacket(buildS2C50PermissionTable());
   }
   session.sendPacket(buildS2C13EnterLobby(0));
-  session.sendPacket(buildS2C207ChannelMode(0));
+  session.sendPacket(buildS2C207ChannelMode(0, smartStreamVersion(rt.ctx.smartData.dynmapinfo)));
   // Populate `CUserItemMan` (`dword_929C70`) BEFORE `S2C 194` (`sub_595272`) and `S2C 263`/`193` (`sub_593FF6`)
   rt.sendItemTemplates(session);
   session.sendPacket(buildS2C194Inventory(session.localChars.map((c) => rt.ctx.store.getInventory(c.sn))));

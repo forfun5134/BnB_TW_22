@@ -485,6 +485,48 @@ export function readChannelListSmartStream(smartStream: Uint8Array): Required<Ch
   return out;
 }
 
+/**
+ * Builds the `fxdynmapinfo.ssd` SmartStream carried by S2C 205 (`CGameStage::sub_4DFE20`).
+ *
+ * Wire layout (verified against CA.exe `sub_4DFE20` @ 004DFE20 and the 236-byte record copier `sub_4DEE75`):
+ *   u16 count, then per entry:
+ *     u32 id (+0) | u8 category (+4) | str name (+8) | str name (+80) | u8 state (+152) | u8 sub (+153)
+ *     str theme (+156, image path `Theme/<theme>`) | str (+180) | u8 (+204) | u8 (+205)
+ *     u32 colorRGB (+208, `sub_66C560`) | u8 gate (+212) | u8 (+213) | u8 key (+214)
+ *     u32 (+216) | u8 (+220) | u32 (+224)
+ * `sub_4DFD98` keeps records whose category equals the channel class (`this+18`), `sub_4DDDAC`
+ * accepts state 1/5/6/7, so every entry uses category 0 (all server channel types map to class 0),
+ * state 1 (selectable), gate 0 (no premium gate). `id` equals the index in `Fx.idx` (`maps`), which is
+ * the mapId space used by `setMap`. The theme is the map family (name without trailing digits).
+ */
+export function buildDynMapInfoSmartStream(mapNames: readonly string[], compress = true): Uint8Array {
+  if (mapNames.length > 0xffff) {
+    throw new RangeError(`fxdynmapinfo entry count exceeds u16: ${mapNames.length}`);
+  }
+  const ss = new SmartBodyWriter().u16(mapNames.length);
+  mapNames.forEach((name, id) => {
+    const theme = name.replace(/\d+$/, "");
+    ss.u32(id)
+      .u8(0)
+      .str(name)
+      .str(name)
+      .u8(1)
+      .u8(0)
+      .str(theme)
+      .str("")
+      .u8(0)
+      .u8(0)
+      .u32(0)
+      .u8(0)
+      .u8(0)
+      .u8(0)
+      .u32(0)
+      .u8(0)
+      .u32(0);
+  });
+  return ss.toSmartStream(compress);
+}
+
 /** Builds an empty valid fxdynimginfo.ssd SmartStream (`sub_49DF97`) */
 export function buildEmptyDynImgSmartStream(): Uint8Array {
   return new SmartBodyWriter().u16(0).toSmartStream(true);
