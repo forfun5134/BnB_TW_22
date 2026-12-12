@@ -1144,19 +1144,44 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     await client.waitForOpcode(S2C_OP.COUPLE_DIVORCE_NOTICE);
     expect(server.store.getCouple(ch.sn)).toBeNull();
 
-    // C2S 81 CREATE_PRACTICE_ROOM is `u8 count` followed by exactly `count` u8 slot codes (CA.exe 004CCCE2).
-    // Count larger than the bytes present, trailing bytes after one slot code, and an empty payload are all dropped.
+    // C2S 81 CREATE_PRACTICE_ROOM is `u8 count`, `count` x u8 slot codes, then one u32 (CA.exe 004CCCE2 L183805-183815).
+    // Count larger than the bytes present, a missing or extra trailing byte, an out-of-domain slot code, and an empty payload are all dropped.
     client.drainQueue();
-    client.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(2).u8(1));
-    client.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(0).u32(0));
+    client.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(2).u8(1).u32(0));
+    client.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(0));
+    client.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(0).u32(0).u8(0));
+    client.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(8).u32(0));
     client.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2));
     await Bun.sleep(150);
     expect(client.drainQueue().filter((f) => f.opcode === S2C_OP.PRACTICE_ROOM_RESULT)).toEqual([]);
 
-    client.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(0));
+    client.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(0).u32(0));
     const s88 = await client.waitForOpcode(S2C_OP.PRACTICE_ROOM_RESULT);
     const r88 = new PacketReader(s88.payload, 3);
     expect([r88.u16(), r88.u8()]).toEqual([S2C_OP.PRACTICE_ROOM_RESULT, 0]);
+    client.close();
+  });
+
+  test("C2S 79 FOLLOW_USER_INTO_ROOM requires the native str,u8,u8 cnt,slots,u8,u32 layout before any lookup", async () => {
+    const suffix = Date.now();
+    const acct = server.store.createAccountWithCharacter(`follow79${suffix}`, "pw", "Follow Probe");
+    const ch = acct.characters[0]!;
+    const { client } = await enterChannelClient(server.ports.gamePort, [{ charId: ch.char_id, charSn: ch.sn }]);
+    await Bun.sleep(20);
+    client.drainQueue();
+
+    // Missing the trailing u32, a trailing extra byte, and an out-of-domain slot code: all dropped without S2C 80.
+    client.send(PacketWriter.base(C2S_OP.FOLLOW_USER_INTO_ROOM, 2).str("nobodyFollow").u8(0).u8(1).u8(0).u8(0));
+    client.send(PacketWriter.base(C2S_OP.FOLLOW_USER_INTO_ROOM, 2).str("nobodyFollow").u8(0).u8(1).u8(0).u8(0).u32(0).u8(0));
+    client.send(PacketWriter.base(C2S_OP.FOLLOW_USER_INTO_ROOM, 2).str("nobodyFollow").u8(0).u8(1).u8(9).u8(0).u32(0));
+    await Bun.sleep(150);
+    expect(client.drainQueue().filter((f) => f.opcode === S2C_OP.JOIN_ROOM_RESULT)).toEqual([]);
+
+    // Native form for an unknown target: the lookup runs and answers CANT_JOIN_ROOM.
+    client.send(PacketWriter.base(C2S_OP.FOLLOW_USER_INTO_ROOM, 2).str("nobodyFollow").u8(0).u8(1).u8(0).u8(0).u32(0));
+    const s80 = await client.waitForOpcode(S2C_OP.JOIN_ROOM_RESULT);
+    const r80 = new PacketReader(s80.payload, 3);
+    expect([r80.u16(), r80.u8()]).toEqual([S2C_OP.JOIN_ROOM_RESULT, JOIN_ROOM_RESULT.CANT_JOIN_ROOM]);
     client.close();
   });
 
@@ -2416,7 +2441,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     const s84Lobby = await gameB.waitForOpcode(S2C_OP.LOBBY_ROOM_UPDATED);
     expect(s84Lobby.opcode).toBe(S2C_OP.LOBBY_ROOM_UPDATED);
 
-    gameB.send(PacketWriter.base(C2S_OP.FOLLOW_USER_INTO_ROOM, 2).str("alpha99"));
+    gameB.send(PacketWriter.base(C2S_OP.FOLLOW_USER_INTO_ROOM, 2).str("alpha99").u8(0).u8(1).u8(0).u8(0).u32(0));
     await gameB.waitForOpcode(S2C_OP.JOIN_ROOM_RESULT);
     gameB.send(PacketWriter.base(C2S_OP.TOGGLE_READY_STATE, 2).u8(1));
     await gameA.waitForOpcode(S2C_OP.ROOM_SLOT_AVATAR);
@@ -3872,6 +3897,13 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     expect(r204Cart.u8()).toBe(1);
     expect(server.store.getInventory(snA).length).toBe(invPreCart + 1);
 
+    // C2S 288 is exactly `u32, u32 count, count x [u32,u32,u32]`: a trailing byte grants nothing (native is exact).
+    const invPreCartTrail = server.store.getInventory(snA).length;
+    gA.send(PacketWriter.base(C2S_OP.SHOP_CART_CHECKOUT_SAVE_FXITEM, 2).u32(0).u32(1).u32(2002).u32(1).u32(0).u8(0));
+    await Bun.sleep(150);
+    expect(server.store.getInventory(snA).length).toBe(invPreCartTrail);
+    gA.drainQueue(); // the rejected probe answers with S2C 204/198; discard them so later waits see only their own replies
+
     // 5. C2S 283 Item Resell -> S2C 212 + removes item & refunds half Lucci
     const itemToResell = server.store.getInventory(snA).find((i) => i.item_id === 2002)!;
     const lucciBeforeResell = server.store.getCharacterBySn(snA)!.lucci;
@@ -4407,7 +4439,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     gQ2.send(PacketWriter.base(C2S_OP.LEAVE_ROOM, 2));
     await Bun.sleep(20);
     gQ2.drainQueue();
-    gQ2.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(1));
+    gQ2.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(1).u32(0));
     const s88Prac = await gQ2.waitForOpcode(S2C_OP.PRACTICE_ROOM_RESULT);
     const r88Prac = new PacketReader(s88Prac.payload, 3);
     expect(r88Prac.u16()).toBe(88);
@@ -4507,7 +4539,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     await chan2P.waitForOpcode(S2C_OP.ENTER_LOBBY_STAGE);
 
     // 2. Enter Practice room -> start WITHOUT sending C2S 127; trigger S2C 135/136/137 via decompilation-derived CA.exe UDP `sub_4ED400`
-    chan2P.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(0));
+    chan2P.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(0).u32(0));
     const s88 = await chan2P.waitForOpcode(S2C_OP.PRACTICE_ROOM_RESULT);
     const r88 = new PacketReader(s88.payload, 3);
     r88.u16();
@@ -6967,7 +6999,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("單人練習").str("").u8(0).u8(1).u8(1).u8(ROOM_MODE.PRACTICE).u32(0),
       );
       await cH.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT);
-      cG1.send(PacketWriter.base(C2S_OP.FOLLOW_USER_INTO_ROOM, 2).str("p15Host"));
+      cG1.send(PacketWriter.base(C2S_OP.FOLLOW_USER_INTO_ROOM, 2).str("p15Host").u8(0).u8(1).u8(0).u8(0).u32(0));
       const r80Follow = new PacketReader((await cG1.waitForOpcode(S2C_OP.JOIN_ROOM_RESULT)).payload, 3);
       expect([r80Follow.u16(), r80Follow.u8()]).toEqual([S2C_OP.JOIN_ROOM_RESULT, JOIN_ROOM_RESULT.CANT_JOIN_ROOM]);
       cH.send(PacketWriter.base(C2S_OP.INVITE_USER_TO_ROOM_OR_EXCHANGE, 2).u16(0).u32(chH.sn).str("").u8(0));
@@ -11626,7 +11658,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       const eP = await enterChannelClient(ports.gamePort, [{ charId: "p34Prac", charSn: lP.chars[0]!.charSn }]);
       cP = eP.client;
       await cP.waitForOpcode(S2C_OP.LOBBY_OR_SHOP_READY_SYNC);
-      cP.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(1));
+      cP.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(1).u32(0));
       await cP.waitForOpcode(S2C_OP.PRACTICE_ROOM_RESULT);
       const mine99Id = server.smartData.maps.findIndex((m) => m === "Mine99");
       expect(mine99Id).toBeGreaterThanOrEqual(0);
@@ -12949,7 +12981,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       const roomSn = rCreate.u32();
 
       c2.drainQueue();
-      c2.send(PacketWriter.base(C2S_OP.FOLLOW_USER_INTO_ROOM, 2).str(ch1.char_id));
+      c2.send(PacketWriter.base(C2S_OP.FOLLOW_USER_INTO_ROOM, 2).str(ch1.char_id).u8(0).u8(1).u8(0).u8(0).u32(0));
       const rFollowDenied = new PacketReader((await c2.waitForOpcode(S2C_OP.JOIN_ROOM_RESULT)).payload, 3);
       expect([rFollowDenied.u16(), rFollowDenied.u8()]).toEqual([S2C_OP.JOIN_ROOM_RESULT, JOIN_ROOM_RESULT.WRONG_PASSWORD]);
 
@@ -14438,7 +14470,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         S2C_OP.QUICK_JOIN_RESULT,
         QUICK_JOIN_RESULT.NO_EMPTY_SLOT,
       ]);
-      cG2.send(PacketWriter.base(C2S_OP.FOLLOW_USER_INTO_ROOM, 2).str(u1.char.charId));
+      cG2.send(PacketWriter.base(C2S_OP.FOLLOW_USER_INTO_ROOM, 2).str(u1.char.charId).u8(0).u8(1).u8(0).u8(0).u32(0));
       const r80FollowCrossChannel = new PacketReader(
         (await cG2.waitForOpcode(S2C_OP.JOIN_ROOM_RESULT)).payload,
         3,

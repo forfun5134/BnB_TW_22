@@ -350,11 +350,16 @@ function handlePracticeRoom(rt: RouterRuntime, session: ClientSession, r: Packet
     session.sendPacket(buildS2C88PracticeResult(PRACTICE_CREATE_RESULT.CANT_CREATE_ROOM));
     return;
   }
-  // Native sender CA.exe 004CCCE2 (CNormalLobbyStrategy::sub_4CCCE2): `u8 count`, then exactly `count` u8 slot codes.
-  // Nothing follows. Any other length is dropped whole, before any room is created.
+  // Native sender CA.exe 004CCCE2 (CNormalLobbyStrategy::sub_4CCCE2, single sender of C2S 81):
+  //   `u8 count`, `count` x u8 slot codes (each `sub_4879BC & 7` or 12), then one `u32` (`sub_695670`, the
+  //   value returned by `sub_4DF1D3`, a client state integer whose meaning is unverified). The u32 is always sent.
+  // Any other length is dropped whole, before any room is created.
   if (r.remaining < 1) return;
   const localCnt = r.u8();
-  if (!r.hasExactly(localCnt)) return;
+  if (!r.hasExactly(localCnt + 4)) return;
+  for (let i = 0; i < localCnt; i++) if (!isNativeLobbySlotCode(r.peekU8At(i))) return;
+  r.skip(localCnt);
+  r.u32();
   const rm = rt.ctx.rooms.createRoom(session, {
     title: `${session.activeChar.nick} Practice`,
     password: "",
@@ -579,8 +584,19 @@ export function handleLobbyPacket(rt: RouterRuntime, session: ClientSession, op:
     }
 
     case C2S_OP.FOLLOW_USER_INTO_ROOM: {
-      if (r.remaining < 2) return true;
-      const targetPeer = rt.findOnlineByChar(r.str());
+      // Native sender (C2S 79, CA.exe sub_4C070B, CA.exe.c L173640-L173670, single sender): `str target`, `u8 a3`,
+      // `u8 cnt`, `cnt` x u8 slot codes (each `sub_4879BC & 7` or 12), `u8 a4`, then `u32` (`sub_4DF1D3` state).
+      // Any other length is dropped whole before the follow lookup.
+      const target = r.tryStr();
+      if (target === null || r.remaining < 2) return true;
+      r.u8();
+      const slotCnt = r.u8();
+      if (!r.hasExactly(slotCnt + 1 + 4)) return true;
+      for (let i = 0; i < slotCnt; i++) if (!isNativeLobbySlotCode(r.peekU8At(i))) return true;
+      r.skip(slotCnt);
+      r.u8();
+      r.u32();
+      const targetPeer = rt.findOnlineByChar(target);
       const sameChannel =
         targetPeer !== undefined &&
         (targetPeer.channelEntryIndex ?? 0) === (session.channelEntryIndex ?? 0);

@@ -55,9 +55,9 @@
 | 76 | JOIN_ROOM | 2 | `u16 u32 u8 str u8 u8` (004C4D93)<br>`u16 u32 u8 u8 u8` (004C7D37) | strict |
 | 77 | QUICK_JOIN_ROOM | 1 | `u8 (count) (u8)×count u8 (004C83BA L180198-L180208)` (004C83BA) | strict |
 | 78 | LEAVE_ROOM | 1 | `(empty)` (005AA580) | none |
-| 79 | FOLLOW_USER_INTO_ROOM | 1 | `str u8 u8 u8 u8 u8 u32` (004C070B) | min-guard |
+| 79 | FOLLOW_USER_INTO_ROOM | 1 | `str u8 u8 u8*cnt u8 u32 (004C070B, L173640-173670, per branch)` (004C070B) | strict |
 | 80 | REQUEST_FRIEND_OR_GUILD_LIST | 1 | `u16` (004A496F) | strict |
-| 81 | CREATE_PRACTICE_ROOM | 1 | `u8 count, count x u8 (004CCCE2 loop, per branch)` (004CCCE2) | strict |
+| 81 | CREATE_PRACTICE_ROOM | 1 | `u8 count, count x u8, u32 (004CCCE2 loop + trailing u32, 4CCD87-4CCD90)` (004CCCE2) | strict |
 | 82 | RETURN_FROM_SHOP_OR_MARKET | 2 | `u16 u32` (00536E2E, 0057271B) | strict |
 | 83 | LOBBY_CREATE_READY_ACK | 1 | `(empty)` (004B94A6) | none |
 | 84 | UPDATE_ROOM_SETTINGS | 2 | `str str u8 u8` (004D688D)<br>`str str` (004D696C) | strict |
@@ -143,7 +143,7 @@
 | 284 | NEXON_CLUB_OR_COMPAT_WHISPER | 3 | `u8 str str` (004BCB70, 004BCB70, 004BCB70) | none |
 | 285 | QMARK_SPIN_DRAW | 2 | `(empty)` (00536DB3, 005B76C2) | none |
 | 286 | USE_BOX_OR_ITEM_COUPON | 1 | `u32` (005B621F) | min-guard |
-| 288 | SHOP_CART_CHECKOUT_SAVE_FXITEM | 1 | `u32 u32 u32 u32 u32` (0053809C) | none |
+| 288 | SHOP_CART_CHECKOUT_SAVE_FXITEM | 1 | `u32 u32 (u32 u32 u32)×count (0053809C, L281986-282026)` (0053809C) | strict |
 | 289 | QUERY_USER_PAGE_PROFILE | 1 | `str` (00549904) | strict |
 | 290 | QUERY_COUPLE_AVATAR_PAGE | 1 | `str` (0053DEEA) | min-guard |
 | 292 | SAVE_COUPLE_MESSAGE | 1 | `u8 str` (005495CD) | min-guard |

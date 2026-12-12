@@ -129,11 +129,21 @@ for op in sorted(opc, key=int):
             ("u8 u32 (sub_5CEA88(6)==0, L324969)", ["0056AF39"]),
             ("u8 u32 u16 (sub_5CEA88(6)!=0, L324969-L324980)", ["0056AF39"]),
         ])
-    # C2S 81 (004CCCE2, CNormalLobbyStrategy::sub_4CCCE2, CA.exe.c L183790 onward): `u8 count` from sub_43827E(this+8),
-    # then `count` times one u8 slot code (sub_4879BC = sub_44525F(...) & 7, or 12). The loop is not linearized by the
-    # scan above, which produced a wrong `u8 u8 u8 u32`. sub_437FB8 / sub_4DD9AC write object state, not the packet.
+    # C2S 81 (004CCCE2, CNormalLobbyStrategy::sub_4CCCE2, CA.exe.c L183790 onward; single sender, 0x4CCD09..0x4CCD90):
+    # `u8 count` from sub_43827E(this+8), then `count` times one u8 slot code (sub_4879BC = sub_44525F(...) & 7, or 12),
+    # then ONE u32: `call 0x4df1d3` (returns sub_43827E(this+15)) followed by `call 0x695670` (thunk to vtable +0x48 = u32 writer).
+    # The loop is not linearized by the scan above, which produced a wrong `u8 u8 u8 u32`. sub_437FB8 / sub_4DD9AC write
+    # client object state, not the packet. The u32 was missed in the first pass (OPEN_ITEMS 14a corrected in round 47).
     if op == "81":
-        lays = collections.OrderedDict([("u8 count, count x u8 (004CCCE2 loop, per branch)", ["004CCCE2"])])
+        lays = collections.OrderedDict([("u8 count, count x u8, u32 (004CCCE2 loop + trailing u32, 4CCD87-4CCD90)", ["004CCCE2"])])
+    # C2S 79 FOLLOW_USER_INTO_ROOM (single sender, CA.exe L173640-L173670, reached at 004C070B): `str`, `u8` (a3), `u8 cnt`,
+    # `cnt` x u8 slot codes, `u8` (a4), then an unconditional `u32` (`sub_4DF1D3` state). Round 47: the linear scan read this as `str u8*6`.
+    if op == "79":
+        lays = collections.OrderedDict([("str u8 u8 u8*cnt u8 u32 (004C070B, L173640-173670, per branch)", ["004C070B"])])
+    # C2S 288 SHOP_CART_CHECKOUT_SAVE_FXITEM (CA.exe 0053809C, `CShopStageNew::sub_53809C`, L281986-L282026): `u32`
+    # (*(this+28166), slot not verified), `u32 count`, `count` x `[u32, u32, u32]`. Total is exactly 8 + 12*count (OPEN_ITEMS 10.9).
+    if op == "288":
+        lays = collections.OrderedDict([("u32 u32 (u32 u32 u32)×count (0053809C, L281986-282026)", ["0053809C"])])
     # C2S 38 (00529D8E L269623-L269645): `u8 mode, u8 count`, `count` times `str, u32`, then `u8` and `u32` unconditionally.
     if op == "38":
         lays = collections.OrderedDict([("u8 u8 (str u32)×count u8 u32 (count = second u8)", ["00529D8E"])])

@@ -525,7 +525,8 @@ function handleShopCartBuy(rt: RouterRuntime, session: ClientSession, r: PacketR
   }
   const firstArg = r.u32();
   const declaredCount = r.u32();
-  if (declaredCount > MAX_SHOP_CART_ENTRIES || r.remaining < declaredCount * 12) {
+  // Native C2S 288 is exactly `u32, u32 count, count x [u32,u32,u32]` (OPEN_ITEMS 10.9): trailing bytes are a mismatch too.
+  if (declaredCount > MAX_SHOP_CART_ENTRIES || !r.hasExactly(declaredCount * 12)) {
     session.sendPacket(buildS2C204BuyResult(COUPON_RESULT.OK_KR));
     session.sendPacket(buildS2C198CashUpdate(session.account.cash, 1));
     return;

@@ -321,7 +321,7 @@
 
 - ~~`server/docs/PROTOCOL_SPEC.md` 缺 C2S 302 條目~~（第三十六回合已補：送出點 `004BC236`，0 bytes）。
 - `README.md` 與 `.env.example`：`BNB_BIND_HOST` 預設 `0.0.0.0` 與示例 `127.0.0.1` 不一致（已知，註解標示為本地開發設定，未改）。
-- `CA.exe.c` 已依用戶指示放回根目錄並由 Git 追蹤（與 `references/decompilation/CA.exe.c` 相比，僅兩處長註解行尾空白不同；以用戶指定的 `references/` 版本為準）。
+- `CA.exe.c` 已依用戶指示放回根目錄並由 Git 追蹤；第四十七回合以 `cmp` 核實與 `references/decompilation/CA.exe.c` **逐位元組相同**（先前「僅兩處行尾空白不同」之敘述已過時）。
 - 反編譯核對工具（`server/scripts/native-layouts/gen_table.py`）改讀根目錄 `CA.exe.c`，新 clone 可重現。
 
 
@@ -396,12 +396,12 @@
 
 | # | 項目 | 結論與處置 | 依據 |
 |---|---|---|---|
-| 14a | 原生布局 | **`u8 count`，然後恰好 `count` 個 `u8` 槽位代碼（每槽 `sub_4879BC` 結果 `& 7`，或 12），無 u32、無其他尾段**。原 `u8 u8 u8 u32` 為生成器對迴圈的誤判（線性掃描無法展開 `do…while`） | `CA.exe.c` `CNormalLobbyStrategy::sub_4CCCE2`（L183790 起）：`sub_5D949D`（`sub_43827E(this+8)`，混淆整數）、`sub_695630`（虛表槽 +64，1 位元組寫入；推定對應 `0x695FE0`（`a2+1`），虛表槽位未以二進位直接核對）、`sub_4879BC`、`sub_4DD9AC`／`sub_437FB8`（寫物件狀態，非封包寫入） |
-| 14b | 服務器 | `lobby.ts` `handlePracticeRoom`：`remaining < 1` 或 `hasExactly(count)` 不符即整包丟棄（不建立房間、不回應）；原本的可選 u32 與 `min(cnt, remaining)` 寬鬆跳過已移除 | `server/src/server/handlers/lobby.ts` |
+| 14a | 原生布局（**第四十七回合更正：此列「無 u32」為錯誤**） | **`u8 count`，`count` 個 `u8` 槽位代碼（每槽 `sub_4879BC` 結果 `& 7`，或 12），然後恰好一個 `u32`**。該 `u32` 為 `call 0x4df1d3`（`sub_43827E(this+15)`）之回傳值，經 `call 0x695670`（虛表 +0x48，4 位元組寫入器）寫出（`0x4CCD87..0x4CCD90`）。第十八回合續把它誤判為「無尾段」，導致伺服器 `hasExactly(count)` 丟棄所有真實客戶端的建立練習房封包（變異驗證：5 個 e2e 用例失敗）。已修正為 `r.remaining === count + 4`。原列 `u8 u8 u8 u32` 為生成器對迴圈的誤判（線性掃描無法展開 `do…while`） | `CA.exe.c` `CNormalLobbyStrategy::sub_4CCCE2`（L183790 起）：`sub_5D949D`（`sub_43827E(this+8)`，混淆整數）、`sub_695630`（thunk → 虛表 +0x40 → `0x695FE0`，1 位元組寫入，已核實）；`sub_695670`（thunk → 虛表 +0x48 → `0x696100`，4 位元組，已核實）、`sub_4879BC`、`sub_4DD9AC`／`sub_437FB8`（寫物件狀態，非封包寫入） |
+| 14b | 服務器 | `lobby.ts` `handlePracticeRoom`：`remaining < 1` 或 `hasExactly(count + 4)` 不符即整包丟棄（不建立房間、不回應；第四十七回合起含 u32 尾段，見 14a）；槽位值域另由 17o／17t 檢查；原本的可選 u32 與 `min(cnt, remaining)` 寬鬆跳過已移除 | `server/src/server/handlers/lobby.ts` |
 | 14c | 測試 | `server/tests/e2e.test.ts` 三處 C2S 81 載荷移除多餘的 `u32(0)`（`u8(1).u8(slot)`）；全套 386 通過；tsc exit 0 | `check20.log` |
 | 14d | 文件與分類器 | `gen_table.py` 新增 81 覆寫；`NATIVE_C2S_LAYOUTS.md` 第 60 列更新；`server_reads.json` 81 與 306 由 none 更正為 strict（306 為 §13.1a 的同一輪更正） | `server/scripts/native-layouts/` |
-| 14e | 未驗證 | 槽位代碼的合法範圍（0..7 與 12）未由服務器檢查（服務器忽略其值，與原行為相同）；`sub_43827E(this+8)` 的上限未證實，因此不設上限，依封包長度約束 | — |
-| 14f | 未加專屬負向測試 | 短封包與尾隨位元組的整包丟棄，目前僅由程式碼審查覆蓋，未有 e2e 負向用例 | — |
+| 14e | 已更正（見 17o、17t） | 槽位代碼的合法範圍（0..7 與 12）現由服務器檢查（`isNativeLobbySlotCode`）；原列「服務器忽略其值」已不成立。仍未決：`sub_43827E(this+8)` 的上限未證實，因此 `count` 不另設上限，僅依封包長度約束。 | — |
+| 14f | 已更正（見 17t） | 短封包與尾隨位元組的整包丟棄已有 e2e 負向用例（`e2e.test.ts` 約 L1147–1158）。 | — |
 
 ## 15. 第十八回合續：C2S 113 RESCUE_COIN（subType 15）原生布局與嚴格化
 
@@ -452,10 +452,15 @@
 | 17o | C2S 75 槽位碼值域（**已實作**） | 原生每個槽位位元組為 `sub_4879BC(…) & 7`（0..7）或常數 `12`（未開放槽位；`sub_4CAC9F` L182166、交換形態 X1 `sub_4CB60D` L182613、X2 `sub_4CC28E` 同規則）。伺服器 `tryNormalCreateRoom`／`tryExchangeCreateRoom` 原本以 `skip(cnt)` 不檢查值域；現改為任一值不在 {0..7, 12} 即整包拒絕（不回 S2C 79、無副作用）。新用例「C2S 75 CREATE_ROOM rejects slot codes…」：合法 `0,12` 建房；普通形態 `8`、`13` 與交換形態 `9` 無回應。變異：舊 `lobby.ts` 0 pass／1 fail（已還原並 `cmp`）。 | `lobby.ts` `isNativeLobbySlotCode`；`e2e.test.ts` |
 | 17p | `005D8879`（C2S 6 布局 `u8 str u32` 的第二個送出點）**已關閉：死碼** | PE 掃描 `CA.exe`：`.text` 內全部 `E8`／`E9` 相對呼叫目標，以及檔案內任何 4 位元組值等於 `0x5D8879` 的絕對指標，皆無命中；同一掃描對已知目標 `sub_693100`（5 個呼叫點）可正確命中，證明掃描器有效。限制：不能排除執行期計算的間接呼叫；但靜態上無任何引用。布局 `u8 str u32` 仍由另一送出點 `004C55BA` 產生，伺服器既有接受行為不變。 | 二進位掃描（本回合） |
 
+| 17q | C2S 79 `FOLLOW_USER_INTO_ROOM` 尾段（**已實作**） | 唯一送出點 `sub_4C070B`（`CA.exe.c` L173640–L173670，`possible_ctor_or_dtor_3(v9, 79)`）：`str 目標`、`u8 a3`、`u8 cnt`、`cnt`×`u8` 槽位碼（`sub_4879BC & 7` 或 12）、`u8 a4`、無條件 `u32 v7`（`sub_4DF1D3` 結果，條件 `sub_4DD5CF()!=0`，否則 0）。伺服器 `handleFollowUserIntoRoom`（`lobby.ts`）原本只讀 `str`、其餘靜默忽略，現改為精確解析：長度不符或槽位碼越界即整包丟棄，不查找目標、不回 S2C 80。`a3`／`a4`／`v7` 的語意未證實，伺服器不使用其值。測試：4 個既有 C2S 79 載荷補齊尾段；新增用例「C2S 79 FOLLOW_USER_INTO_ROOM requires the native …」（缺尾段、多餘位元組、槽位 9 皆無回應；原生形態對未知目標回 S2C 80 `CANT_JOIN_ROOM`）。變異：改前 `lobby.ts` 0 pass／1 fail（已還原並 `cmp`）。 | `CA.exe.c` L173640–173670；`lobby.ts`；`e2e.test.ts` |
+| 17r | C2S 288 尾端精確（**已實作**）；C2S 81 `hasExactly` 統一 | C2S 288 `sub_53809C` 布局恰為 `u32, u32 count, count×(u32,u32,u32)`，總長 `8 + 12·count`。原伺服器只檢查 `remaining ≥ count·12`，尾端多餘位元組被靜默接受；現改為 `hasExactly(count·12)`，不符即走既有失敗分支（S2C 204 + 198，不發放道具、不扣款）。新增負向斷言（購物車正向用例之後，尾端一個位元組不發放道具）；探測的失敗回覆以 `drainQueue` 清除，避免污染後續 `waitForOpcode`。變異：改前 `shop.ts` 2 fail（已還原並 `cmp`）。C2S 81 與 288 的檢查統一為 `hasExactly`，語意不變，使生成器分類器（`server_reads.ts`）正確辨識為 strict（原 `!==` 形式被判為 min-guard／none）。 | `shop.ts` `handleShopCartBuy`；`lobby.ts` `handlePracticeRoom`；`e2e.test.ts` |
+| 17s | 生成器與分類器（第四十七回合終） | `gen_table.py` 新增 79、288 覆寫（線性掃描對 79 誤記為 `str u8*6`、對 288 誤記為 `u32*5`，皆已改為迴圈感知的布局）。`server_reads.json` 覆寫（79、81、288 皆 strict；此前倉庫版 81 為 strict、重生版為 min-guard，已由 `hasExactly` 統一解決，不再分歧）。`NATIVE_C2S_LAYOUTS.md` 181 列、307 送出點；`PACKET_CATALOG.md` 重生。 | `server/scripts/native-layouts/`；`server/scripts/assets/build_packet_catalog.py` |
+| 17t | 14 節殘留項更正（§14 列已同步） | §14e「槽位代碼未由伺服器檢查」已不成立：C2S 75（普通與交換形態）與 C2S 81 皆以 `isNativeLobbySlotCode`（值域 {0..7, 12}，見 17o）逐一檢查，越界即整包丟棄。§14f「無專屬負向測試」已不成立：C2S 81 短封包、多餘位元組與非原生槽位的負向用例位於 `e2e.test.ts` 約 L1147–1158。§14a 的布局（`u8 count`、槽位、`u32`）為現行正確描述。 | §14；`lobby.ts` `handlePracticeRoom`；`e2e.test.ts` |
+
 **本回合驗證**
 
 - `bun test` e2e＋protocol：173 pass／0 fail（新增 C2S 76、C2S 8、C2S 2／31 負向用例）。
 - 變異驗證：C2S 2 精確尾段（新用例 0 pass／1 fail）、C2S 76 舊寬鬆解析（新用例 0 pass／1 fail）、C2S 8 舊位移計算（Pass-18 0 pass／1 fail）；每次還原後以 `cmp` 核對。
 - 生成器：`gen_table.py`、`server_reads.ts`、`build_packet_catalog.py` 皆由工作樹重新產生。
-- `bun run check`（`server/`）：exit 0，393 pass／0 fail（含本回合新增的 C2S 75 槽位碼用例）。
+- `bun run check`（`server/`）：exit 0，393 pass／0 fail（含本回合新增的 C2S 75 槽位碼用例）。**第四十七回合終（本節之後的最終版）**：`bun run check` exit 0，394 pass／0 fail（含 17q 的 C2S 79 用例）；`bun test server/tests/e2e.test.ts` 84 pass／0 fail。
 - 本回合另：寫入寬度以反組譯核實（17j）；`005D8879` 以二進位掃描判定為死碼（17p）；`scan_unknowns.py --list` 重核為 118（17l）。
