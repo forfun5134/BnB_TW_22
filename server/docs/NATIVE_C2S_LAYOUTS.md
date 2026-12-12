@@ -47,11 +47,11 @@
 | 68 | FIND_USER | 4 | `str` (004AEB10, 0053DEEA, 0053DF86, 0054ABB7) | min-guard |
 | 69 | QUERY_GUILD_ICON_META | 1 | `u32` (004A0321) | min-guard |
 | 70 | EXCHANGE_INVITE_ACTION | 5 | `u8 str` (004ABBDE, 004AF840, 004AF840, 004AF840, 004AF840) | min-guard |
-| 71 | CHANNEL_CHAT_TOGGLE | 1 | `u8` (004A63C9) | strict |
+| 71 | CHANNEL_CHAT_TOGGLE（第五十回合更正：交換選取索引，非密語開關） | 1 | `u8 index` (004A63C9，唯一送出點，寫入 `dword_929D6C+120`) | strict |
 | 72 | SPEAKER_MEGAPHONE_SEND | 1 | `u8 u8 str` (004A3E36) | min-guard |
 | 73 | SET_LOCAL_CHAR_TYPE | 2 | `u8 u8` (004BABFF, 0054728B) | min-guard |
 | 74 | SET_PREMIUM_ITEM_STATUS | 1 | `u8 u8` (005ED25A) | min-guard |
-| 75 | CREATE_ROOM | 5 | `u8 str str u8 u8 u8 u8` (004CAC9F)<br>`u8 str u8 u8 u8` (004CAC9F)<br>`str str u8 u8 u8 u8 u32` (004CB60D, 004CD379)<br>`str str u8 u8 u8 u8 u8 u32` (004CC28E) | strict |
+| 75 | CREATE_ROOM（第五十回合依 PyClassInformer 更正歸屬） | 4 | `u8 flag` + `str title`, flag=0 → `u8 cnt, cnt*u8`；flag≠0 → `str pw, u8 cnt, cnt*u8, u8 selIdx` (004CAC9F, 交換)<br>`str str u8 u8 slots u32` (004CB60D, 階級)<br>`str str u8 u8 slots u8 u32` (004CC28E, 任務；`u8 mode` 為 0、`u32` 為 0)<br>`str str u8 u8 slots u8 u32` (004CD379, 一般) | strict |
 | 76 | JOIN_ROOM | 2 | `u16 u32 u8 str u8 u8` (004C4D93)<br>`u16 u32 u8 u8 u8` (004C7D37) | strict |
 | 77 | QUICK_JOIN_ROOM | 1 | `u8 (count) (u8)×count u8 (004C83BA L180198-L180208)` (004C83BA) | strict |
 | 78 | LEAVE_ROOM | 1 | `(empty)` (005AA580) | none |

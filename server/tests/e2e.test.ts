@@ -1194,7 +1194,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     client.drainQueue();
 
     // Native slot bytes are `sub_4879BC & 7` (0..7) or the constant 12 (CA.exe L182166). Anything else drops the whole packet.
-    // Normal form: u8 flag=0, str title, u8 cnt, cnt*u8. Exchange-style form: str title, str pw, u8 sub, u8 cnt, cnt*u8, u32 rules.
+    // Exchange form (sub_4CAC9F): u8 flag=0, str title, u8 cnt, cnt*u8. Ladder/Mission/Normal: str title, str pw, u8 n2, u8 cnt, cnt*u8, tail.
     client.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).u8(0).str("SlotProbe").u8(1).u8(8));
     client.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).u8(0).str("SlotProbe").u8(1).u8(13));
     client.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("SlotProbe").str("").u8(0).u8(1).u8(9).u32(0));
@@ -1205,6 +1205,23 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     const s79 = await client.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT);
     const r79 = new PacketReader(s79.payload, 3);
     expect([r79.u16(), r79.u8()]).toEqual([S2C_OP.CREATE_ROOM_RESULT, 0]);
+    client.close();
+  });
+
+  test("C2S 75 exchange flag form: the trailing selection index is not a room capacity (native sub_4CAC9F)", async () => {
+    const suffix = Date.now();
+    const title = `OptIdx${suffix}`;
+    const acct = server.store.createAccountWithCharacter(`optIdx${suffix}`, "pw", "Opt Index");
+    const ch = acct.characters[0]!;
+    const { client } = await enterChannelClient(server.ports.gamePort, [{ charId: ch.char_id, charSn: ch.sn }]);
+    await Bun.sleep(20);
+    client.drainQueue();
+    // flag=1, title, pw, cnt=1, slot 0 (open), selIdx=3. The index is the picked list entry, never the player count.
+    client.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).u8(1).str(title).str("pw").u8(1).u8(0).u8(3));
+    const res = await client.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT);
+    const r79 = new PacketReader(res.payload, 3);
+    expect([r79.u16(), r79.u8()]).toEqual([S2C_OP.CREATE_ROOM_RESULT, 0]);
+    expect(server.rooms.listRooms().find((r) => r.title === title)?.maxPlayers).toBe(8);
     client.close();
   });
 
@@ -3621,7 +3638,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     expect(monInfo.title).toBe("怪物大作戰");
     expect(monInfo.mode).toBe(14);
     expect(monInfo.hasPw).toBe(1);
-    expect(monInfo.ruleFlags).toBe(0x11223344);
+    // The u32 tail is the selected map (CA.exe sub_4DF1D3). 0x11223344 is out of range, so the default map 302 is used.
+    expect(monInfo.ruleFlags).toBe(0);
+    expect(server.rooms.listRooms().find((r) => r.title === "怪物大作戰")?.mapId).toBe(302);
     await g1.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT);
 
     // 3. Decompilation-derived CA.exe CPrepareStage C2S 21 (`InviteUser` with targetId != self) -> peer receives S2C 25 (`sub_4C7D37` normal channel)
@@ -3795,7 +3814,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     r82Empty.u16();
     const emptyInfo = readRoomInfo(r82Empty);
     expect(emptyInfo.title.length).toBeGreaterThan(0);
-    expect(emptyInfo.ruleFlags).toBe(0x44);
+    // A valid selected map index (0x44 = 68 in Fx.idx) becomes the room map; rule flags are no longer carried here.
+    expect(emptyInfo.ruleFlags).toBe(0);
+    expect(server.rooms.listRooms().find((r) => r.title === emptyInfo.title)?.mapId).toBe(0x44);
     await g1.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT);
     g1.send(PacketWriter.base(C2S_OP.LEAVE_ROOM, 2));
 
@@ -5524,7 +5545,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     const { client: c3 } = await enterChannelClient(ports.gamePort, [{ charId: "par6C", charSn: sn3 }]);
 
     try {
-      // 2. C2S 75 CExchangeLobbyStrategy::sub_4CB60D (`subFlag = 2|3`, 4-byte u32 ruleFlags)
+      // 2. C2S 75 CLadderLobbyStrategy::sub_4CB60D (`subFlag = 2|3`, 4-byte u32 selected map)
       c1.drainQueue();
       c1.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("交換戰房").str("pw9").u8(2).u8(1).u8(1).u32(0x12345678));
       const s79Ex = await c1.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT);
@@ -5534,7 +5555,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       const exIdx = r79Ex.u16();
       const exSn = r79Ex.u32();
       expect([r79Ex.u8(), r79Ex.u8(), r79Ex.u8()]).toEqual([1, 0, 0]);
-      expect(server.rooms.getRoom(exSn)!.ruleFlags).toBe(0x12345678);
+      // Ladder tail 0x12345678 is out of range → default map 302; ruleFlags stay 0.
+      expect(server.rooms.getRoom(exSn)!.ruleFlags).toBe(0);
+      expect(server.rooms.getRoom(exSn)!.mapId).toBe(302);
       expect(server.rooms.getRoom(exSn)!.maxPlayers).toBe(8);
 
       // C2S 84 -> S2C 93 sets mode=1 (Kart), mannerFlag=1, clears pw="" without corrupting maxPlayers
@@ -8076,15 +8099,11 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       const r289 = new PacketReader((await c1.waitForOpcode(S2C_OP.LADDER_RESTRICT_STATUS)).payload, 3);
       expect([r289.u16(), r289.u8()]).toEqual([S2C_OP.LADDER_RESTRICT_STATUS, 0]);
 
-      // 2. Whisper toggle (`C2S 71`): off blocks peer whispers (`S2C 24`), on restores delivery (`S2C 23`)
-      c2.send(PacketWriter.base(C2S_OP.CHANNEL_CHAT_TOGGLE, 2).u8(0));
-      await Bun.sleep(20);
-      c1.drainQueue();
-      c1.send(PacketWriter.base(C2S_OP.WHISPER_CHAT, 2).str(c2Info.char_id).str("secret1"));
-      const r24 = new PacketReader((await c1.waitForOpcode(S2C_OP.WHISPER_ERROR)).payload, 3);
-      expect([r24.u16(), r24.u8(), r24.str()]).toEqual([S2C_OP.WHISPER_ERROR, 0, c2Info.char_id]);
-
+      // 2. C2S 71 is the exchange selection index (CA.exe sub_4A63C9), not a whisper toggle: values 0 and 1 never
+      //    block peer whispers, and a length other than one byte is dropped without effect.
       c2.send(PacketWriter.base(C2S_OP.CHANNEL_CHAT_TOGGLE, 2).u8(1));
+      c2.send(PacketWriter.base(C2S_OP.CHANNEL_CHAT_TOGGLE, 2).u8(0).u8(0));
+      c2.send(PacketWriter.base(C2S_OP.CHANNEL_CHAT_TOGGLE, 2).u8(0));
       await Bun.sleep(20);
       c2.drainQueue();
       c1.send(PacketWriter.base(C2S_OP.WHISPER_CHAT, 2).str(c2Info.char_id).str("secret2"));
@@ -8339,18 +8358,13 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       await Bun.sleep(25);
       expect(c2.drainQueue().some((frame) => frame.opcode === S2C_OP.WHISPER_MESSAGE)).toBe(false);
 
-      // The distinct native C2S 20 whisper still respects the whisperEnabled toggle.
-      c1.send(PacketWriter.base(C2S_OP.WHISPER_CHAT, 2).str(c2Info.char_id).str("hello20"));
-      const r23Ok = new PacketReader((await c2.waitForOpcode(S2C_OP.WHISPER_MESSAGE)).payload, 3);
-      expect(r23Ok.u16()).toBe(S2C_OP.WHISPER_MESSAGE);
-      expect(r23Ok.str()).toContain("hello20");
-
+      // C2S 71 selection index 0 does not block the native C2S 20 whisper either.
       c2.send(PacketWriter.base(C2S_OP.CHANNEL_CHAT_TOGGLE, 2).u8(0));
       await Bun.sleep(15);
-      c1.send(PacketWriter.base(C2S_OP.WHISPER_CHAT, 2).str(c2Info.char_id).str("blocked20"));
-      const r24Err = new PacketReader((await c1.waitForOpcode(S2C_OP.WHISPER_ERROR)).payload, 3);
-      expect([r24Err.u16(), r24Err.u8(), r24Err.str()]).toEqual([S2C_OP.WHISPER_ERROR, 0, c2Info.char_id]);
-      c2.send(PacketWriter.base(C2S_OP.CHANNEL_CHAT_TOGGLE, 2).u8(1));
+      c1.send(PacketWriter.base(C2S_OP.WHISPER_CHAT, 2).str(c2Info.char_id).str("after71"));
+      const r23After = new PacketReader((await c2.waitForOpcode(S2C_OP.WHISPER_MESSAGE)).payload, 3);
+      expect(r23After.u16()).toBe(S2C_OP.WHISPER_MESSAGE);
+      expect(r23After.str()).toContain("after71");
 
       // 3. C2S 310 expired inventory purge triggers S2C 194 refresh & C2S 308/318 modal state
       c1.drainQueue();

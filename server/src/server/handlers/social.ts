@@ -915,9 +915,11 @@ export function handleSocialPacket(rt: RouterRuntime, session: ClientSession, op
       return true;
 
     case C2S_OP.CHANNEL_CHAT_TOGGLE:
-      // Native sender (C2S 71) writes exactly one u8.
+      // C2S 71 is the exchange selection index, not a whisper toggle. Its only native sender is CA.exe `sub_4A63C9`
+      // (`push 0x47` + CSendPacket ctor at 0x4A63DD), which writes one u8 taken from `dword_929D6C+120` (the result
+      // of the selection dialog `sub_4CAB0D`; -1 on cancel). Exactly one byte is required; whisper state is unchanged.
       if (r.remaining !== 1) return true;
-      session.whisperEnabled = r.u8() !== 0;
+      r.u8();
       return true;
 
     case C2S_OP.SET_LOCAL_CHAR_TYPE: {

@@ -160,6 +160,7 @@ export class ClientSession {
   /** Native same-channel Lobby resume (C2S 296/301) is allowed only after a successful C2S 6. */
   public channelResumeAllowed = false;
   public shopModalState = 0;
+  /** Peer whisper gate (S2C 24 when false). No native packet sets it false: C2S 71 is the exchange selection index. */
   public whisperEnabled = true;
   public clientSettingsMask = 0;
   public accountAckReceived = false;

@@ -212,7 +212,7 @@ export const C2S_OP = {
   QUERY_GUILD_ICON_META: 69,
   /** 1:1 exchange invite / accept / decline (`sub_4AF840` -> `S2C 73`). */
   EXCHANGE_INVITE_ACTION: 70,
-  /** Toggle channel chat state (`sub_4A63C9`). */
+  /** Exchange selection index (`sub_4A63C9`, one u8). The name is historical: C2S 71 is not a whisper toggle. */
   CHANNEL_CHAT_TOGGLE: 71,
   /** Send channel speaker / megaphone (`sub_4A3E36` -> `S2C 77`). */
   SPEAKER_MEGAPHONE_SEND: 72,

@@ -508,21 +508,21 @@
 | # | 項目 | 目前已知 | 尚缺 |
 |---|---|---|---|
 | 18.4a | 205 名稱與縮圖（實機） | 名稱欄位 +8／+80 使用 Fx.idx 內部檔名；縮圖路徑為 `"Theme/"+(+156)`（反組譯 VA `0x4E0078` 的 `push` 參數證實）；`Fx.idx`、`CharTE.idx`、`EmoTE.idx` 內無 `Theme/` 條目，圖片是否存在未證實。 | 實機截圖確認列表顯示與縮圖。 |
-| 18.4b | C2S 75 `optMax`（普通形態 flag≠0 之末位元組） | 來源為 `CExchangeLobbyStrategy` 物件的 `this+12`（`sub_4CAC9F` L182174、L182316 呼叫）。該位元組在建構子與已檢視的設值路徑中未見寫入，寫入點未定位。伺服器目前於 2..8 之外回退 8。 | `this+12` 的寫入點（需追蹤 `sub_4CAF72` 的呼叫鏈）。 |
-| 18.4c | C2S 79 尾段 `u32`（`sub_4DF1D3` 回傳值） | 條件為 `sub_4DD5CF()!=0`，否則 0；`sub_4DF1D3` 為客戶端狀態整數，語意未證實（伺服器不使用）。 | `sub_4DF1D3` 語意證據。 |
+| 18.4b | C2S 75 flag≠0 版型末位元組 | **已解決（§19.2）**：為交換選取對話框的列表索引，不是人數。 | — |
+| 18.4c | C2S 75 Ladder／Normal 的 u32 尾段 | **已解決（§19.3）**：為地圖列表所選位置（`sub_4DF1D3(this+15)`），伺服器以此選圖，超界退回 302。C2S 79 尾段之 u32 仍未在 79 送出函式內直接證實（伺服器不使用）。 | 79 送出函式的直接證據（僅影響 79 的 u32，不影響本回合決定）。 |
 | 18.4d | TEXT_SLICE 64 處的客戶端輸入上限 | 已確認暱稱 14 字元（中文 2）、封號規則來自 `csysstr.ssd`；CA.exe 中無 `SetLimitText`。對應封包與多數截斷點未定位。 | 客戶端文字控制項長度來源。 |
 | 18.4e | 等級上限 `sub_5ED43B` 的被比較值 | 比較方向已證實（18.1c），被比較的 12 位元組記錄 +20 欄位語意未證實。 | 該記錄的來源與欄位定義。 |
 | 18.4f | `mannerFlag`（`lobby.ts` 房間設定的 u8） | 伺服器只存放與回送；客戶端用途未證實（與 §7 之房間 flag 相關）。 | 客戶端房間設定 UI 或旗標語意。 |
 | 18.4g | RESCUE_COIN `a2`、`charIdx` 與 `sub_43827E(this+8)` 上限、C2S 76 `cnt` 上限、C2S 38 短尾 | 見 §15、§17 既有記錄。 | 逐項反編譯核對。 |
 | 18.4h | `packet.ts:424` degree 1..3 Connect 布局 | 目前僅支援 degree 0 初始問候；未見客戶端送出 degree 1..3 的證據。 | 客戶端送出 degree 1..3 之樣本或反編譯證據。 |
 | 18.4i | S2C 55 送出點、S2C 270–280 客戶端讀取器 | 未找到送出點；枚舉未定義。 | 台版封包樣本或客戶端行為證據。 |
-| 18.4j | 309 類型 35 門控（§13.3g） | 代碼未強制。 | 用戶決定，或官方資料證明對應關係。 |
+| 18.4j | C2S 309 `sub_44525F(item+20)==35` 門控（§13.3g） | **外部證據阻擋（§19.4）**：送出端 `sub_58EAEF` 條件為 `sub_44525F(record+20)==35 && sub_5CDBD9(1)`。`record+20` 由客戶端商品記錄以加密結構解碼（`sub_44525F` 讀取 `record+8` 指向的結構並以 XOR 校驗），伺服器的 `shop_catalog` 無此欄位，也無法由本地資產重建。`sub_5CDBD9(1)` 讀取混淆全域 `this_1` 的位元遮罩，TW 值未知。 | 商品表中每個 309 商品的解碼後 `+20` 值與 TW 客戶端 `this_1` 遮罩值，或官方商品資料。 |
 
 ### 18.5 營運決策（程式無法替代）
 
 §6.1–6.12 不變。本回合新增待決：`068ab18`、`16240e6`、`808684d` 已推送但未經用戶同意，是否追認或撤回尚未決定；`d554b67` 撤回與否尚未決定。
 
-**用戶待決（需用戶回覆後才可動作）**：(1) C2S 309 的 `sub_44525F(item+20)==35` 門控（18.4j）；(2) `d554b67` 撤回與否；(3) C2S 71 語意衝突（文件稱密語開關，反編譯唯一送出點 `sub_4A63C9` 顯示為交換選取索引；原樣保留，未改行為與文件）；(4) C2S 75 四種布局的歸屬與 `optMax` 語意（伺服器 `lobby.ts` 註解與 PyClassInformer 不符；原樣保留，未改行為與文件）。
+**用戶決定（第五十回合，已依決定執行，見 §19）**：C2S 71 改為交換選取索引；C2S 75 歸屬與尾段依反編譯更正；d554b67 及已推送之 068ab18、16240e6、808684d 經用戶追認全部保留；C2S 309 門控要求強制，但因外部證據阻擋（18.4j）未能實作，行為維持原樣。
 
 ### 18.6 文件與程式的殘留（已知）
 
@@ -535,4 +535,47 @@
 - e2e（根目錄 `bun test server/tests/e2e.test.ts`）：85 pass／0 fail。
 - `cmp CA.exe.c references/decompilation/CA.exe.c`：一致。
 - Windows `bun start` 方案：沙箱實測三組設定（見 18.1f）。
+
+## 19. 第五十回合：用戶決定之執行與結果
+
+用戶於本回合就三項反編譯相關結論作出決定，以下依決定執行並以反編譯證據與測試驗證。
+
+### 19.1 C2S 71（`CHANNEL_CHAT_TOGGLE`）：交換選取索引，非密語開關
+
+- 證據：位元組樣式 `6a 47`（push 0x47）於 `.text` 共 23 處，唯一後接 CSendPacket 建構子的是 0x4A63DD（`sub_4A63C9`）。呼叫者 `CA.exe.c` L158476、L179914、L182061；送出點 L150364。原生沒有任何路徑以 71 關閉密語。
+- 伺服器（`social.ts`）：僅接受恰好一個 u8，丟棄其值，**不改變 `whisperEnabled`**。`whisperEnabled` 目前無原生封包將其設為 false，欄位與 S2C 24 分支保留（`lobby.ts`）。
+- 文件：`PROTOCOL_SPEC.md`、`PACKET_CATALOG.md`、`NATIVE_C2S_LAYOUTS.md` 的 71 列已更正；`opcodes.ts` 保留常數名 `CHANNEL_CHAT_TOGGLE` 並註明歷史名稱。
+- 測試：`e2e.test.ts` 密語段改為「71 的 0 與 1 皆不阻擋密語，兩個位元組的 71 被丟棄」；變異（71 恢復為密語開關）造成 Pass-18 1 fail，已還原。
+
+### 19.2 C2S 75 交換 flag 形態末位元組：選取索引，非人數
+
+- 證據：`sub_4CAC9F` 尾端寫入 `*(this+12)`（L182174）；`this+12` 由 `sub_4CABB1`、`sub_4CABBE` 寫入，值為 `sub_4CAB0D()`（選取對話框結果；取消為 −1）。
+- 伺服器：`tryExchangeLobbyCreateRoom` 讀取並丟棄該 u8，房間人數固定 8。
+- 測試：新增 `C2S 75 exchange flag form`（`selIdx=3` 不改變人數）；變異（以 selIdx 作為人數）造成 1 fail，已還原。
+
+### 19.3 C2S 75 歸屬與 u32 尾段
+
+- 歸屬（PyClassInformer）：`sub_4CAC9F`→Exchange、`sub_4CB60D`→Ladder、`sub_4CC28E`→Mission、`sub_4CD379`→Normal。`lobby.ts` 原註解與函式名（將 `sub_4CB60D` 等稱為交換）已更正為 `tryStandardLobbyCreateRoom`（Ladder／Mission／Normal 的 `str str` 形態）與 `tryExchangeLobbyCreateRoom`（flag 形態）。
+- u32 尾段：Ladder 為 `sub_4DF1D3(this+15)`，該函式回傳 `sub_43827E(this+15)`，即地圖列表所選位置；`this+15` 由 `sub_4DE545` 從登錄檔 `LastSelectedDynamicMapIdx` 還原，寫入端 `sub_4DE5E4` 寫入 `sub_4DDAF2(位置)`（id，與 205 表 `id = 位置` 一致）。Normal 為 `sub_4CCDBC` 的所選地圖；Mission 為常數 0。
+- 伺服器：`selectedMapFromTail`（0＝未選，預設 302）；其餘交由 `rooms.createRoom` 驗證，超界退回 302。`ruleFlags` 不再由此欄位填入（固定 0）。
+- 測試更正：`怪物大作戰`（0x11223344，超界）→ mapId 302；空標題（0x44，有效）→ mapId 68；Ladder 測試（0x12345678，超界）→ mapId 302。
+- 殘留：Mission 與 Normal 的 5 位元組尾段無法以位元組區分（兩者皆為 `u8 mode + u32`）；`n2` 的持久化語意仍未證實（見 18.4f）。
+
+### 19.4 C2S 309 門控（用戶決定：強制）→ 外部證據阻擋，未實作
+
+- 送出端：`sub_58EAEF` 僅在 `sub_44525F(record+20)==35 && sub_5CDBD9(1)` 時送出 309（寫入 `sub_58B871`：Nexon Pass 密碼對話框、item id、數量）。
+- 無法在伺服器實作的原因：(1) `record+20` 由客戶端商品記錄解碼（`sub_44525F` 讀取 `record+8` 指向的結構，以 XOR 與校驗欄位得出），伺服器的 `shop_catalog`（`store.ts` L205–214）只有 `slot_type`、`part_slot`、價格、天數與數量，沒有對應欄位；(2) 無法由本地資產重建商品到該位元組的對應；(3) `sub_5CDBD9(1)` 讀取混淆全域 `this_1` 的位元遮罩，TW 版值未知。現行 309 處理（`shop.ts`）仍為：驗證 Nexon Pass 密碼，失敗回 `NEXON_PASS_MISMATCH`，成功才交給 `handleShopBuy`。
+- 所需證據：每個 309 商品的解碼後 `+20` 值與 TW 客戶端 `this_1` 遮罩，或官方商品資料。在取得前，強制檢查將是捏造的規則，故未實作；行為維持原樣。
+
+### 19.5 d554b67 與已推送提交
+
+用戶決定全部保留（追認）：`d554b67`、`068ab18`、`16240e6`、`808684d`。
+
+### 19.6 本回合驗證
+
+- `bun run check`（`server/`）：398 pass／0 fail，exit 0（含 docs-consistency）。
+- `tsc --noEmit`（`server/`）：exit 0。
+- `bun test server/tests/e2e.test.ts`（根目錄）：86 pass／0 fail。
+- `bun test server/tests/protocol.test.ts`（根目錄）：93 pass／0 fail。
+- 變異（皆已還原並以 cmp 確認）：71 恢復為密語開關 → Pass-18 1 fail；交換 selIdx 作為人數 → 1 fail。
 

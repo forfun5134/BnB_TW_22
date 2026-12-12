@@ -175,12 +175,26 @@ type CreateRoomFields = {
   mode: number;
   maxPlayers: number;
   ruleFlags: number;
+  /** Selected map index from the Ladder/Normal u32 tail (undefined = server default map). */
+  mapId?: number;
 };
 
 /**
- * Exchange lobby layouts (native `CExchangeLobbyStrategy` senders, CA.exe `sub_4CB60D`, `sub_4CC28E`, `sub_4CD379`):
- *   X1 (`sub_4CB60D`): str title, str pw, u8 n2, u8 cnt, cnt×u8, u32 ruleFlags (no mode byte; `sub_4DD5CF()` is constant 1)
- *   X2/X3 (`sub_4CC28E`, `sub_4CD379`): as X1, plus u8 mode before the u32 ruleFlags
+ * Ladder/Normal u32 tail = the map selected in the map list, not rule flags. Ladder sends `sub_4DF1D3(this+15)`, the
+ * selected list position (`sub_4DE5E4` / `sub_4DE545`). Normal sends the per-mode selection (`sub_4CCDBC`). Mission
+ * sends a constant 0 and keeps the default map. 0 means "no selection"; 0xffff keeps its random-map meaning; any other
+ * out-of-range index falls back to the default map inside `createRoom`.
+ */
+function selectedMapFromTail(tail: number): number | undefined {
+  return tail === 0 ? undefined : tail;
+}
+
+/**
+ * Standard lobby layouts with two strings (CA.exe senders, attribution by PyClassInformer):
+ *   Ladder  `CLadderLobbyStrategy::sub_4CB60D`:   str title, str pw, u8 n2, u8 cnt, cnt×slot, u32 selectedMap
+ *   Mission `CMissionLobbyStrategy::sub_4CC28E`:  str title, str pw, u8 n2, u8 cnt, cnt×slot, u8 mode(0), u32 0
+ *   Normal  `CNormalLobbyStrategy::sub_4CD379`:   str title, str pw, u8 n2, u8 cnt, cnt×slot, u8 mode, u32 selectedMap
+ * `n2` drives the manner flag. Mission and Normal share the 5-byte tail, so they are not told apart by bytes.
  * Returns null without consuming when the body is not exactly one of these.
  */
 // Native slot codes in the C2S 75 lobby list (CA.exe `sub_4CAC9F` L182166, X1 `sub_4CB60D` L182613): each byte is
@@ -189,7 +203,7 @@ function isNativeLobbySlotCode(code: number): boolean {
   return code <= 7 || code === 12;
 }
 
-function tryExchangeCreateRoom(r: PacketReader): CreateRoomFields | null {
+function tryStandardLobbyCreateRoom(r: PacketReader): CreateRoomFields | null {
   const mark = r.mark();
   const fail = (): null => {
     r.reset(mark);
@@ -209,23 +223,26 @@ function tryExchangeCreateRoom(r: PacketReader): CreateRoomFields | null {
   for (let i = 0; i < cnt; i++) if (!isNativeLobbySlotCode(r.peekU8At(i))) return fail();
   r.skip(cnt);
   if (r.hasExactly(4)) {
-    const ruleFlags = r.u32();
-    return { title, pw, mannerFlag: Boolean(pw), mode: ROOM_MODE.NORMAL, maxPlayers: 8, ruleFlags };
+    // Ladder: 4-byte tail (u32 selected map).
+    const mapId = selectedMapFromTail(r.u32());
+    return { title, pw, mannerFlag: Boolean(pw), mode: ROOM_MODE.NORMAL, maxPlayers: 8, ruleFlags: 0, mapId };
   }
   if (r.hasExactly(5)) {
+    // Mission (mode byte 0, map tail 0) or Normal (mode byte from the dialog): 5-byte tail (u8 mode, u32 selected map).
     const mode = r.u8();
-    const ruleFlags = r.u32();
-    return { title, pw, mannerFlag: subFlag !== 0, mode, maxPlayers: 8, ruleFlags };
+    const mapId = selectedMapFromTail(r.u32());
+    return { title, pw, mannerFlag: subFlag !== 0, mode, maxPlayers: 8, ruleFlags: 0, mapId };
   }
   return fail();
 }
 
 /**
- * Normal lobby layout (native `CNormalLobbyStrategy::sub_4CAC9F`):
- *   u8 flag (0 or 1), str title, [str pw iff flag≠0], u8 cnt, cnt×u8, [u8 maxPlayers iff flag≠0]
- * `flag` is the password toggle only; the native sender never writes a mode here. Returns null on any other body.
+ * Exchange lobby layout (native `CExchangeLobbyStrategy::sub_4CAC9F`):
+ *   u8 flag (0 or 1), str title, [str pw iff flag≠0], u8 cnt, cnt×u8, [u8 selIdx iff flag≠0]
+ * The trailing u8 is the selected entry index of the exchange selection dialog (`sub_4CAB0D` result, written to
+ * `this+12`), not a room capacity; the room keeps 8 slots. `flag` is the password toggle only. Returns null on any other body.
  */
-function tryNormalCreateRoom(r: PacketReader): CreateRoomFields | null {
+function tryExchangeLobbyCreateRoom(r: PacketReader): CreateRoomFields | null {
   const mark = r.mark();
   const fail = (): null => {
     r.reset(mark);
@@ -247,24 +264,22 @@ function tryNormalCreateRoom(r: PacketReader): CreateRoomFields | null {
   if (r.remaining < cnt) return fail();
   for (let i = 0; i < cnt; i++) if (!isNativeLobbySlotCode(r.peekU8At(i))) return fail();
   r.skip(cnt);
-  let maxPlayers = 8;
   if (flag !== 0) {
     if (!r.hasExactly(1)) return fail();
-    const optMax = r.u8();
-    if (optMax >= 2 && optMax <= 8) maxPlayers = optMax;
+    r.u8(); // selIdx: consumed, not applied (see doc above)
   } else if (!r.hasExactly(0)) {
     return fail();
   }
-  return { title, pw, mannerFlag: undefined, mode: ROOM_MODE.NORMAL, maxPlayers, ruleFlags: 0 };
+  return { title, pw, mannerFlag: undefined, mode: ROOM_MODE.NORMAL, maxPlayers: 8, ruleFlags: 0 };
 }
 
 function handleCreateRoom(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
   // Exactly one native layout must match the whole body; otherwise the packet is dropped before any side effect.
-  const fields = tryExchangeCreateRoom(r) ?? tryNormalCreateRoom(r);
+  const fields = tryStandardLobbyCreateRoom(r) ?? tryExchangeLobbyCreateRoom(r);
   if (!fields) return;
-  const { title, pw, mannerFlag, mode, maxPlayers, ruleFlags } = fields;
+  const { title, pw, mannerFlag, mode, maxPlayers, ruleFlags, mapId } = fields;
 
-  const rm = rt.ctx.rooms.createRoom(session, { title, password: pw, mannerFlag, mode, maxPlayers, ruleFlags });
+  const rm = rt.ctx.rooms.createRoom(session, { title, password: pw, mannerFlag, mode, maxPlayers, ruleFlags, mapId });
   if (!rm) {
     session.sendPacket(buildS2C79CreateRoomResult(CREATE_ROOM_RESULT.SAME_ROOM_EXIST));
     return;
