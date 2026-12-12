@@ -1002,6 +1002,8 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
       .u8(1)
       .encStr("idTW", SOCKET_CONSTANTS.ENC_STR_KEY_ID)
       .encStr("pwTW", SOCKET_CONSTANTS.ENC_STR_KEY_PW)
+      .buffer(new Uint8Array(16))
+      .u32(0)
       .toUint8Array();
     const c2sWire = encodeTcpFrame(c2s, {
       degree: 2,

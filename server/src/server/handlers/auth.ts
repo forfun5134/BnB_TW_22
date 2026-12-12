@@ -67,6 +67,7 @@ import {
 
 const PENDING_FORCE_LOGIN_HMAC_KEY = randomBytes(32);
 const MAX_CRASH_DUMP_ACK_OFFSET = 0xffff_ffff; // S2C 9 carries the cumulative next offset as u32.
+const MAX_CRASH_DUMP_CHUNK_BYTES = 0x3e80; // Native sender reads at most 0x3E80 bytes per chunk (CA.exe.c L419454 ReadFile).
 
 function authenticateLoginCredentials(
   rt: RouterRuntime,
@@ -465,7 +466,7 @@ function canUseRegistrationFlow(session: ClientSession): boolean {
   return session.role === "login" && session.stage === STAGE_ID.LOGIN && session.account === null;
 }
 
-function handleLoginAuth(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+function handleLoginAuth(rt: RouterRuntime, session: ClientSession, r: PacketReader, withHwidTail: boolean): void {
   // A new credential attempt supersedes any outstanding duplicate-login authorization.
   session.pendingForceLogin = null;
   // Shop and GuildIcon listeners are not primary credential-auth endpoints.
@@ -482,12 +483,27 @@ function handleLoginAuth(rt: RouterRuntime, session: ClientSession, r: PacketRea
 
   const credentials: Array<{ username: string; password: string }> = [];
   for (let i = 0; i < cnt; i++) {
-    const username = r.encStr(SOCKET_CONSTANTS.ENC_STR_KEY_ID);
-    const password = r.encStr(SOCKET_CONSTANTS.ENC_STR_KEY_PW);
+    const username = tryEncStr(r, SOCKET_CONSTANTS.ENC_STR_KEY_ID);
+    if (username === null) {
+      session.sendPacket(buildS2C4LoginFailure(LOGIN_RESULT.NOT_REGISTERED));
+      return;
+    }
+    const password = tryEncStr(r, SOCKET_CONSTANTS.ENC_STR_KEY_PW);
+    if (password === null) {
+      session.sendPacket(buildS2C4LoginFailure(LOGIN_RESULT.NOT_REGISTERED));
+      return;
+    }
     credentials.push({ username, password });
   }
-  if (r.remaining >= 16) r.skip(16); // HWID
-  if (r.remaining >= 4) r.u32(); // pcbang tag
+  // Native C2S 2 (CA.exe `sub_5D8BD8`, TW region mask 8): the raw 16-byte HWID and the u32 pcbang tag are always written
+  // after the credentials (`sub_695710(buf, hwid, 16)`, `sub_695670(buf, pcbang)`); the `sub_5CDBD9(2|4)` alternates are
+  // JP/CN-only. Any other tail is rejected as a whole packet before any side effect.
+  const tailBytes = withHwidTail ? 20 : 0;
+  if (!r.hasExactly(tailBytes)) {
+    session.sendPacket(buildS2C4LoginFailure(LOGIN_RESULT.NOT_REGISTERED));
+    return;
+  }
+  if (withHwidTail) r.skip(20); // HWID (16) + pcbang (u32); neither is used for authentication
 
   const primary = credentials[0]!;
   const auth = authenticateLoginCredentials(rt, session, primary.username, primary.password, rt.ctx.config.autoRegister);
@@ -898,10 +914,13 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
       return true;
 
     case C2S_OP.LOGIN_REQUEST:
+      handleLoginAuth(rt, session, r, true);
+      return true;
+
     case C2S_OP.CHANNEL_REAUTH_CREDENTIALS:
-      // C2S 31's known builder has the same count + encrypted-credential prefix as C2S 2,
-      // but no recovered caller; keep sharing the parser and its optional C2S 2 HWID/pcbang tail.
-      handleLoginAuth(rt, session, r);
+      // Native builder `sub_5D8494` (C2S 31) writes only `u8 cnt` + encrypted credentials; it has no recovered caller
+      // (OPEN_ITEMS 3.10). The body must therefore end right after the credentials; the C2S 2 tail is not accepted.
+      handleLoginAuth(rt, session, r, false);
       return true;
 
     case C2S_OP.WEB_TOKEN_LOGIN:
@@ -1018,7 +1037,23 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
     }
 
     case C2S_OP.CRASH_DUMP_CHUNK_UPLOAD: {
-      const chunkLen = r.remaining;
+      // Native senders (CA.exe.c `sub_5D06FA` L419482 and `sub_5D137C` L420066, both `possible_ctor_or_dtor_2(v, 8)`):
+      //   mode 1, file chunk: u8 1, u32 n, raw[n] with n <= 0x3E80; the client resumes from the S2C 9 offset it receives.
+      //   mode 0, announce:   u8 0, u32 total (no data).
+      // Only the n data bytes advance the cumulative offset. Any other shape is dropped without an ACK or side effect.
+      if (r.remaining < 5) return true;
+      const mode = r.u8();
+      const declared = r.u32();
+      let chunkLen: number;
+      if (mode === 1) {
+        if (declared > MAX_CRASH_DUMP_CHUNK_BYTES || r.remaining !== declared) return true;
+        chunkLen = declared;
+      } else if (mode === 0) {
+        if (r.remaining !== 0) return true;
+        chunkLen = 0;
+      } else {
+        return true;
+      }
       const nextOffset = session.crashDumpBytes + chunkLen;
       if (!Number.isSafeInteger(nextOffset) || nextOffset > MAX_CRASH_DUMP_ACK_OFFSET) {
         // S2C 9 cannot represent a wrapped offset; close instead of acknowledging an ambiguous position.

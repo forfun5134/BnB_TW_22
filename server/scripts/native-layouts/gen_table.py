@@ -29,7 +29,7 @@ def fn_addr(i):
     return banners[k][1] if k >= 0 else "?"
 
 W = {"sub_695630": "u8", "sub_695650": "u16", "sub_695670": "u32", "sub_695690": "u64", "sub_6956C0": "str"}
-CTOR = re.compile(r"CSendPacket::possible_ctor_or_dtor_[23]\(\s*(\w+)\s*,\s*(\w+)\s*\)")
+CTOR = re.compile(r"CSendPacket(?:Base)?::possible_ctor_or_dtor_[23]\(\s*(\w+)\s*,\s*(\w+)\s*(?:,[^()]*)?\)")
 
 # `CSendPacketBase::sub_695DF0(this, opcode, 2)` via `sub_57B69C(obj, opcode)` re-opens an existing packet object with a
 # new opcode; the writes that follow up to sub_57B757 form that opcode's payload. Missing from the ctor scan before round 40.

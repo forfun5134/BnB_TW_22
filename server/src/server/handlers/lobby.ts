@@ -267,22 +267,37 @@ function handleCreateRoom(rt: RouterRuntime, session: ClientSession, r: PacketRe
   rt.ctx.rooms.sendRoomMembersToJoiner(session, rm);
 }
 
+// Native JOIN_ROOM (C2S 76) tail after `u16 roomIdx, u32 roomSn`, exactly one of:
+//   hasPw=0 (004C7D37, L180093): u8 0, u8 cnt, cnt*u8          (cnt is 1 or 2; the TW build sends cnt=1)
+//   hasPw=1 (004C4D93, L177598): u8 1, str pw, u8 cnt, cnt*u8
+// The tail must end exactly where the native layout ends. Any other shape, including the empty payload, is rejected
+// as a whole packet (returns null) and never joins the room with a guessed password.
+function parseJoinRoomPassword(r: PacketReader): string | null {
+  if (r.remaining < 2) return null;
+  const first = r.peekU8();
+  if (first === 0) {
+    const cnt = r.peekU8At(1);
+    if ((cnt !== 1 && cnt !== 2) || r.remaining !== 2 + cnt) return null;
+    r.skip(2 + cnt);
+    return "";
+  }
+  if (first === 1) {
+    r.u8();
+    const pw = r.tryStr();
+    if (pw === null || r.remaining < 1) return null;
+    const cnt = r.peekU8();
+    if (r.remaining !== 1 + cnt) return null;
+    r.skip(1 + cnt);
+    return pw;
+  }
+  return null;
+}
+
 function handleJoinRoom(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
   const roomIdx = r.u16();
   const roomSn = r.u32();
-  let pw = "";
-  if (r.remaining >= 1) {
-    const first = r.peekU8();
-    const rem = r.remaining;
-    if (first === 0 && rem >= 2 && (r.peekU8At(1) === 1 || r.peekU8At(1) === 2) && rem === 2 + r.peekU8At(1)) {
-      r.u8(); // TW hasPw=0 (`L180093`: u8 0, u8 cnt, cnt*u8)
-    } else if (first === 1 && rem >= 4 && r.peekU16At(1) <= rem - 3) {
-      r.u8(); // TW hasPw=1 (`L177598`: u8 1, str pw, u8 cnt, cnt*u8)
-      pw = r.str();
-    } else if (rem >= 2 && r.peekU16At(0) <= rem - 2) {
-      pw = r.str();
-    }
-  }
+  const pw = parseJoinRoomPassword(r);
+  if (pw === null) return;
   const rm =
     rt.ctx.rooms.getRoomForSession(session, roomSn) ??
     rt.ctx.rooms.getRoomByIdxForSession(session, roomIdx);
