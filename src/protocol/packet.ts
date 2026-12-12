@@ -363,6 +363,17 @@ export class PacketReader {
     return oleDateToUnixMs(this.f64LE());
   }
 
+  /**
+   * Reads a str only when its u16 length prefix fits in the remaining bytes. Returns null and consumes nothing
+   * otherwise, so a handler can drop a malformed packet whole instead of closing the session on truncation.
+   */
+  tryStr(): string | null {
+    if (this.remaining < 2) return null;
+    const len = this.peekU16At(0);
+    if (this.remaining < 2 + len) return null;
+    return this.str();
+  }
+
   str(): string {
     const len = this.u16();
     if (len === 0) return "";

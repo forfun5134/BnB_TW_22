@@ -13010,6 +13010,12 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       expect(c1Info!.lastFrameAtMs).toBeGreaterThanOrEqual(c1Info!.connectedAtMs);
       expect(c1Info!.lastKeepaliveAtMs).not.toBeNull();
 
+      // Malformed keepalive (one u32 instead of the native two) is dropped whole: no pong is sent.
+      c1.drainQueue();
+      c1.send(PacketWriter.base(C2S_OP.KEEPALIVE_PING, 2).u32(9));
+      await Bun.sleep(50);
+      expect(c1.drainQueue().map((f) => f.opcode)).not.toContain(S2C_OP.KEEPALIVE_PONG);
+
       // 2. Host-idle warning (S2C 116 code 0) -> kick (S2C 116 code 2 + S2C 103 + S2C 99 LOBBY) -> guest promoted
       rooms.hostIdleWarnDelayMs = 60;
       rooms.hostIdleGraceMs = 50;

@@ -65,6 +65,8 @@
 | 1.47 | **公會圖示請求對不存在的公會把客戶端版本改寫為 1**（第十六輪）：`reqVer || 1`。客戶端 `sub_59D0D4` 在收到的版本大於快取時會先送 C2S 28（`sub_59B5A2`）再寫入資料，所以原生客戶端會因此多一次往返與一次重複的徽章資料。 | 已修正：未知公會回傳原樣 `reqVer`（內建徽章由公會 ID 決定性產生，版本不需改寫）。C2S 27／28 的 `u32, u16` 與 S2C 33 的比較規則已由 `sub_695670`／`sub_695650` 與 `sub_59D0D4` 證實。 | e2e `GuildIcon fetch for an unknown guild echoes the client's icon version`：ver 0 與 7 各回傳同值；變異（還原 `or 1`）→ 1 fail，已還原 |
 | 1.48 | **C2S 105 REPORT_PLAYER 缺欄位時靜默補預設值**：`actionCode` 缺時補 `CHAT_MUTE`（1021）、`periodDays` 缺時補 0、`reason` 缺時補空字串。GM 送出的殘缺封包會直接對目標執行禁言（`isGm && CHAT_MUTE` 分支）。另外 action 任意值（包括 1025 與 1020）都會被寫入檢舉紀錄。 | 已修正：CA.exe `sub_476AD6`（L110886）只寫出 `str target, u16 action, u8 days, str reason` 四欄，action 只會是 1021（CHAT_MUTE）或 1022..1024（ACCOUNT_BAN）。缺欄、多餘位元組或超界 action 皆整包忽略，不補預設，也不中斷 session。 | e2e `REPORT_PLAYER with a missing, extra, or out-of-range field is ignored`：5 種殘缺封包後禁言與紀錄數不變，完整封包後禁言生效且紀錄 +1。變異（還原 `social.ts`）→ 1 fail，已還原 |
 | 1.49 | **固定長度 C2S 封包改為整包拒絕（第二十六回合，依使用者決定）**：原本 `remaining >= N ? read : default` 讓缺尾端的封包靜默補預設值。改為只接受原生送出端寫入序列（`sub_57B757` 前的寫入順序）證實的長度，不符即忽略整包，並移除非原生的相容分支（C2S 141 的 reason 形式、143 的舊順序與 `u8, str` 形式、148 的單 byte、135 的 3／12 bytes、130 的第二個 u8、153 的 2 bytes、337 的單字串形式）。涵蓋 C2S 71、89、91、98、109、127、128、130、135、141、143、145、148、153、280、295、298、317、337（共 19 個 opcode，25 處寬鬆讀取）。**第三十回合撤回 C2S 289、299、300、310**：這四個僅有單一送出點的寫入序列證據（`wire_report.txt`），但送出函式歸屬未獨立驗證，先前提交訊息稱「已確認」不成立，故改回寬鬆讀取，列於 10.3(c)。注意：先前文件把炸彈 `delayMs` 歸為 C2S 113，實際為 **C2S 109**（`sub_57B757` 前為 `u16,u8,u8,u16`）。測試同步：GM 337 單字串形式改寫為 `str(cmd).str("")`（伺服器解析不變）；C2S 127 空包補 `u8(0)`（非 kart 房間不讀取，kart 結算以 slot 0 驗證通過）；其餘非原生長度改為原生長度並保留測試意圖。`run check` 376/0。 | **已處理**。未涵蓋者見 10.3。 |
+| 1.50 | **寬鬆讀取收緊（第十七回合）**：以下 9 個 opcode 的送出端布局已核對為**單一、無條件**（所有送出點寫入相同、無 `[cond]`），服務器改為「長度不符即整包忽略」：`CLIENT_CHECKSUM_REPORT`（9，`u32`，4 個送出點）、`KEEPALIVE_PING`（14，`u32 u32`；不符時不回 PONG，也不更新 keepalive 時間）、`STAGE_TRANSITION_REQUEST`（37，`u8 u32`，`sub_529AFB` 分支 B 常數 11 與 0）、`CHECK_SSN`（47，`str str`，`sub_493A3F`）、`REQUEST_ONLINE_USER_LIST`（64，`u16`）、`REQUEST_FRIEND_OR_GUILD_LIST`（80，`u16`）、`COUPLE_PAGE_SYNC_ACK`（302，0 bytes）、`SINGLE_SERVER_ENTER_SHOP`（316，`u8`，`sub_529AFB` 分支 A）、`SERVER_PING_ECHO_REPLY`（320，`u32 str u32`）。變長字串以新增的 `PacketReader.tryStr()` 讀取：長度前缀超出時回傳 `null` 且不消耗位元組，handler 整包忽略，**不**依路由政策關閉會話。配對邏輯（`pendingPing`）不變。測試：`tests/native-strict-reads.test.ts`（4 pass）；e2e keepalive 段新增「單一 u32 不回 PONG」斷言；`protocol.test.ts` 的 C2S 37 空載荷改為原生 `u8(11).u32(0)`（舊測試依賴寬鬆行為）。 | **已實作**。未收緊者見第 11 節。 |
+| 1.51 | **C2S 289／299／300／310 重新收緊（第十七回合，使用者決定）**：`sendsites` 確認四者各只有 1 個以字面 opcode 呼叫 `CSendPacket` 的送出點，布局分別為 `str`（289，`00549904`，寫入無條件，已由反編譯核對）、`str u32`（299，`0047FDCB`）、`str`（300，`0047F5F7`）、`u8`（310，`0058EBFE`）。服務器改為長度不符即整包忽略；`QUERY_USER_PAGE_PROFILE` 的帳號檢查移到解析之後，不符長度的封包不回 S2C 224／220。測試：現有 e2e 的 289、299、300、310 載荷本來即為原生格式，無需改動。 | **已實作**。撤回前的理由（第三十回合「函式歸屬未獨立驗證」）已由字面 opcode 建構子核對取代。 |
 
 ## 2. 已實作、前幾輪完成（摘要）
 
@@ -261,8 +263,8 @@
 |---|---|---|---|
 | 10.1 | ELIMINATE 掉落的 `Math.min(cnt, 64)` 截斷 | `game.ts` 1 處 | **已修正**（1.45） |
 | 10.2 | GM `/grant` 的夾值與回退 | `shop.ts` 1 組 | **已修正**（1.46） |
-| 10.3 | 寬鬆尾端讀取：`r.remaining >= N ? r.xxx() : default`（缺尾端時靜默使用預設） | 第三十回合後剩 **69 處**（原 94 處；25 處已由 1.49 改為整包拒絕）。分布：`auth.ts` 27、`game.ts` 3、`lobby.ts` 9、`shop.ts` 15、`social.ts` 14、`smartstream.ts` 1。重算方式：`remaining *(>|>=|<|<=|!==|===) *N *?`（舊記載 98 為不同 pattern，已作廢）。 | **部分處理**。剩餘分三類：(a) 變長字串或文字欄位（聊天、自介、建角、註冊、房間密碼等）；(b) 已知或疑似可選尾端：`C2S 113` COUPLE_NEEDLE 的 9b／6b／1b／raw 版本分支（注意：此處 opcode 編號與 ELIMINATE 同為 113，需再核對）、`C2S 119` 兔子 STEER 尾端；(c) **尚未以送出端寫入序列核對**的固定長度或多送出變體 opcode：`QUERY_USER_PAGE_PROFILE`（289）、`MEMO_DELETE_ONE`（299）、`MEMO_DELETE`（300）、`SHOP_SLOT_CONFIRM`（310）（第三十回合自 1.49 撤回）、`CHECK_CHAR_ID_AVAILABILITY`、`KEEPALIVE_PING`、`REQUEST_ONLINE_USER_LIST`、`REQUEST_FRIEND_OR_GUILD_LIST`、`CLIENT_DIAGNOSTIC_LOG`、`CHANGE_ROOM_MAP`（87，兩種送出變體）、`UPDATE_ROOM_SETTINGS`（84，兩種變體）、`SINGLE_SERVER_ENTER_SHOP`（316，第二送出點未確認）、`CHECK_SSN`、`RECOVER_PASSWORD_QUERY`、`CREATE_ACCOUNT_REQUEST` 等。(c) 類須逐一反編譯確認後才能改嚴格，本回合未完成，不以猜測改動。 |
-| 10.4 | 文字 `.slice(0, N)`（聊天、自介、備註、回報理由等） | 共 54 處 | **政策待定**。這是文字長度截斷，不是計數前綴截斷；與 7.15 的 memo 上限「超過即拒絕」政策不一致。需決定統一為拒絕或保留截斷，並以客戶端 UI 上限佐證。未處理。 |
+| 10.3 | 寬鬆尾端讀取：`r.remaining >= N ? r.xxx() : default`（缺尾端時靜默使用預設） | 第十七回合後剩 **51 處**（第三十回合 69 處；第十七回合收緊 18 處，見 1.50 與 1.51；原 94 處，25 處已由 1.49 改為整包拒絕）。分布（第十七回合後，以 `remaining >= N ? … : …` 與 `remaining *(>|>=) *N *?` 模式的文字掃描重算，掃描腳本未納入版控）：`auth.ts` 19、`game.ts` 3、`lobby.ts` 9、`shop.ts` 11、`social.ts` 8、`smartstream.ts` 1。重算方式：`remaining *(>|>=|<|<=|!==|===) *N *?`（舊記載 98 為不同 pattern，已作廢）。 | **部分處理**。剩餘分三類：(a) 變長字串或文字欄位（聊天、自介、建角、註冊、房間密碼等）；(b) 已知或疑似可選尾端：`C2S 113` COUPLE_NEEDLE 的 9b／6b／1b／raw 版本分支（注意：此處 opcode 編號與 ELIMINATE 同為 113，需再核對）、`C2S 119` 兔子 STEER 尾端；(c) **尚未以送出端寫入序列核對**的固定長度或多送出變體 opcode：`QUERY_USER_PAGE_PROFILE`（289）、`MEMO_DELETE_ONE`（299）、`MEMO_DELETE`（300）、`SHOP_SLOT_CONFIRM`（310）（第三十回合自 1.49 撤回）、`CHECK_CHAR_ID_AVAILABILITY`、`KEEPALIVE_PING`、`REQUEST_ONLINE_USER_LIST`、`REQUEST_FRIEND_OR_GUILD_LIST`、`CLIENT_DIAGNOSTIC_LOG`、`CHANGE_ROOM_MAP`（87，兩種送出變體）、`UPDATE_ROOM_SETTINGS`（84，兩種變體）、`SINGLE_SERVER_ENTER_SHOP`（316，第二送出點未確認）、`CHECK_SSN`、`RECOVER_PASSWORD_QUERY`、`CREATE_ACCOUNT_REQUEST` 等。(c) 類須逐一反編譯確認後才能改嚴格，本回合未完成，不以猜測改動。 |
+| 10.4 | 文字 `.slice(0, N)`（聊天、自介、備註、回報理由、房名、公會名等） | 共 54 處 | **政策已由使用者決定：依客戶端 UI 上限**（第十七回合）。**證據未取得**：第十七回合以反編譯搜尋 `SetLimitText`、`EM_SETLIMITTEXT`、`GetWindowText` 與長度比較，未找到對應輸入框的上限（`CA.exe.c` L479821 的 `0x100` 為區域設定解析，與 UI 無關）。在取得每個欄位的客戶端上限前，**不改行為**，仍維持截斷。 |
 | 10.5 | 買物 `r.u16() or 1`（`shop.ts` `handleShopBuy` 的 4-byte 分支）：客戶端送 0 即靜默變 1 | **已證實：此分支對原生客戶端不可達**。`sub_58B130`（C2S 270 寫出端，經 `sub_58EAEF`）寫出兩個 `u32`（`item_id`、`opt`）：虛擬表 `+40` → `sub_695670`（u32），其原語 `+72` → `sub_669030`（寫 4 bytes）；`+32`/`+36` 分別為 u8／u16 包裝（第十六輪以 PE 虛擬表解析證實；第二十四回合再逐一確認 `+64`=1、`+68`=2、`+72`=4、`+76`=8、`+80`=變長，見 PROTOCOL_SPEC 270 列）。原生沒有 u16 數量欄。`sub_58EAEF` 依道具類型附尾端：類型 38 附 `u32 *(this+52)`，類型 36 先開 `CShopUserTitleDlg` 對話框，僅對話框回傳 3 時寫入 `str title`，送出條件因 `v9` 未定義未證實。伺服器另有兩個非原生相容分支：9-byte `[u32, u8, u32]`，以及 8-byte 分支中 `opt≥2` 當數量。後者仍保留，因為既有 e2e（`u32(1001).u32(3)` 等）依賴它。**未改行為**；若要拒絕非原生分支，需先決定相容政策。 |
 | 10.6 | 圖示版本 `reqVer or 1`（`auth.ts`） | **已修正**，見 1.47。 |
 | 10.7 | 炸彈 ID `(nextBombId and 0xffff) or 1`（`game.ts` 3 處） | **保留，無客戶端證據**：ID 由伺服器配發（1..65535 循環，`nextBombId` 初值 1），`or 1` 只避免配發 0。客戶端是否把 0 當作空值未證實，因此不改。未來若證實 0 合法，可刪除這個保護。 |
@@ -272,3 +274,51 @@
 | 10.11 | C2S 7（`CLIENT_DIAGNOSTIC_LOG`）：原生送出端只寫一個 `str`（兩個送出點 `005A885A`、`005D090B`，即 `CA.exe.c` L381947、L419571；布局見 `docs/NATIVE_C2S_LAYOUTS.md`，由 `scripts/native-layouts/gen_table.py` 自動產生）。伺服器（`auth.ts` L936 起）先讀 `u8 severity` 再讀 `str`，與原生不符。以 `PacketWriter` 產生原生載荷餵入伺服器解析：`severity` 讀到 255，其後 `str()` 拋出 `PacketTruncatedError`，`handlers.ts` 的處理是**關閉該會話**。`tests/e2e.test.ts` L14794 也依同樣錯誤格式寫入，因此測試未能發現此錯位。 | **已修正（使用者決定：只讀一個 `str`）**。`auth.ts` 改為 `str` 一次讀取，尾端有剩餘位元組即整包拒絕；severity 固定 0（原生無此欄位）；e2e 測試改為原生格式並新增尾端拒絕斷言（`tests/e2e.test.ts` Diagnostic 段）。舊格式 `u8 severity, str` 的封包解析會失敗，依路由既有政策（截斷封包關閉會話）處理。 |
 
 **第二十六回合決定**：依使用者指示，固定長度 C2S 封包改為嚴格（1.49）；只改有原生送出端寫入序列證據者。變長、可選尾端與未核對者維持寬鬆（10.3），不以猜測改動。
+
+## 11. 第十七輪交叉盤點：剩餘未知、疑慮與決策（總表）
+
+本節是第十七輪的總盤點。每一列都已對照程式、反編譯或既有文件重新核對；計數口徑在各列內註明。**本節不是完成宣告**：標示「需外部證據」或「需使用者決定」的項目，本地無法單獨解除。
+
+### 11.1 本輪已解決（與先前記錄的更正）
+
+| # | 項目 | 結論 |
+|---|---|---|
+| 11.1a | C2S 7 `CLIENT_DIAGNOSTIC_LOG` 錯位（10.11） | 已修正：服務器改讀單一 `str`（使用者於第十七回合前決定）。 |
+| 11.1b | 先前記錄「C2S 145、135、153 寫入寬度與服務器不一致」 | **不成立，已更正**。當時把 C2S 145 誤配為 `GAME_THROW_DART`（實為 120）；`GAME_MATCH_START_READY_ACK`（145，`u8`）、`GAME_LATENCY_TIMING_SYNC`（135，5×`u32`）、`STAGE_CLEAR_FINISH`（153，3×`u8`）的服務器讀取（嚴格）與原生布局一致。 |
+| 11.1c | C2S 47 送出點 | 原為「未找到送出點」，以變數間接解析補入：`CHECK_SSN` 送出點 `00493A3F`，布局 `str str`。C2S 9、70 亦由變數間接補入送出點，皆與既有布局一致。 |
+| 11.1d | C2S 4 的 `u8`-first 變體 | 位於 `sub_5CDBF2(4)` 門控的分支。`sub_5CDBF2` 的機器碼為 `jmp sub_5CDBD9`（區域遮罩檢查），TW 遮罩不含 4，故此變體台版不會送出。**但分支結構尚未完整核對**，見 11.3。 |
+| 11.1f | 使用者決定（第十七回合） | 289／299／300／310 重新收緊（已實作，1.51）；C2S 35 尾端兩字串維持寬鬆；10.4 依客戶端 UI 上限（證據待取得）；提交並推送本輪變更。 |
+| 11.1e | `docs/NATIVE_C2S_LAYOUTS.md` | 新增，181 列，由 `scripts/native-layouts/gen_table.py` 自反編譯產生。服務器讀取欄為文字啟發式，不取代逐項判斷。 |
+
+### 11.2 未知／疑慮的分類計數（第十七回合）
+
+| 類別 | 數量 | 解除條件 | 本地可否解決 |
+|---|---|---|---|
+| §3 外部證據阻擋 | 16 | Windows 實機、真實 CA.exe 互通、官方規則、實機抓包 | 否 |
+| §4 平台或協定限制 | 5 | Bun 能力、TLS／加密協定、IPv4 wire 格式 | 否 |
+| §5 刻意設計 | 6 | 不做，附理由 | 不適用 |
+| §6 營運決策 | 12 | 營運者或法務決定 | 否（程式無法替代） |
+| §7 刻意保留的硬編碼 | 25 | 協定、安全或結構常數 | 不適用；其中 7.4、7.14、7.19、7.22、7.24 仍含未證實來源 |
+| §8 驗證缺口 | 6 | 實機、正式資料演練、多行程限流 | 否 |
+| §9 未呼叫 builder | 58 | 觸發條件的實機證據 | 否（40 項觸發未證實；14 項處理端未定位，見 §9） |
+| §10.3 寬鬆尾端讀取 | 51 | 逐項核對送出端分支（見 11.3） | 部分 |
+| §10.4 文字 `.slice(0, N)` | 54 | 政策已決定（依客戶端 UI 上限），**客戶端上限證據未取得** | 未解（需進一步反編譯追蹤輸入控制項） |
+| §10.10 C2S 271 secPass | 1 | 已決定（a）維持丟棄；台版 feature 26 關閉 | 已決定 |
+
+### 11.3 尚未收緊的寬鬆讀取（55 處中的主要群組）
+
+- **C2S 4 `CREATE_ACCOUNT_REQUEST`**：TW 可達的變體 B（`str×5 + u8`）已由線性掃描得出，但送出點位於分支結構中，尚未逐行確認 else 分支完整內容（`sub_4985CD` 區段）。**保留寬鬆**，待分支核對。
+- **C2S 35 `REGISTER_ACCOUNT_AND_PT_ID`**：原生布局 `str×5, u8, str, str`（單一送出點）。服務器讀前 6 欄，尾端兩個 `str` 被忽略且**語意未知**。**使用者決定（第十七回合）：維持寬鬆**，不改。
+- **C2S 36 `REGISTER_PT_ID`**：原生 `str str u8`，服務器讀取順序為 `password, ptId`。兩個字串的語意順序**未證實**，不改順序，只能在解析後檢查尾端長度；列為待查。
+- **C2S 46 `RECOVER_PASSWORD_QUERY`**：送出點含 `[cond]`，保留寬鬆。
+- **C2S 84 `UPDATE_ROOM_SETTINGS`**（2 個送出點，布局不同）、**87 `CHANGE_ROOM_MAP`**（2 點，布局不同）、**113 `GAME_PLAYER_EVENT_ACTION`**（14 點，多變體）、**3 `CHECK_CHAR_ID_AVAILABILITY`**（2 點，`str u8` 與 `str`）：多變體布局，保留寬鬆（變體判定需逐分支核對）。
+- **C2S 289／299／300／310**：第十七回合已重新收緊（1.51）。
+- **C2S 309 `SHOP_BUY_ITEM_WITH_PASSWORD`**：對話框路徑，`sendsites` 未匹配，仍未核對。
+
+### 11.4 文件與程式的剩餘疑慮（已知，未在本輪處理）
+
+- `docs/PROTOCOL_SPEC.md` 缺 C2S 302 條目的布局說明（0 bytes，已由 1.50 處理服務器端，文件條目待補）。
+- `README.md` 與 `.env.example`：`BNB_BIND_HOST` 預設 `0.0.0.0` 與示例 `127.0.0.1` 不一致（已知，註解標示為本地開發設定，未改）。
+- `CA.exe.c` 在工作樹中為刪除狀態（已追蹤），`references/` 未追蹤。兩者皆未還原、未提交。
+- 反編譯核對工具（`scripts/native-layouts/`）依賴未追蹤的 `references/`；新 clone 無法重現。
+

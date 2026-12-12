@@ -1364,20 +1364,21 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
       return true;
 
     case C2S_OP.SERVER_PING_ECHO_REPLY: {
-      if (r.remaining >= 4) {
-        const sentTick = r.u32();
-        const token = r.remaining >= 2 ? r.str() : "";
-        const seq = r.remaining >= 4 ? r.u32() : 0;
-        if (
-          session.pendingPing &&
-          (session.pendingPing.seq === seq || seq === 0) &&
-          (session.pendingPing.token === token || token === "")
-        ) {
-          session.lastPingRttMs = Math.max(0, Date.now() - session.pendingPing.sentAtMs);
-          session.pendingPing = null;
-        }
-        void sentTick;
+      // Native sender (C2S 320) writes exactly u32 sentTick, str token, u32 seq. Malformed replies are dropped whole.
+      if (r.remaining < 4) return true;
+      const sentTick = r.u32();
+      const token = r.tryStr();
+      if (token === null || r.remaining !== 4) return true;
+      const seq = r.u32();
+      if (
+        session.pendingPing &&
+        (session.pendingPing.seq === seq || seq === 0) &&
+        (session.pendingPing.token === token || token === "")
+      ) {
+        session.lastPingRttMs = Math.max(0, Date.now() - session.pendingPing.sentAtMs);
+        session.pendingPing = null;
       }
+      void sentTick;
       return true;
     }
 
@@ -1424,7 +1425,9 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
 
     case C2S_OP.SHOP_SLOT_CONFIRM: {
       if (!session.activeChar) return true;
-      const localSlot = r.remaining >= 1 ? r.u8() : 0;
+      // Native sender (C2S 310) writes exactly one u8 (send site CA.exe 0058EBFE).
+      if (r.remaining !== 1) return true;
+      const localSlot = r.u8();
       const targetChar = session.localChars[localSlot];
       if (!targetChar) return true;
       const purged = rt.ctx.store.purgeExpiredInventory(targetChar.sn);
@@ -1587,7 +1590,9 @@ export function handleShopPacket(rt: RouterRuntime, session: ClientSession, op: 
     }
 
     case C2S_OP.SINGLE_SERVER_ENTER_SHOP: {
-      const localSlot = r.remaining >= 1 ? r.u8() : 0;
+      // Native sender (C2S 316, CA.exe sub_529AFB branch A) writes exactly one u8.
+      if (r.remaining !== 1) return true;
+      const localSlot = r.u8();
       if (!rt.ctx.config.singleServerShopMode || !rt.canEnterShop(session) || !session.localChars[localSlot]) {
         session.sendPacket(buildS2C261LobbySync(0));
         return true;

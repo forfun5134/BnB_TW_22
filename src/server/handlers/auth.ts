@@ -1022,7 +1022,9 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
     }
 
     case C2S_OP.CLIENT_CHECKSUM_REPORT: {
-      const clientCrc = r.remaining >= 4 ? r.u32() : 0;
+      // Native sender (C2S 9) writes exactly one u32 at all four send sites.
+      if (r.remaining !== 4) return true;
+      const clientCrc = r.u32();
       const serverCrc = smartStreamVersion(rt.ctx.smartData.channelList);
       const changed = serverCrc !== 0 && clientCrc !== serverCrc;
       session.sendPacket(buildS2C10ChannelList(changed, rt.ctx.smartData.channelList));
@@ -1054,9 +1056,11 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
     }
 
     case C2S_OP.KEEPALIVE_PING: {
+      // Native sender (C2S 14) writes exactly two u32 values.
+      if (r.remaining !== 8) return true;
       session.lastKeepaliveAtMs = Date.now();
-      const t = r.remaining >= 4 ? r.u32() : 0;
-      const seq = r.remaining >= 4 ? r.u32() : 0;
+      const t = r.u32();
+      const seq = r.u32();
       session.sendPacket(buildS2C18Keepalive(t, seq));
       return true;
     }
@@ -1122,8 +1126,10 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
     }
 
     case C2S_OP.STAGE_TRANSITION_REQUEST: {
-      const arg = r.remaining >= 1 ? r.u8() : STAGE_TRANSITION_TARGET.DEDICATED_SHOP_DEFAULT;
-      if (r.remaining >= 4) r.u32();
+      // Native sender (C2S 37, CA.exe sub_529AFB) writes exactly u8 + u32 (the u32 is always 0).
+      if (r.remaining !== 5) return true;
+      const arg = r.u8();
+      r.u32();
       if (arg === STAGE_TRANSITION_TARGET.DEDICATED_SHOP_DEFAULT || arg === STAGE_TRANSITION_TARGET.SHOP) {
         session.pendingShopExit = false;
         if (!session.account || !session.activeChar || !rt.canEnterShop(session)) {
@@ -1158,8 +1164,12 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
       return true;
 
     case C2S_OP.CHECK_SSN: {
-      const realName = r.remaining >= 2 ? r.str().trim() : "";
-      const ssn = r.remaining >= 2 ? r.str().trim() : "";
+      // Native sender (C2S 47, CA.exe sub_493A3F) writes exactly two str values.
+      const realNameRaw = r.tryStr();
+      const ssnRaw = realNameRaw === null ? null : r.tryStr();
+      if (realNameRaw === null || ssnRaw === null || r.remaining !== 0) return true;
+      const realName = realNameRaw.trim();
+      const ssn = ssnRaw.trim();
       const account = session.account;
       const storedSsn = account ? (rt.ctx.store.getAccountSsn(account.id) ?? "").trim() : "";
       const now = Date.now();

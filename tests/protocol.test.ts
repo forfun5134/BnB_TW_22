@@ -2811,7 +2811,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
       degree: 2 as const,
       seedByte: sFresh.sess.sockKey,
       rollingKey: SOCKET_CONSTANTS.INIT_KEY,
-      payload: PacketWriter.base(C2S_OP.STAGE_TRANSITION_REQUEST, 2).toUint8Array(),
+      payload: PacketWriter.base(C2S_OP.STAGE_TRANSITION_REQUEST, 2).u8(11).u32(0).toUint8Array(), // native u8 + u32
     };
     router.dispatch(sFresh.sess, shopTransitionFrame);
     expect(tokens.size).toBe(1);
