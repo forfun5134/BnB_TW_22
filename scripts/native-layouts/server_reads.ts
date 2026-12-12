@@ -33,7 +33,9 @@ for (const f of files) {
     // min-guard: only a minimum-length early return (remaining < N), no optional tail
     // hasExactly(N) / tryStr() are the exact-consumption helpers used by the round-41 strict reads.
     const delegated = [...block.matchAll(/\b(handle\w+)\(\s*rt\s*,\s*session\s*,\s*r\s*\)/g)].map((x) => x[1]!);
-    const analysed = [block, ...delegated.map((n) => bodies.get(n) ?? "")].join("\n");
+    // One more level: helpers that take the reader (`tryX(r)`, `parseX(r)`, `readX(r)`) are part of the read too.
+    const helperCalls = [...[block, ...delegated.map((n) => bodies.get(n) ?? "")].join("\n").matchAll(/\b((?:try|parse|read)\w+)\(\s*r\s*\)/g)].map((x) => x[1]!);
+    const analysed = [block, ...delegated.map((n) => bodies.get(n) ?? ""), ...helperCalls.map((n) => bodies.get(n) ?? "")].join("\n");
     const strict = /remaining\s*(!==|===)\s*\d/.test(analysed) || /hasExactly\(|\.tryStr\(/.test(analysed);
     const lenient = /remaining\s*(>=|>)\s*\d\s*\?/.test(analysed);
     const minGuard = /remaining\s*<\s*\d/.test(analysed);

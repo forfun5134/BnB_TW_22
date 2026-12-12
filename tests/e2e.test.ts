@@ -2268,7 +2268,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     expect(server.store.getCharacterByCharId("alpha99")!.equip_2).toBe(2001);
 
     // Create Room -> Invite beta99 (`C2S 21 -> S2C 25`) + Room Settings (`C2S 84 -> S2C 93 + S2C 84`) -> beta99 joins (`C2S 79`)
-    gameA.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).u8(1).str("邀請測試房").str(""));
+    gameA.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).u8(1).str("邀請測試房").str("").u8(0).u8(0));
     const s79A = await gameA.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT);
     const r79A = new PacketReader(s79A.payload, 3);
     r79A.u16();
@@ -2572,7 +2572,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     expect(r65Admin.str()).toBe("爆爆戰隊");
 
     // Lobby room detail query (`C2S 67 -> S2C 83`) + room join (`C2S 76 -> S2C 80`)
-    gameA.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).u8(0).str("點擊進房測試"));
+    gameA.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).u8(0).str("點擊進房測試").u8(0));
     const s79Click = await gameA.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT);
     const r79Click = new PacketReader(s79Click.payload, 3);
     r79Click.u16();
@@ -3307,7 +3307,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     }
 
     // 4. In-Room quick-slot equip broadcasts (`C2S 95 -> S2C 115`, `C2S 99 -> S2C 121`)
-    game.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).u8(0).str("換裝同步房"));
+    game.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).u8(0).str("換裝同步房").u8(0));
     await game.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT);
     game.send(PacketWriter.base(C2S_OP.ROOM_SLOT_EQUIP_SYNC, 2).u8(0).u8(2).u8(1).u16(2001));
     const s115 = await game.waitForOpcode(S2C_OP.ROOM_SLOT_EQUIP_SYNC);
@@ -4233,7 +4233,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     expect(r194_295.u8()).toBe(2);
 
     // 6. C2S 150 (`sub_4D18B3` sent with C2S 89 in CPrepareStage::sub_4D2D9E) does NOT launch match; C2S 96 -> S2C 108; C2S 82(roomIdx, roomSn) -> room restore
-    gDual.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).u8(0).str("Sync150Room"));
+    gDual.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).u8(0).str("Sync150Room").u8(0));
     const s79Sync = await gDual.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT);
     const r79Sync = new PacketReader(s79Sync.payload, 3);
     r79Sync.u16();
@@ -6976,7 +6976,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(1)
           .str(gmCh.char_id)
-          .u32(gmCh.sn)
+          .u32(gmCh.sn).u32(0)
           .u8(0)
           .u32(gmCh.sn)
           .u32(0),
@@ -7002,7 +7002,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(1)
           .str(u1Ch.char_id)
-          .u32(u1Ch.sn)
+          .u32(u1Ch.sn).u32(0)
           .u8(0)
           .u32(u1Ch.sn)
           .u32(0),
@@ -7014,7 +7014,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(1)
           .str(u2Ch.char_id)
-          .u32(u2Ch.sn)
+          .u32(u2Ch.sn).u32(0)
           .u8(0)
           .u32(u2Ch.sn)
           .u32(0),
@@ -7276,7 +7276,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
             .u8(1)
             .str(u2Ch.char_id)
-            .u32(u2Ch.sn)
+            .u32(u2Ch.sn).u32(0)
             .u8(0)
             .u32(u2Ch.sn)
             .u32(0),
@@ -7328,7 +7328,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
             .u8(1)
             .str(ch.char_id)
-            .u32(ch.sn)
+            .u32(ch.sn).u32(0)
             .u8(0)
             .u32(ch.sn)
             .u32(0),
@@ -7851,7 +7851,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
             .u8(1)
             .str(ch.char_id)
-            .u32(ch.sn)
+            .u32(ch.sn).u32(0)
             .u8(0)
             .u32(ch.sn)
             .u32(0),
@@ -8091,7 +8091,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
             .u8(1)
             .str(ch.char_id)
-            .u32(ch.sn)
+            .u32(ch.sn).u32(0)
             .u8(0)
             .u32(ch.sn)
             .u32(0),
@@ -8504,7 +8504,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
             .u8(1)
             .str(ch.char_id)
-            .u32(ch.sn)
+            .u32(ch.sn).u32(0)
             .u8(0)
             .u32(ch.sn)
             .u32(0),
@@ -8620,7 +8620,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
             .u8(1)
             .str(ch.char_id)
-            .u32(ch.sn)
+            .u32(ch.sn).u32(0)
             .u8(0)
             .u32(ch.sn)
             .u32(0),
@@ -8644,7 +8644,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(1)
           .str(c2Info.char_id)
-          .u32(c2Info.sn)
+          .u32(c2Info.sn).u32(0)
           .u8(0)
           .u32(c2Info.sn)
           .u32(0),
@@ -8744,7 +8744,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
             .u8(1)
             .str(info.char_id)
-            .u32(info.sn)
+            .u32(info.sn).u32(0)
             .u8(0)
             .u32(info.sn)
             .u32(0),
@@ -8832,7 +8832,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
             .u8(1)
             .str(info.char_id)
-            .u32(info.sn)
+            .u32(info.sn).u32(0)
             .u8(0)
             .u32(info.sn)
             .u32(0),
@@ -9015,7 +9015,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
             .u8(1)
             .str(info.char_id)
-            .u32(info.sn)
+            .u32(info.sn).u32(0)
             .u8(0)
             .u32(info.sn)
             .u32(0),
@@ -9128,7 +9128,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(1)
           .str(gmChar.char_id)
-          .u32(gmChar.sn)
+          .u32(gmChar.sn).u32(0)
           .u8(0)
           .u32(gmChar.sn)
           .u32(0),
@@ -9141,7 +9141,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(1)
           .str(soloChar.char_id)
-          .u32(soloChar.sn)
+          .u32(soloChar.sn).u32(0)
           .u8(0)
           .u32(soloChar.sn)
           .u32(0),
@@ -9157,9 +9157,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(2)
           .str(p2Main.char_id)
-          .u32(p2Main.sn)
+          .u32(p2Main.sn).u32(0)
           .str(p2Comp.char_id)
-          .u32(p2Comp.sn)
+          .u32(p2Comp.sn).u32(0)
           .u8(0)
           .u32(p2Main.sn)
           .u32(0),
@@ -9175,9 +9175,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(2)
           .str(p2ApiMain.char_id)
-          .u32(p2ApiMain.sn)
+          .u32(p2ApiMain.sn).u32(0)
           .str(p2ApiComp.char_id)
-          .u32(p2ApiComp.sn)
+          .u32(p2ApiComp.sn).u32(0)
           .u8(0)
           .u32(p2ApiMain.sn)
           .u32(0),
@@ -9382,7 +9382,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       const gCli = await SimClient.connect("127.0.0.1", ports.gamePort);
       authorizeFixtureChannelEnter(ports.gamePort, chars.map((ch) => ({ charId: ch.charId, charSn: ch.sn })));
       const w6 = PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2).u8(chars.length);
-      for (const ch of chars) w6.str(ch.charId).u32(ch.sn);
+      for (const ch of chars) w6.str(ch.charId).u32(ch.sn).u32(0);
       w6.u8(0).u32(chars[0]!.sn).u32(0);
       gCli.send(w6);
       await gCli.waitForOpcode(S2C_OP.CHARACTER_INFO_SYNC);
@@ -9695,9 +9695,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(2)
           .str(charA.char_id)
-          .u32(charA.sn)
+          .u32(charA.sn).u32(0)
           .str(charB.char_id)
-          .u32(charB.sn)
+          .u32(charB.sn).u32(0)
           .u8(0)
           .u32(charA.sn)
           .u32(0),
@@ -9804,7 +9804,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       const gmTok = await performFullLogin(ports.loginPort, "p27gm", "pw", 1);
       cGm = await SimClient.connect("127.0.0.1", gmTok.gamePort);
       cGm.send(
-        PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2).u8(1).str(gmChar.char_id).u32(gmChar.sn).u8(0).u32(gmChar.sn).u32(0),
+        PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2).u8(1).str(gmChar.char_id).u32(gmChar.sn).u32(0).u8(0).u32(gmChar.sn).u32(0),
       );
       await cGm.waitForOpcode(S2C_OP.CHARACTER_INFO_SYNC);
       cGm.send(PacketWriter.base(C2S_OP.LOBBY_VERIFY_ACK, 2));
@@ -9815,7 +9815,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(1)
           .str(peerChar.char_id)
-          .u32(peerChar.sn)
+          .u32(peerChar.sn).u32(0)
           .u8(0)
           .u32(peerChar.sn)
           .u32(0),
@@ -10472,9 +10472,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(2)
           .str(p1.char_id)
-          .u32(p1.sn)
+          .u32(p1.sn).u32(0)
           .str(p2.char_id)
-          .u32(p2.sn)
+          .u32(p2.sn).u32(0)
           .u8(0)
           .u32(p1.sn)
           .u32(0),
@@ -10488,7 +10488,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(1)
           .str(peer.char_id)
-          .u32(peer.sn)
+          .u32(peer.sn).u32(0)
           .u8(0)
           .u32(peer.sn)
           .u32(0),
@@ -10704,9 +10704,9 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(2)
           .str(c1.char_id)
-          .u32(c1.sn)
+          .u32(c1.sn).u32(0)
           .str(c2.char_id)
-          .u32(c2.sn)
+          .u32(c2.sn).u32(0)
           .u8(0)
           .u32(c1.sn)
           .u32(0),
@@ -10720,7 +10720,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(1)
           .str(c3.char_id)
-          .u32(c3.sn)
+          .u32(c3.sn).u32(0)
           .u8(0)
           .u32(c3.sn)
           .u32(0),
@@ -10734,7 +10734,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.ENTER_CHANNEL_AUTH, 2)
           .u8(1)
           .str(c4.char_id)
-          .u32(c4.sn)
+          .u32(c4.sn).u32(0)
           .u8(0)
           .u32(c4.sn)
           .u32(0),
@@ -12782,7 +12782,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
       // 2. C2S 79 password bypass blocked
       c1.drainQueue();
-      c1.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("P40秘室").str("secret40").u8(1).u8(1).u8(0).u8(ROOM_MODE.NORMAL));
+      c1.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("P40秘室").str("secret40").u8(1).u8(1).u8(0).u8(ROOM_MODE.NORMAL).u32(0));
       const rCreate = new PacketReader((await c1.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT)).payload, 3);
       expect([rCreate.u16(), rCreate.u8()]).toEqual([S2C_OP.CREATE_ROOM_RESULT, 0]);
       const roomIdx = rCreate.u16();
@@ -13051,7 +13051,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       rooms.hostIdleWarnDelayMs = 60;
       rooms.hostIdleGraceMs = 50;
       c1.send(
-        PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("P41掛機房").str("").u8(0).u8(1).u8(0).u8(ROOM_MODE.NORMAL),
+        PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("P41掛機房").str("").u8(0).u8(1).u8(0).u8(ROOM_MODE.NORMAL).u32(0),
       );
       const rCreate = new PacketReader((await c1.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT)).payload, 3);
       expect([rCreate.u16(), rCreate.u8()]).toEqual([S2C_OP.CREATE_ROOM_RESULT, 0]);
@@ -13092,7 +13092,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       c1.drainQueue();
       c2.drainQueue();
       c1.send(
-        PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("P41兔房").str("").u8(0).u8(1).u8(0).u8(ROOM_MODE.RABBIT_CATCH),
+        PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("P41兔房").str("").u8(0).u8(1).u8(0).u8(ROOM_MODE.RABBIT_CATCH).u32(0),
       );
       const rRc = new PacketReader((await c1.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT)).payload, 3);
       expect([rRc.u16(), rRc.u8()]).toEqual([S2C_OP.CREATE_ROOM_RESULT, 0]);
@@ -13154,7 +13154,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       c2.drainQueue();
       c3.drainQueue();
       c1.send(
-        PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("P41炸彈").str("").u8(0).u8(1).u8(0).u8(ROOM_MODE.TIMEBOMB),
+        PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("P41炸彈").str("").u8(0).u8(1).u8(0).u8(ROOM_MODE.TIMEBOMB).u32(0),
       );
       const rTb = new PacketReader((await c1.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT)).payload, 3);
       expect([rTb.u16(), rTb.u8()]).toEqual([S2C_OP.CREATE_ROOM_RESULT, 0]);
@@ -13223,7 +13223,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         cIdle = (await enterChannelClient(idleServer.ports.gamePort, [{ charId: iCh.char_id, charSn: iCh.sn }])).client;
         await cIdle.waitForOpcode(S2C_OP.LOBBY_OR_SHOP_READY_SYNC);
         cIdle.send(
-          PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("SweepRoom").str("").u8(0).u8(1).u8(0).u8(ROOM_MODE.NORMAL),
+          PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("SweepRoom").str("").u8(0).u8(1).u8(0).u8(ROOM_MODE.NORMAL).u32(0),
         );
         await cIdle.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT);
         expect(idleServer.rooms.listRooms().length).toBe(1);
@@ -13283,7 +13283,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
       // cOld enters cPeer's WAITING room
       cPeer.send(
-        PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("P42Dup").str("").u8(0).u8(1).u8(0).u8(ROOM_MODE.NORMAL),
+        PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("P42Dup").str("").u8(0).u8(1).u8(0).u8(ROOM_MODE.NORMAL).u32(0),
       );
       const rCr = new PacketReader((await cPeer.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT)).payload, 3);
       expect([rCr.u16(), rCr.u8()]).toEqual([S2C_OP.CREATE_ROOM_RESULT, 0]);
@@ -13564,8 +13564,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .u32(shopCh.sn)
           .str(shopCh.char_id)
           .u32(shopCh.sn)
-          .u8(0)
-          .u32(0),
+          .u8(0),
       );
       const r19Dedup = new PacketReader((await cShopChan.waitForOpcode(S2C_OP.CHARACTER_INFO_SYNC)).payload, 3);
       r19Dedup.u16();
@@ -13754,7 +13753,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       // 4. Multi-session PvP room blocks forged C2S 153 instant-win while recording an integrity warning
       c1.drainQueue();
       c2.drainQueue();
-      c1.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("P44PvP").str("").u8(0).u8(1).u8(0).u8(ROOM_MODE.NORMAL));
+      c1.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("P44PvP").str("").u8(0).u8(1).u8(0).u8(ROOM_MODE.NORMAL).u32(0));
       const rCreate = new PacketReader((await c1.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT)).payload, 3);
       rCreate.u16();
       rCreate.u8();
@@ -13883,7 +13882,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       );
       await cMulti.waitForOpcode(S2C_OP.CHARACTER_INFO_SYNC);
       cMulti.send(PacketWriter.base(C2S_OP.LOBBY_VERIFY_ACK, 2));
-      cMulti.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("P44Market").str("").u8(0).u8(1).u8(0).u8(0));
+      cMulti.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("P44Market").str("").u8(0).u8(1).u8(0).u8(0).u32(0));
       const rCreateM = new PacketReader((await cMulti.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT)).payload, 3);
       rCreateM.u16();
       rCreateM.u8();
@@ -14241,7 +14240,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .u8(0)
           .u8(1)
           .u8(0)
-          .u8(ROOM_MODE.NORMAL),
+          .u8(ROOM_MODE.NORMAL).u32(0),
       );
       const r79Isolated = new PacketReader((await cG1.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT)).payload, 3);
       expect([r79Isolated.u16(), r79Isolated.u8()]).toEqual([S2C_OP.CREATE_ROOM_RESULT, 0]);

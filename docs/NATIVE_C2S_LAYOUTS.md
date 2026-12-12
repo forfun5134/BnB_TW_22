@@ -12,12 +12,12 @@
 | 3 | CHECK_CHAR_ID_AVAILABILITY | 2 | `str u8` (00496AA6)<br>`str` (00498367) | strict |
 | 4 | CREATE_ACCOUNT_REQUEST | 2 | `u8 str u8 [str u8] (TW branch, 00496D15 L136092)` (00496D15)<br>`str str str str str u8 (004985CD L137249)` (004985CD) | strict |
 | 5 | SELECT_CHANNEL_SERVER | 1 | `u8 u32 (sub_5CEA88(6)==0, L324969)` (0056AF39)<br>`u8 u32 u16 (sub_5CEA88(6)!=0, L324969-L324980)` (0056AF39) | strict |
-| 6 | ENTER_CHANNEL_AUTH | 1 | `u8 str u32` (004C55BA) | lenient |
+| 6 | ENTER_CHANNEL_AUTH | 1 | `u8 str u32` (004C55BA) | strict |
 | 7 | CLIENT_DIAGNOSTIC_LOG | 2 | `str` (005A885A, 005D090B) | strict |
 | 8 | CRASH_DUMP_CHUNK_UPLOAD | 2 | `u8 u32 sub_695710?` (005D06FA)<br>`u8 u32` (005D137C) | none |
 | 9 | CLIENT_CHECKSUM_REPORT | 4 | `u32` (004B94A6, 00563721, 00566E08, 005B21B5) | strict |
 | 10 | FORCE_KICK_DUPLICATE_LOGIN | 3 | `str` (00563721, 005B2878)<br>`(empty)` (00567400) | none |
-| 11 | WEB_TOKEN_LOGIN | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | lenient |
+| 11 | WEB_TOKEN_LOGIN | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | strict |
 | 12 | ACCOUNT_DATA_ACK | 1 | `u8 str str str str str u32 u32 u8` (004C667A) | none |
 | 13 | LEAVE_CHANNEL_TO_SELECT_SERVER | 2 | `(empty)` (004BF661, 004C1944) | none |
 | 14 | KEEPALIVE_PING | 1 | `u32 u32` (005AA9CC) | strict |
@@ -51,7 +51,7 @@
 | 72 | SPEAKER_MEGAPHONE_SEND | 1 | `u8 u8 str` (004A3E36) | min-guard |
 | 73 | SET_LOCAL_CHAR_TYPE | 2 | `u8 u8` (004BABFF, 0054728B) | min-guard |
 | 74 | SET_PREMIUM_ITEM_STATUS | 1 | `u8 u8` (005ED25A) | min-guard |
-| 75 | CREATE_ROOM | 5 | `u8 str str u8 u8 u8 u8` (004CAC9F)<br>`u8 str u8 u8 u8` (004CAC9F)<br>`str str u8 u8 u8 u8 u32` (004CB60D, 004CD379)<br>`str str u8 u8 u8 u8 u8 u32` (004CC28E) | lenient |
+| 75 | CREATE_ROOM | 5 | `u8 str str u8 u8 u8 u8` (004CAC9F)<br>`u8 str u8 u8 u8` (004CAC9F)<br>`str str u8 u8 u8 u8 u32` (004CB60D, 004CD379)<br>`str str u8 u8 u8 u8 u8 u32` (004CC28E) | strict |
 | 76 | JOIN_ROOM | 2 | `u16 u32 u8 str u8 u8` (004C4D93)<br>`u16 u32 u8 u8 u8` (004C7D37) | none |
 | 77 | QUICK_JOIN_ROOM | 1 | `u8 (count) (u8)×count u8 (004C83BA L180198-L180208)` (004C83BA) | strict |
 | 78 | LEAVE_ROOM | 1 | `(empty)` (005AA580) | none |

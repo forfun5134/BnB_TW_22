@@ -61,7 +61,6 @@ import { type RouterRuntime, toStageId } from "./context.ts";
 import {
   MAX_ACCOUNT_NAME_CHARS,
   MAX_GI_TOKEN_CHARS,
-  MAX_INTEGRITY_PROBE_STR_BYTES,
   MAX_LOCAL_CHARS_PER_SESSION,
   MAX_PASSWORD_CHARS,
 } from "../../limits";
@@ -529,16 +528,28 @@ function handleLoginAuth(rt: RouterRuntime, session: ClientSession, r: PacketRea
   );
 }
 
+/** Read one u16-prefixed encrypted string only if its full body is present (never throws). */
+function tryEncStr(r: PacketReader, key: number): string | null {
+  if (r.remaining < 2) return null;
+  if (r.remaining < 2 + r.peekU16At(0)) return null;
+  return r.encStr(key);
+}
+
 function handleWebTokenLogin(_rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
   session.pendingForceLogin = null;
-  // The C2S 11 wire layout carries a `GI=` value, but this project has no verified
-  // issuer, signature check, expiry/replay contract, or trusted service-side validation.
-  // Parse the known fields for bounded framing only; never reinterpret a bearer token as
-  // a local account password or allow it to create an account via auto-registration.
-  const username = (r.remaining >= 2 ? r.encStr(SOCKET_CONSTANTS.ENC_STR_KEY_ID) : "").trim();
-  const giToken = (r.remaining >= 2 ? r.encStr(SOCKET_CONSTANTS.ENC_STR_KEY_GI) : "").trim();
-  if (r.remaining >= 16) r.skip(16); // HWID
-  if (r.remaining >= 4) r.u32(); // pcbang tag
+  // Native sender C2S 11 (CA.exe `sub_5D85A0`): enc_str(id, 0x11223344), enc_str(GI, 0xAABBCCDD),
+  // raw 16 HWID bytes (`sub_695710`), u32 pcbang tag. Any other body is dropped.
+  // The `GI=` value has no verified issuer, signature check, expiry/replay contract, or trusted
+  // service-side validation. It is parsed for framing only; a bearer token is never reinterpreted
+  // as a local account password or used to create an account via auto-registration.
+  const idRaw = tryEncStr(r, SOCKET_CONSTANTS.ENC_STR_KEY_ID);
+  if (idRaw === null) return;
+  const giRaw = tryEncStr(r, SOCKET_CONSTANTS.ENC_STR_KEY_GI);
+  if (giRaw === null) return;
+  if (!r.hasExactly(20)) return;
+  r.skip(20);
+  const username = idRaw.trim();
+  const giToken = giRaw.trim();
   if (!username || username.length > MAX_ACCOUNT_NAME_CHARS || !giToken || giToken.length > MAX_GI_TOKEN_CHARS) {
     session.sendPacket(buildS2C4LoginFailure(LOGIN_RESULT.NOT_REGISTERED));
     return;
@@ -669,6 +680,22 @@ function handleSelectChannel(rt: RouterRuntime, session: ClientSession, r: Packe
   );
 }
 
+/** One C2S 6 character entry. `field7` is the opaque per-entry word of layout A (not used for authorization). */
+type ChannelEnterEntry = { charId: string; charSn: number; field7: number };
+
+/** Read `cnt` C2S 6 entries; null when a string or word is short. `withField7` selects layout A. */
+function readChannelEnterEntries(r: PacketReader, cnt: number, withField7: boolean): ChannelEnterEntry[] | null {
+  const entries: ChannelEnterEntry[] = [];
+  for (let i = 0; i < cnt; i++) {
+    const charId = r.tryStr();
+    if (charId === null || r.remaining < (withField7 ? 8 : 4)) return null;
+    const charSn = r.u32();
+    const field7 = withField7 ? r.u32() : 0;
+    entries.push({ charId, charSn, field7 });
+  }
+  return entries;
+}
+
 function handleChannelEnter(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
   rt.pruneExpiredTokens();
   if (session.role !== "channel") {
@@ -681,47 +708,23 @@ function handleChannelEnter(rt: RouterRuntime, session: ClientSession, r: Packet
     return;
   }
 
-  // Native C2S 6 layouts: `sub_5D893D` uses [str charId, u32 charSn, u32 field7] per entry
-  // plus [u8 state, u32 file checksum, u32 memory checksum]; `sub_5D8A3F` uses the shorter
-  // [str, u32] entries plus one u8, while `sub_5D8879` has no footer. The exact 9B remainder
-  // distinguishes `sub_5D893D`'s per-entry field without misreading long 2P charIds.
-  let hasField7 = false;
-  let cursor = 0;
-  let validWithField7 = true;
-  for (let i = 0; i < cnt; i++) {
-    if (cursor + 2 > r.remaining) {
-      validWithField7 = false;
-      break;
+  // Native C2S 6 (PROTOCOL_SPEC §6.1). Exactly one of these two layouts is accepted; anything else is rejected:
+  //   A (`sub_5D893D`): per entry [str charId, u32 charSn, u32 field7], footer u8 state, u32 file checksum,
+  //     u32 memory checksum (9 bytes). The checksums are integrity metadata, not an auth token.
+  //   B (`sub_5D8A3F`): per entry [str charId, u32 charSn], footer u8 (1 byte).
+  // `sub_5D8879` (no footer) has no direct caller in CA.exe and is not accepted. `field7` is opaque and never used.
+  const mark = r.mark();
+  let entries = readChannelEnterEntries(r, cnt, true);
+  if (entries !== null && r.hasExactly(9)) {
+    r.skip(9);
+  } else {
+    r.reset(mark);
+    entries = readChannelEnterEntries(r, cnt, false);
+    if (entries === null || !r.hasExactly(1)) {
+      session.sendPacket(buildS2C32ChannelError("ErrChannelAuth"));
+      return;
     }
-    const slen = r.peekU16At(cursor);
-    if (slen > MAX_INTEGRITY_PROBE_STR_BYTES || cursor + 10 + slen > r.remaining) {
-      validWithField7 = false;
-      break;
-    }
-    cursor += 10 + slen;
-  }
-  if (validWithField7 && r.remaining - cursor === 9) {
-    hasField7 = true;
-  }
-
-  const entries: Array<{ charId: string; charSn: number; field7: number }> = [];
-  for (let i = 0; i < cnt; i++) {
-    const charId = r.str();
-    const charSn = r.remaining >= 4 ? r.u32() : 0;
-    const field7 = hasField7 && r.remaining >= 4 ? r.u32() : 0;
-    entries.push({ charId, charSn, field7 });
-  }
-
-  // The C2S 6 footer is state/integrity metadata, not an auth token. Preserve the parser's
-  // permissive handling of other tails, but never consume a token from these footer words.
-  if (r.remaining === 1) {
-    r.u8();
-  } else if (r.remaining === 9) {
-    r.u8();
-    r.u32();
-    r.u32();
-  } else if (r.remaining > 0) {
-    r.skip(r.remaining);
+    r.skip(1);
   }
 
   const primaryEntry = entries[0]!;

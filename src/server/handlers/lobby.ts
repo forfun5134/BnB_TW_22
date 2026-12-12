@@ -168,64 +168,93 @@ function completeRoomJoin(rt: RouterRuntime, session: ClientSession, rm: RoomSta
   rt.ctx.rooms.sendRoomMembersToJoiner(session, rm);
 }
 
-function handleCreateRoom(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
-  const rem = r.remaining;
-  let isTitleFirst = false;
-  if (rem >= 10) {
-    const titleLenA = r.peekU16At(0);
-    if (titleLenA <= MAX_ROOM_TITLE_PARSE_BYTES && rem >= 4 + titleLenA + 2) {
-      const pwLenA = r.peekU16At(2 + titleLenA);
-      if (pwLenA <= MAX_ROOM_PASSWORD_PARSE_BYTES && rem >= 4 + titleLenA + pwLenA + 2) {
-        const subFlagA = r.peekU8At(4 + titleLenA + pwLenA);
-        const cntA = r.peekU8At(4 + titleLenA + pwLenA + 1);
-        const baseLen = 4 + titleLenA + pwLenA + 2 + cntA;
-        const matchesTail =
-          rem === baseLen + 5 || rem === baseLen + 4 || (titleLenA >= 1 && rem >= baseLen + 1);
-        if (subFlagA <= 3 && (cntA === 1 || cntA === 2) && matchesTail) {
-          isTitleFirst = true;
-        }
-      }
-    }
-  }
+type CreateRoomFields = {
+  title: string;
+  pw: string;
+  mannerFlag: boolean | undefined;
+  mode: number;
+  maxPlayers: number;
+  ruleFlags: number;
+};
 
-  let title = "";
+/**
+ * Exchange lobby layouts (native `CExchangeLobbyStrategy` senders, CA.exe `sub_4CB60D`, `sub_4CC28E`, `sub_4CD379`):
+ *   X1 (`sub_4CB60D`): str title, str pw, u8 n2, u8 cnt, cnt×u8, u32 ruleFlags (no mode byte; `sub_4DD5CF()` is constant 1)
+ *   X2/X3 (`sub_4CC28E`, `sub_4CD379`): as X1, plus u8 mode before the u32 ruleFlags
+ * Returns null without consuming when the body is not exactly one of these.
+ */
+function tryExchangeCreateRoom(r: PacketReader): CreateRoomFields | null {
+  const mark = r.mark();
+  const fail = (): null => {
+    r.reset(mark);
+    return null;
+  };
+  // Length prefixes are checked against the parse caps before reading (raw byte lengths, as before).
+  if (r.remaining < 2 || r.peekU16At(0) > MAX_ROOM_TITLE_PARSE_BYTES) return fail();
+  const title = r.tryStr();
+  if (title === null) return fail();
+  if (r.remaining < 2 || r.peekU16At(0) > MAX_ROOM_PASSWORD_PARSE_BYTES) return fail();
+  const pw = r.tryStr();
+  if (pw === null) return fail();
+  if (r.remaining < 2) return fail();
+  const subFlag = r.u8();
+  const cnt = r.u8();
+  if (r.remaining < cnt) return fail();
+  r.skip(cnt);
+  if (r.hasExactly(4)) {
+    const ruleFlags = r.u32();
+    return { title, pw, mannerFlag: Boolean(pw), mode: ROOM_MODE.NORMAL, maxPlayers: 8, ruleFlags };
+  }
+  if (r.hasExactly(5)) {
+    const mode = r.u8();
+    const ruleFlags = r.u32();
+    return { title, pw, mannerFlag: subFlag !== 0, mode, maxPlayers: 8, ruleFlags };
+  }
+  return fail();
+}
+
+/**
+ * Normal lobby layout (native `CNormalLobbyStrategy::sub_4CAC9F`):
+ *   u8 flag (0 or 1), str title, [str pw iff flag≠0], u8 cnt, cnt×u8, [u8 maxPlayers iff flag≠0]
+ * `flag` is the password toggle only; the native sender never writes a mode here. Returns null on any other body.
+ */
+function tryNormalCreateRoom(r: PacketReader): CreateRoomFields | null {
+  const mark = r.mark();
+  const fail = (): null => {
+    r.reset(mark);
+    return null;
+  };
+  if (r.remaining < 1) return fail();
+  const flag = r.u8();
+  if (flag > 1) return fail();
+  const title = r.tryStr();
+  if (title === null) return fail();
   let pw = "";
-  let mannerFlag: boolean | undefined;
-  let mode: number = ROOM_MODE.NORMAL;
-  let maxPlayers = 8;
-  let ruleFlags = 0;
-
-  if (isTitleFirst) {
-    title = r.str();
-    pw = r.str();
-    const subFlagByte = r.u8(); // `mannerFlag` (`sub_4CD379`) or `n2 = 0..3` (`CExchangeLobbyStrategy::sub_4CB60D`)
-    const localCnt = r.u8();
-    r.skip(Math.min(localCnt, r.remaining));
-    // `CExchangeLobbyStrategy::sub_4CB60D` (`rem === baseLen + 4`) sends `u32 ruleFlags` without `u8 mode`.
-    if (r.remaining === 4) {
-      mode = ROOM_MODE.NORMAL;
-      ruleFlags = r.u32();
-      mannerFlag = Boolean(pw);
-    } else {
-      mannerFlag = subFlagByte !== 0;
-      mode = r.remaining >= 1 ? r.u8() : ROOM_MODE.NORMAL;
-      if (r.remaining >= 4) ruleFlags = r.u32();
-    }
-  } else {
-    const flagOrMode = r.u8();
-    // `CNormalLobbyStrategy::sub_4CAC9F` sends `a4 = 0 | 1` (password toggle), never `mode = 1` (Kart).
-    mode = flagOrMode <= 1 ? ROOM_MODE.NORMAL : flagOrMode;
-    title = r.str();
-    pw = flagOrMode !== 0 && r.remaining >= 2 ? r.str() : "";
-    if (r.remaining >= 1) {
-      const localCnt = r.u8();
-      r.skip(Math.min(localCnt, r.remaining));
-      if (flagOrMode !== 0 && r.remaining >= 1) {
-        const optMax = r.u8();
-        if (optMax >= 2 && optMax <= 8) maxPlayers = optMax;
-      }
-    }
+  if (flag !== 0) {
+    const p = r.tryStr();
+    if (p === null) return fail();
+    pw = p;
   }
+  if (r.remaining < 1) return fail();
+  const cnt = r.u8();
+  if (r.remaining < cnt) return fail();
+  r.skip(cnt);
+  let maxPlayers = 8;
+  if (flag !== 0) {
+    if (!r.hasExactly(1)) return fail();
+    const optMax = r.u8();
+    if (optMax >= 2 && optMax <= 8) maxPlayers = optMax;
+  } else if (!r.hasExactly(0)) {
+    return fail();
+  }
+  return { title, pw, mannerFlag: undefined, mode: ROOM_MODE.NORMAL, maxPlayers, ruleFlags: 0 };
+}
+
+function handleCreateRoom(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
+  // Exactly one native layout must match the whole body; otherwise the packet is dropped before any side effect.
+  const fields = tryExchangeCreateRoom(r) ?? tryNormalCreateRoom(r);
+  if (!fields) return;
+  const { title, pw, mannerFlag, mode, maxPlayers, ruleFlags } = fields;
 
   const rm = rt.ctx.rooms.createRoom(session, { title, password: pw, mannerFlag, mode, maxPlayers, ruleFlags });
   if (!rm) {
