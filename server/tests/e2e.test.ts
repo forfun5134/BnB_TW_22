@@ -9903,7 +9903,6 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
   test("Pass 27: Two-account 2P login/shop, C2S 329 current payer behavior, SaveFxItem sync, mute & UDP relay", async () => {
     const { store, smartData, ports } = server;
-    const stockCrc = smartStreamVersion(smartData.fxstock);
 
     const accA = store.createAccountWithCharacter("p27a", "pwA", "P27CharA");
     const accB = store.createAccountWithCharacter("p27b", "pwB", "P27CharB");
@@ -10125,7 +10124,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .u8(charA.char_type)
           .u8(charB.char_type)
           .u8(ROOM_MODE.NORMAL)
-          .u32(stockCrc & 0xff),
+          .u32(0), // trailing u32 = selected map index (C2S 75/79 Normal layout); 0 = default Village10 (8 seats)
       );
       const r79 = new PacketReader((await cDual.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT)).payload, 3);
       expect([r79.u16(), r79.u8()]).toEqual([S2C_OP.CREATE_ROOM_RESULT, 0]);

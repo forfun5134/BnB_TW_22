@@ -132,6 +132,7 @@ import {
   loadFxGameData,
   loadFxIdxMaps,
   resolveGroupMapIds,
+  getMapLobbyProfile,
   resolveTwMapPath,
 } from "../src/protocol/fxidx.ts";
 import { buildGuildIconI16, decodeGuildIconI16 } from "../src/protocol/guildicon.ts";
@@ -2396,6 +2397,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
       mapId: 302,
       stateFlag: 1,
       maxPlayers: 8,
+      requestedMaxPlayers: 8,
       ruleFlags: 0,
       itemMode: 1,
       hostSlot: 0,
@@ -3719,6 +3721,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
       mapId: 302,
       stateFlag: 0,
       maxPlayers: 8,
+      requestedMaxPlayers: 8,
       ruleFlags: 0,
       itemMode: 1,
       hostSlot: 0,
@@ -5909,6 +5912,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
       mapId: 100,
       stateFlag: 1,
       maxPlayers: 8,
+      requestedMaxPlayers: 8,
       ruleFlags: 0,
       itemMode: 1,
       hostSlot: 0,
@@ -8429,7 +8433,7 @@ test("S2C 205 fxdynmapinfo layout mirrors CGameStage::sub_4DFE20 and S2C 207 ann
     expect(u8()).toBe(0); // +212
     expect(u8()).toBeGreaterThan(0); // +213 teamMode (nonzero)
     expect(u8()).toBe(0); // +214
-    expect(u32()).toBe(0); // +216
+    expect(u32()).toBe(i); // +216 == map index (sub_4DDB1E -> sub_4E7D30 capacity lookup)
     expect(u8()).toBe(0); // +220
     expect(u32()).toBe(0); // +224
   });
@@ -8440,4 +8444,55 @@ test("S2C 205 fxdynmapinfo layout mirrors CGameStage::sub_4DFE20 and S2C 207 ann
   expect(version).not.toBe(0);
   const r207 = new PacketReader(packets.buildS2C207ChannelMode(0, version).toUint8Array(), 3);
   expect([r207.u16(), r207.u8(), r207.u32()]).toEqual([S2C_OP.CHANNEL_MODE_INFO, 0, version]);
+});
+
+test("Pass 49: room capacity follows the selected map's BMD maxPlayers and restores the requested cap", () => {
+  const maps = loadFxIdxMaps();
+  const fx = loadFxGameData();
+  if (!fx) throw new Error("Fx.idx/Fx.idd required");
+  const capOf = (id: number) => getMapLobbyProfile(fx, resolveTwMapPath(id, maps)).maxPlayers;
+  // A small map (BMD maxPlayers < 8) and the default Village10 (8) must both exist in the real asset set.
+  const smallId = maps.findIndex((_, i) => capOf(i) < 8);
+  const bigId = maps.findIndex((_, i) => capOf(i) >= 8);
+  expect(smallId).toBeGreaterThanOrEqual(0);
+  expect(bigId).toBeGreaterThanOrEqual(0);
+  const smallCap = Math.max(2, Math.min(8, capOf(smallId)));
+
+  const store = new GameStore(":memory:");
+  try {
+    const a1 = store.authenticateOrRegister("p49_u1", "pw", true);
+    if (!a1.ok) throw new Error("seed failed");
+    const ch = a1.characters[0]!;
+    const sHost = new ClientSession(1, "channel", { write: () => {}, end: () => {} } as unknown as NonNullable<ClientSession["socket"]>, {
+      onFrame: () => {},
+      onClose: () => {},
+    });
+    sHost.account = a1.account;
+    sHost.localChars = a1.characters;
+    sHost.activeChar = ch;
+    sHost.channelType = CHANNEL_TYPE.LADDER_SOLO;
+    sHost.stage = STAGE_ID.LOBBY;
+    const rooms = new RoomManager(store, () => [sHost], (id) => (id === 1 ? sHost : undefined), () => maps, undefined, () => fx);
+    rooms.matchInitDelayMs = 60_000;
+    rooms.matchReturnDelayMs = 0;
+
+    const rm = rooms.createRoom(sHost, { title: "P49", password: "", mode: ROOM_MODE.NORMAL, mapId: bigId, maxPlayers: 8 })!;
+    expect(rm.requestedMaxPlayers).toBe(8);
+    expect(rm.maxPlayers).toBe(8);
+
+    rooms.setMap(sHost, smallId, 0);
+    expect(rm.mapId).toBe(smallId);
+    expect(rm.maxPlayers).toBe(smallCap);
+    expect(rm.requestedMaxPlayers).toBe(8);
+
+    rooms.setMap(sHost, bigId, 0);
+    expect(rm.maxPlayers).toBe(8);
+
+    // Random map (0xffff) is not capped by a specific map.
+    rooms.setMap(sHost, 0xffff, 0);
+    expect(rm.maxPlayers).toBe(8);
+    rooms.forceEndMatch(rm, 0);
+  } finally {
+    store.close();
+  }
 });

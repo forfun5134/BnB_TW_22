@@ -12,6 +12,7 @@ import {
   type FxBomberStatCaps,
   type FxGameData,
   getBomberStatCaps,
+  getMapLobbyProfile,
   getMapSpawnCount,
   resolveGroupMapIds,
   resolveTwMapPath,
@@ -561,6 +562,7 @@ export class RoomManager {
       rawMapId === 0xffff || maps.length === 0 || (Number.isInteger(rawMapId) && rawMapId >= 0 && rawMapId < maps.length)
         ? rawMapId
         : DEFAULT_TW_MAP_ID;
+    const requestedMax = Math.max(2, Math.min(8, opts.maxPlayers ?? 8));
     const cleanTitle = (opts.title || `${host.activeChar.nick}'s Room`).slice(0, 120);
     const cleanPassword = normalizeRoomPassword(opts.password);
     const rm: RoomState = {
@@ -574,7 +576,8 @@ export class RoomManager {
       mapSub: 0,
       mapId: validMapId,
       stateFlag: ROOM_STATE_FLAG.WAITING,
-      maxPlayers: Math.max(2, Math.min(8, opts.maxPlayers ?? 8)),
+      requestedMaxPlayers: requestedMax,
+      maxPlayers: Math.min(requestedMax, this.mapPlayerCap(validMapId)),
       ruleFlags: opts.ruleFlags ?? 0,
       itemMode: opts.itemMode ?? 1,
       hostSlot: 0,
@@ -1042,18 +1045,38 @@ export class RoomManager {
     this.broadcastRoom(rm, () => buildS2C108PracticeAi(slotIdx, next));
   }
 
+  /**
+   * Player capacity of a map = BMD maxPlayers (`.bmd` +4), the value the native client stores at CGameMapInfoList
+   * record +36 (`sub_4E7EE5`) and compares against the seated count before a match starts (`sub_4D453A` error 4
+   * "玩家人數已超過地圖限制", capacity via `sub_4DE7FC`). Clamped to the room range 2..8; 0xffff (random) and
+   * unknown maps keep 8.
+   */
+  private mapPlayerCap(mapId: number): number {
+    const maps = this.getMaps();
+    if (mapId === 0xffff || mapId < 0 || mapId >= maps.length) return 8;
+    const mapPath = resolveTwMapPath(mapId, maps);
+    return Math.max(2, Math.min(8, getMapLobbyProfile(this.getFxGameData(), mapPath).maxPlayers));
+  }
+
   setMap(sess: ClientSession, mapId: number, flags: number): void {
     if (sess.roomSn === null || sess.roomSlot === null) return;
     const rm = this.getRoomForSession(sess, sess.roomSn);
     if (!rm || rm.stateFlag !== ROOM_STATE_FLAG.WAITING || rm.hostSlot !== sess.roomSlot) return;
     const maps = this.getMaps();
     if (mapId !== 0xffff && maps.length > 0 && (mapId < 0 || mapId >= maps.length)) return;
+    // Refuse a map that cannot seat the people already in the room; otherwise the match could never start.
+    const cap = this.mapPlayerCap(mapId);
+    const seated = rm.slots.filter((s) => s.charSn !== null).length;
+    if (seated > cap) return;
     rm.mapId = mapId;
     rm.ruleFlags = flags;
+    const nextMax = Math.min(rm.requestedMaxPlayers, cap);
+    const capChanged = nextMax !== rm.maxPlayers;
+    rm.maxPlayers = nextMax;
     this.broadcastRoom(rm, () => buildS2C109MapChange(mapId, flags));
     if (rm.mode !== ROOM_MODE.PRACTICE) {
       this.broadcastLobby(
-        () => buildS2C85RoomDelta(rm.roomIdx, { roomSn: rm.roomSn, mapId, ruleFlags: flags }),
+        () => buildS2C85RoomDelta(rm.roomIdx, { roomSn: rm.roomSn, mapId, ruleFlags: flags, ...(capChanged ? { maxPlayers: nextMax } : {}) }),
         undefined,
         rm.channelEntryIndex,
       );

@@ -532,7 +532,7 @@ export function buildDynMapInfoSmartStream(entries: readonly DynMapEntry[], comp
       .u8(0) // +212 (written 0; semantics unverified)
       .u8(entry.teamMode) // +213 (nonzero required for mode 1 in sub_4DE664)
       .u8(0) // +214 group key (sub_4DDD19; merged by sub_4DF0AF)
-      .u32(0) // +216 (written 0; semantics unverified)
+      .u32(id) // +216 map index (client sub_4DDB1E → sub_4E7D30 capacity lookup; written = mapId, index match unverified at runtime)
       .u8(0) // +220 (written 0; semantics unverified)
       .u32(0); // +224 (written 0; semantics unverified)
   });
