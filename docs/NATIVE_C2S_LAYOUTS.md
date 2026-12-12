@@ -57,7 +57,7 @@
 | 78 | LEAVE_ROOM | 1 | `(empty)` (005AA580) | none |
 | 79 | FOLLOW_USER_INTO_ROOM | 1 | `str u8 u8 u8 u8 u8 u32` (004C070B) | min-guard |
 | 80 | REQUEST_FRIEND_OR_GUILD_LIST | 1 | `u16` (004A496F) | strict |
-| 81 | CREATE_PRACTICE_ROOM | 1 | `u8 u8 u8 u32` (004CCCE2) | none |
+| 81 | CREATE_PRACTICE_ROOM | 1 | `u8 count, count x u8 (004CCCE2 loop, per branch)` (004CCCE2) | strict |
 | 82 | RETURN_FROM_SHOP_OR_MARKET | 2 | `u16 u32` (00536E2E, 0057271B) | strict |
 | 83 | LOBBY_CREATE_READY_ACK | 1 | `(empty)` (004B94A6) | none |
 | 84 | UPDATE_ROOM_SETTINGS | 2 | `str str u8 u8` (004D688D)<br>`str str` (004D696C) | strict |
@@ -160,7 +160,7 @@
 | 303 | STAGE_EQUIP_REFRESH_ACK | 3 | `u8` (004BB107, 0055195E)<br>`(empty)` (005382EA) | none |
 | 304 | COUPLE_PROPOSE | 1 | `u8 str str` (005BA82D) | strict |
 | 305 | COUPLE_PROPOSAL_REPLY | 1 | `u8 u8` (005B9FD6) | min-guard |
-| 306 | COUPLE_DIVORCE | 1 | `u8` (005BA899) | none |
+| 306 | COUPLE_DIVORCE | 1 | `u8` (005BA899) | strict |
 | 307 | GACHAPON_SPIN | 1 | `u32` (005C3330) | strict |
 | 308 | CLOSE_GACHAPON_OR_BASKET_UI | 2 | `(empty)` (005BF559, 005C2A43) | none |
 | 309 | SHOP_BUY_ITEM_WITH_PASSWORD | 1 | `台版不可達（韓國遮罩 sub_5CDBD9(1) 門控）；布局未逐欄核對` (0058EAEF) | strict |

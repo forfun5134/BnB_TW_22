@@ -125,6 +125,11 @@ for op in sorted(opc, key=int):
             ("u8 u32 (sub_5CEA88(6)==0, L324969)", ["0056AF39"]),
             ("u8 u32 u16 (sub_5CEA88(6)!=0, L324969-L324980)", ["0056AF39"]),
         ])
+    # C2S 81 (004CCCE2, CNormalLobbyStrategy::sub_4CCCE2, CA.exe.c L183790 onward): `u8 count` from sub_43827E(this+8),
+    # then `count` times one u8 slot code (sub_4879BC = sub_44525F(...) & 7, or 12). The loop is not linearized by the
+    # scan above, which produced a wrong `u8 u8 u8 u32`. sub_437FB8 / sub_4DD9AC write object state, not the packet.
+    if op == "81":
+        lays = collections.OrderedDict([("u8 count, count x u8 (004CCCE2 loop, per branch)", ["004CCCE2"])])
     # C2S 38 (00529D8E L269623-L269645): `u8 mode, u8 count`, `count` times `str, u32`, then `u8` and `u32` unconditionally.
     if op == "38":
         lays = collections.OrderedDict([("u8 u8 (str u32)×count u8 u32 (count = second u8)", ["00529D8E"])])

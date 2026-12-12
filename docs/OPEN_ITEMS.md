@@ -376,8 +376,8 @@
 
 | # | 項目 | 為何未解 | 解除條件 |
 |---|---|---|---|
-| 13.3a | **C2S 81 `CREATE_PRACTICE_ROOM` 原生布局互相矛盾**：`NATIVE_C2S_LAYOUTS` 記為 `u8 u8 u8 u32`（004CCCE2），但反編譯 `CNormalLobbyStrategy::sub_4CCCE2` 顯示 `u8 count`（`sub_5D949D`）後接 `count × u8`（每槽 `sub_4879BC` 結果 `& 7`，或 12），無明顯 u32。服務器與 e2e 則接受 `u8 cnt, skip cnt, 可選 u32` | 生成器不處理迴圈，列表數字不可採信；需追蹤 `sub_5D949D` 的整數來源與 `sub_4DD9AC` 之後是否另寫入 | 完成 `sub_43827E` 來源與寫入寬度核對後，改為精確布局；在此之前**不改行為** |
-| 13.3b | `lobby.ts` L332 練習房：`r.skip(Math.min(localCnt, r.remaining))` 為寬鬆讀取，屬 13.3a 的一部分 | 同上 | 同上 |
+| 13.3a | ~~**C2S 81 `CREATE_PRACTICE_ROOM` 原生布局互相矛盾**~~ **已解決（第十八回合續，見 §14）**：原列 `u8 u8 u8 u32` 為生成器誤判：`NATIVE_C2S_LAYOUTS` 記為 `u8 u8 u8 u32`（004CCCE2），但反編譯 `CNormalLobbyStrategy::sub_4CCCE2` 顯示 `u8 count`（`sub_5D949D`）後接 `count × u8`（每槽 `sub_4879BC` 結果 `& 7`，或 12），無明顯 u32。服務器與 e2e 則接受 `u8 cnt, skip cnt, 可選 u32` | 生成器不處理迴圈，列表數字不可採信；需追蹤 `sub_5D949D` 的整數來源與 `sub_4DD9AC` 之後是否另寫入 | 完成 `sub_43827E` 來源與寫入寬度核對後，改為精確布局；在此之前**不改行為** |
+| 13.3b | ~~`lobby.ts` 練習房寬鬆讀取~~ **已解決（§14）**：改為 `u8 count` 加恰好 `count` 位元組，其餘整包丟棄 | — | — |
 | 13.3c | `game.ts` L422–423 `remaining >= 2 ? u16 : 0`（RESCUE_COIN 分支）**不是誤報**：第十八回合重新核對，該分支的外層條件對 `RESCUE_COIN` 不檢查長度，故任意長度都會進入；可選座標讀取仍屬寬鬆讀取。先前記錄的「已判誤報」更正為「未解」 | 需逐一核對 RESCUE_COIN 各變體（7 位元組、≥8 位元組、3–4 位元組）的送出點與尾段，見 §11.3 之 C2S 113 | 完成 C2S 113 RESCUE_COIN 各分支之原生布局核對 |
 | 13.3d | `TEXT_SLICE` 64 處（`.slice(0, N)`） | 客戶端輸入框上限證據未取得（§10.4，R3）。已確認 CA.exe 中無 `SetLimitText`／`EM_SETLIMITTEXT` | 找到客戶端文字控制項的實際長度限制來源 |
 | 13.3e | `UNVERIFIED_MARK` 41 處 | 多為 §3、§7 已列的未證實條目（relay_mode 語意、rabbit ID 上限、官方經濟值等） | §3 各項之外部證據 |
@@ -391,3 +391,15 @@
 - `tsc --noEmit`：exit 0。
 - 已撤銷一項錯誤修改：曾嘗試以無條件讀取取代 `game.ts` L422–423，但 RESCUE_COIN 分支無長度守衛，已還原（見 13.3c）。
 - **未新增**針對 13.1a、13.1b 的專屬單元測試；行為由既有 e2e（COUPLE_DIVORCE 的 `u8(0)` 用例）覆蓋，但不含短封包與尾隨位元組用例。
+
+## 14. 第十八回合續：C2S 81 `CREATE_PRACTICE_ROOM` 布局與嚴格化
+
+| # | 項目 | 結論與處置 | 依據 |
+|---|---|---|---|
+| 14a | 原生布局 | **`u8 count`，然後恰好 `count` 個 `u8` 槽位代碼（每槽 `sub_4879BC` 結果 `& 7`，或 12），無 u32、無其他尾段**。原 `u8 u8 u8 u32` 為生成器對迴圈的誤判（線性掃描無法展開 `do…while`） | `CA.exe.c` `CNormalLobbyStrategy::sub_4CCCE2`（L183790 起）：`sub_5D949D`（`sub_43827E(this+8)`，混淆整數）、`sub_695630`（虛表槽 +64，1 位元組寫入；推定對應 `0x695FE0`（`a2+1`），虛表槽位未以二進位直接核對）、`sub_4879BC`、`sub_4DD9AC`／`sub_437FB8`（寫物件狀態，非封包寫入） |
+| 14b | 服務器 | `lobby.ts` `handlePracticeRoom`：`remaining < 1` 或 `hasExactly(count)` 不符即整包丟棄（不建立房間、不回應）；原本的可選 u32 與 `min(cnt, remaining)` 寬鬆跳過已移除 | `src/server/handlers/lobby.ts` |
+| 14c | 測試 | `tests/e2e.test.ts` 三處 C2S 81 載荷移除多餘的 `u32(0)`（`u8(1).u8(slot)`）；全套 386 通過；tsc exit 0 | `check20.log` |
+| 14d | 文件與分類器 | `gen_table.py` 新增 81 覆寫；`NATIVE_C2S_LAYOUTS.md` 第 60 列更新；`server_reads.json` 81 與 306 由 none 更正為 strict（306 為 §13.1a 的同一輪更正） | `scripts/native-layouts/` |
+| 14e | 未驗證 | 槽位代碼的合法範圍（0..7 與 12）未由服務器檢查（服務器忽略其值，與原行為相同）；`sub_43827E(this+8)` 的上限未證實，因此不設上限，依封包長度約束 | — |
+| 14f | 未加專屬負向測試 | 短封包與尾隨位元組的整包丟棄，目前僅由程式碼審查覆蓋，未有 e2e 負向用例 | — |
+

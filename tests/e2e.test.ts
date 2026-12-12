@@ -4285,7 +4285,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     gQ2.send(PacketWriter.base(C2S_OP.LEAVE_ROOM, 2));
     await Bun.sleep(20);
     gQ2.drainQueue();
-    gQ2.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(1).u32(0));
+    gQ2.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(1));
     const s88Prac = await gQ2.waitForOpcode(S2C_OP.PRACTICE_ROOM_RESULT);
     const r88Prac = new PacketReader(s88Prac.payload, 3);
     expect(r88Prac.u16()).toBe(88);
@@ -4385,7 +4385,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     await chan2P.waitForOpcode(S2C_OP.ENTER_LOBBY_STAGE);
 
     // 2. Enter Practice room -> start WITHOUT sending C2S 127; trigger S2C 135/136/137 via decompilation-derived CA.exe UDP `sub_4ED400`
-    chan2P.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(0).u32(0));
+    chan2P.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(0));
     const s88 = await chan2P.waitForOpcode(S2C_OP.PRACTICE_ROOM_RESULT);
     const r88 = new PacketReader(s88.payload, 3);
     r88.u16();
@@ -11466,7 +11466,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       const eP = await enterChannelClient(ports.gamePort, [{ charId: "p34Prac", charSn: lP.chars[0]!.charSn }]);
       cP = eP.client;
       await cP.waitForOpcode(S2C_OP.LOBBY_OR_SHOP_READY_SYNC);
-      cP.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(1).u32(0));
+      cP.send(PacketWriter.base(C2S_OP.CREATE_PRACTICE_ROOM, 2).u8(1).u8(1));
       await cP.waitForOpcode(S2C_OP.PRACTICE_ROOM_RESULT);
       const mine99Id = server.smartData.maps.findIndex((m) => m === "Mine99");
       expect(mine99Id).toBeGreaterThanOrEqual(0);

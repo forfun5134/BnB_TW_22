@@ -327,11 +327,11 @@ function handlePracticeRoom(rt: RouterRuntime, session: ClientSession, r: Packet
     session.sendPacket(buildS2C88PracticeResult(PRACTICE_CREATE_RESULT.CANT_CREATE_ROOM));
     return;
   }
-  if (r.remaining >= 1) {
-    const localCnt = r.u8();
-    r.skip(Math.min(localCnt, r.remaining));
-    if (r.remaining >= 4) r.u32();
-  }
+  // Native sender CA.exe 004CCCE2 (CNormalLobbyStrategy::sub_4CCCE2): `u8 count`, then exactly `count` u8 slot codes.
+  // Nothing follows. Any other length is dropped whole, before any room is created.
+  if (r.remaining < 1) return;
+  const localCnt = r.u8();
+  if (!r.hasExactly(localCnt)) return;
   const rm = rt.ctx.rooms.createRoom(session, {
     title: `${session.activeChar.nick} Practice`,
     password: "",
