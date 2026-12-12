@@ -137,7 +137,7 @@ Bun 會自動載入伺服器工作目錄（專案根目錄）的 `.env`。初次
 | `BNB_PUBLIC_IP` | `127.0.0.1` | 透過 `S2C 7 / 20 / 48 / 135` 及 `multisvr.ssd` 回傳給 `CA.exe` 的對外 IPv4 位址。若為 `127.x` 或 `0.0.0.0`，啟動時會輸出 `[net]` 警告，因為客戶端會被導向自己 |
 | `BNB_LOGIN_PORT` | `3838` | 登入伺服器 TCP 連接埠（與 `CA.exe` 內建登入預設相同） |
 | `BNB_GAME_PORT` | `27020` | 頻道 / 遊戲伺服器 TCP 連接埠 |
-| `BNB_SHOP_PORT` | `27025` | 獨立商城 TCP 連接埠（客戶端僅在 `BNB_SINGLE_SHOP=false` 時使用；目前伺服器仍會建立 listener） |
+| `BNB_SHOP_PORT` | `27025` | 獨立商城 TCP 連接埠（僅在 `BNB_SINGLE_SHOP=false` 時使用；原生客戶端在此路徑送出 token=0，無法通過認證） |
 | `BNB_GUILD_ICON_PORT` | `27026` | 公會徽章 `.i16` 專用 TCP 連接埠（`S2C 20`） |
 | `BNB_UDP_PROBE_PORT` | `BNB_LOGIN_PORT + 1` | UDP NAT 探測埠（預設 `3839`；TCP 設為 `0` 時，啟動後使用實際登入 TCP 埠 `+1`） |
 | `BNB_UDP_RELAY_PORT` | `BNB_GAME_PORT + 1` | 對戰與進場同步 MTUDP 埠（預設 `27021`；TCP 設為 `0` 時，啟動後使用實際遊戲 TCP 埠 `+1`） |
@@ -239,7 +239,7 @@ Bun 會自動載入伺服器工作目錄（專案根目錄）的 `.env`。初次
 | `BNB_AUTO_REGISTER` | `true` | 帳號建立總開關開啟時，首次登入找不到帳號是否自動建帳；設為 `false` 只關閉 C2S 2 自動建帳，客戶端明確註冊仍受 `BNB_REGISTRATION_ENABLED` 控制；未設定或純空白採預設，其餘只接受小寫 `true` / `false` |
 | `BNB_PASSWORD_HASH_COST` | `10` | bcrypt 密碼雜湊 work factor；有效範圍 `10..15`。登入成功時會將低於目前設定的舊 bcrypt hash 單向升級，不會降級較高 cost；正式部署應在目標硬體上量測登入／註冊延遲後決定是否調高 |
 | `BNB_SEED_DEV_DATA` | `false` | 明確設為 `true` 才會在各自為空的測試資料表加入範例商品、獎池、序號與 `player1` / `player2` 帳號；僅限隔離的本機開發資料庫 |
-| `BNB_SINGLE_SHOP` | `false` | 是否改為單一伺服器模式（由頻道 TCP 直接處理商城封包）；只接受小寫 `true` / `false` |
+| `BNB_SINGLE_SHOP` | `true` | 單一伺服器商城模式（由頻道 TCP 直接處理商城封包，客戶端經 S2C 263 旗標走 C2S 316 → S2C 261 → C2S 38）。預設 `true`：原生客戶端在 `false` 時連上 Shop TCP 後送出 token=0，伺服器拒絕（S2C 19 u8=1），商城無法進入（見 OPEN_ITEMS §20）。設 `false` 僅供相容測試。只接受小寫 `true` / `false` |
 | `BNB_GACHAPON_TOKEN_ITEM_ID` | 未設定（`null`） | C2S 307 轉蛋代幣目錄 `item_id`；只填入已由營運者確認且存在於本機目錄的 ID。未設定時目前伺服器以 1,000 Lucci／抽作為專案 fallback（需有足額餘額及有效獎池）；此價格不是已證實的官方經濟規則，不推測官方 ID |
 | `BNB_BASKET_TOKEN_ITEM_ID` | 未設定（`null`） | C2S 312 魔力籃代幣目錄 `item_id`；只填入已由營運者確認且存在於本機目錄的 ID。未設定時目前伺服器以 1,000 Lucci／抽作為專案 fallback（需有足額餘額及有效獎池）；此價格不是已證實的官方經濟規則，不推測官方 ID |
 | `BNB_QMARK_ENABLED` | `false` | C2S 285 QMark 開關；預設 fail-closed。啟用前須同時設定已確認的 token 目錄 ID 與正數獎勵 |

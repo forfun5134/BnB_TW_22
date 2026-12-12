@@ -2123,6 +2123,51 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     game1.close();
   });
 
+  test("Default config: lobby shop click (C2S 37 arg 11) enters through the in-channel flow, never the separate Shop socket", async () => {
+    // Regression for the 2026-12-04 report: with the old default (separate Shop TCP), the native client connected to
+    // Shop TCP and sent C2S 38 with token=0, which the server rejected. The default must answer C2S 37 with S2C 261(1).
+    const defaultSrv = new GameServer({
+      bindHost: "127.0.0.1",
+      publicIp: "127.0.0.1",
+      loginPort: 0,
+      gamePort: 0,
+      shopPort: 0,
+      guildIconPort: 0,
+      udpProbePort: 0,
+      udpRelayPort: 0,
+      adminPort: -1,
+      dbPath: ":memory:",
+      seedDevelopmentData: true,
+    });
+    await defaultSrv.start();
+    try {
+      expect(defaultSrv.config.singleServerShopMode).toBe(true);
+      const p = defaultSrv.ports;
+      const loginInfo = await performFullLogin(p.loginPort, "player1", "pass1");
+      const { client: chan } = await enterChannelClient(p.gamePort, [
+        { charId: "player1", charSn: loginInfo.chars[0]!.charSn },
+      ]);
+      const s263 = await chan.waitForOpcode(S2C_OP.SHOP_MODE_AND_CRC);
+      const r263 = new PacketReader(s263.payload, 3);
+      r263.u16();
+      expect(r263.u8()).toBe(1);
+
+      chan.drainQueue();
+      chan.send(PacketWriter.base(C2S_OP.STAGE_TRANSITION_REQUEST, 2).u8(11).u32(0));
+      const reply = await chan.waitForOpcode(S2C_OP.LOBBY_OR_SHOP_READY_SYNC);
+      const rReply = new PacketReader(reply.payload, 3);
+      expect([rReply.u16(), rReply.u8()]).toEqual([261, 1]);
+
+      chan.send(
+        PacketWriter.base(C2S_OP.SHOP_SERVER_AUTH, 2).u8(2).u8(1).str("player1").u32(loginInfo.chars[0]!.charSn).u8(0).u32(0),
+      );
+      const entered = await chan.waitForOpcode(S2C_OP.SHOP_ENTER_INFO);
+      expect(entered.opcode).toBe(S2C_OP.SHOP_ENTER_INFO);
+    } finally {
+      defaultSrv.stop();
+    }
+  });
+
   test("Single-Server Shop Mode (`S2C 263 flag=1` -> `C2S 316` -> `S2C 261(1)` -> `C2S 38` -> `S2C 16` -> `C2S 270` -> `C2S 317`)", async () => {
     const singleSrv = new GameServer({
       bindHost: "127.0.0.1",
@@ -14297,6 +14342,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         udpRelayPort: 0,
         adminPort: -1,
         dbPath: ":memory:",
+        // Legacy separate Shop TCP path (C2S 37 -> S2C 48 -> Shop socket); the default is single-server mode.
+        singleServerShopMode: false,
         channels: [
           { name: "自由頻道 A", chType: CHANNEL_TYPE.NORMAL, tabIndex: 0 },
           { name: "公會頻道 X", chType: CHANNEL_TYPE.GUILD, tabIndex: 1 },

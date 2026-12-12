@@ -653,3 +653,26 @@
 - 本回合沒有對 `sub_529AFB` 守衛做任何行為改動；商城問題在用戶提供實機 log 前不視為已修正。
 - `docs/OPEN_ITEMS.md` §18.4 的「未證實」項目多數需要獨立的反編譯工作（每項數小時），不應在單一回合宣稱完成。
 - 以上「已完成」只指本回合實際執行並有輸出證據的項目。
+
+### 20.1 已觀測證據與修正（第五十二回合）
+
+用戶於伺服器運行時重現，提供以下 log：
+
+```
+[shop:3/channel] recv STAGE_TRANSITION_REQUEST(37) len=7 stage=11 account=1 activeChar=1
+[shop:3/channel] C2S 37 arg=11 separate-shop mode -> S2C 48 ok=1 publicIp=127.0.0.1 shopPort=27025 (ticket issued, value not logged)
+[shop:4/shop] recv SHOP_SERVER_AUTH(38) len=22 stage=14 account=0 activeChar=0
+[shop:4/shop] C2S 38 rejected: role=shop token=0 canEnterShop=n/a -> S2C 19 u8=1
+```
+
+**解讀（已觀測，非推測）**：
+- 客戶端確實走 separate-shop 路徑：收到 S2C 48 ok=1 後連上 Shop TCP 27025。
+- 客戶端隨後送出的 C2S 38 **token=0**，因此伺服器在 shop 連線上拒絕（S2C 19 u8=1）。
+- 伺服器把 ticket 放在 S2C 48 的 u32 欄位，客戶端把該欄位讀為 srvKey 並丟棄（`sub_529E8D`），因此 C2S 38 不帶 ticket。這與 §20 的反編譯證據一致。
+- 結論：在預設 `BNB_SINGLE_SHOP=false` 下，原生客戶端的商城入口**確定無法通過認證**。此為已觀測根因，不再是推論。
+
+**修正**：預設改為 `BNB_SINGLE_SHOP=true`（`config.ts`）。客戶端收到 S2C 263 旗標 1 時走 C2S 316 → S2C 261(1) → C2S 38 token=0 的頻道內流程，與 `e2e.test.ts` 既有覆蓋一致。separate 路徑保留為顯式 `false`，並以 `false` 明確測試。
+
+**未改動的原則**：不放寬 shop 連線的 token=0 拒絕。token 是認證依據，放寬會削弱安全性。
+
+**待用戶驗證**：重新啟動伺服器（不設 `BNB_SINGLE_SHOP`）後，於大廳點商城，預期 log 為 `C2S 316 slot=0 accepted -> S2C 261(1)` 並進入商城；若仍失敗，請再貼 `[shop:` 行。

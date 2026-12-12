@@ -1127,7 +1127,10 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
     passwordHashCost,
     fieldEncryptionKey,
     economy: resolveEconomyPolicy(),
-    singleServerShopMode: overrides.singleServerShopMode ?? parseBooleanEnv("BNB_SINGLE_SHOP", false),
+    // Default true. Observed on 2026-12-04 (user logs): with separate-shop mode the native client connects to the
+    // Shop TCP port but sends C2S 38 with token=0 (it discards the S2C 48 ticket, `sub_529E8D`), so the server
+    // rejects it (S2C 19 u8=1). Single-server mode keeps the native in-channel flow (S2C 263 flag -> C2S 316 -> S2C 261).
+    singleServerShopMode: overrides.singleServerShopMode ?? parseBooleanEnv("BNB_SINGLE_SHOP", true),
     serverGroupName: overrides.serverGroupName ?? envText("BNB_GROUP_NAME", "TW-BnB-v22"),
     channelName,
     channelType,

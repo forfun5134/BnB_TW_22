@@ -1755,7 +1755,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
         defaults.singleServerShopMode,
         defaults.channelType,
         defaults.seedDevelopmentData,
-      ]).toEqual([true, true, true, false, 10, false]);
+      ]).toEqual([true, true, true, true, 10, false]);
 
       process.env.BNB_REGISTRATION_ENABLED = "false";
       process.env.BNB_AUTO_REGISTER = "true";
@@ -2667,7 +2667,8 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
     expect(acc.ok).toBe(true);
     if (!acc.ok) return;
 
-    const cfg = loadConfig({ dbPath: ":memory:" });
+    // Legacy separate Shop TCP ticket path (C2S 37 -> S2C 48 ticket); the default is single-server mode.
+    const cfg = loadConfig({ dbPath: ":memory:", singleServerShopMode: false });
     const emptyBuf = new Uint8Array(0);
     const smartData: SmartDataCache = {
       csysstr: emptyBuf,
