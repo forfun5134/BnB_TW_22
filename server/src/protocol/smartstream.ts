@@ -436,7 +436,9 @@ export interface ChannelListSmartEntry {
 
 /**
  * 頻道「不限制」的等級／階級上限。255 不小於角色等級上限（`MAX_CHARACTER_LEVEL` = 255），
- * 因此不會擋住任何合法角色；舊值 250 會擋住 251..255 等級（客戶端比較語意未證實，採保守值）。
+ * 因此不會擋住任何合法角色；舊值 250 會擋住 251..255 等級。
+ * 客戶端比較方向已反編譯證實（`CA.exe.c` L324351 附近）：`value > maxLevel` 才拒絕，即上限含端點；
+ * 但被比較的 `sub_5ED43B(n0xB, i)`（12 位元組記錄的 +20 欄）是否即角色等級，尚未證實（OPEN_ITEMS §18）。
  */
 export const CHANNEL_NO_LIMIT_MAX = 255;
 

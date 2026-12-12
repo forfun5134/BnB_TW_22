@@ -138,6 +138,8 @@ function handleBombPlace(rt: RouterRuntime, session: ClientSession, rm: RoomStat
   }
   const roomSlot = rt.resolveOwnedRoomSlot(rm, session, localSlot);
   if (roomSlot === null) return;
+  // Server-internal bomb ID counter (never client-supplied). The counter cycles 1..0xFFFF, so `|| 1` only covers
+  // the zero initial/default value; the `(n % 0xffff) + 1` step never produces 0 again (OPEN_ITEMS §18).
   const bombId = (rm.nextBombId & 0xffff) || 1;
   rm.nextBombId = (bombId % 0xffff) + 1;
   rt.ctx.rooms.broadcastRoom(rm, () =>

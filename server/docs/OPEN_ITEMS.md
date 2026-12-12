@@ -465,3 +465,70 @@
 - `bun run check`（`server/`）：exit 0，393 pass／0 fail（含本回合新增的 C2S 75 槽位碼用例）。**第四十七回合終（本節之後的最終版）**：`bun run check` exit 0，394 pass／0 fail（含 17q 的 C2S 79 用例）；`bun test server/tests/e2e.test.ts` 84 pass／0 fail。
 - 本回合另：寫入寬度以反組譯核實（17j）；`005D8879` 以二進位掃描判定為死碼（17p）；`scan_unknowns.py --list` 重核為 118（17l）。
 - 第四十九回合：`bun run check`（`server/`）396 pass／0 fail；e2e（根目錄 `bun test server/tests/e2e.test.ts`）85 pass／0 fail。新增協定層用例（205 逐欄解析＋207 版本）與 e2e 用例（登入後 207 版本、C2S 282 → S2C 205 位元組相同）。`buildS2C205DynMapInfo` 已自 `unsent-builders` 移除（現由產線呼叫）。Windows `bun start` 修法（用戶選定 (a)）為本機 `.env` 設定，見 README，不改程式。
+
+## 18. 第四十九回合：全面盤點（未知、疑慮、硬編碼、未實作）
+
+本節為統一總表。狀態只使用下列五種：**已解決**（有反編譯或程式證據並已測試）、**內部行為**（非客戶端輸入，已文件化）、**外部阻擋**（本地無法取得證據）、**營運決策**（需營運者或用戶決定）、**未證實**（可再追查，本回合未完成）。不以推測關閉任何項目。
+
+### 18.1 本回合已解決
+
+| # | 項目 | 證據與結果 |
+|---|---|---|
+| 18.1a | 遊戲內「選擇地圖」列表空白（17u） | 根因：C2S 282 被靜默吞掉，S2C 207 版本恆為 0。已由 `buildDynMapInfoSmartStream` 回 S2C 205，207 版本與 205 一致（`660fccd`）。e2e 85/0、check 396/0。**實機未驗證**，見 18.4a。 |
+| 18.1b | `buildS2C205DynMapInfo` 原登記為「伺服器不提供」 | 錯誤判斷，已移出 `unsent-builders` 並更新文件。 |
+| 18.1c | `CHANNEL_NO_LIMIT_MAX = 255` 的比較語意 | 反編譯 `CA.exe.c` L324351：`value > maxLevel` 才拒絕，上限含端點，因此 255 不擋任何合法值、250 會誤擋 251–255。註解已更正。被比較值是否為角色等級仍見 18.4e。 |
+| 18.1d | `bombId = (n & 0xffff) \|\| 1` 的 `\|\| 1` 回退（3 處） | 計數器純伺服器內部，循環 1..0xFFFF，不會再產生 0；回退只涵蓋初始零值。已加註解。 |
+| 18.1e | `shop.ts` `restrictDays`、`social.ts` `daysClamped` 的 `Math.min(255, …)` | 來源為 GM 指令或玩家檢舉的 u8 欄位，clamp 與 S2C 185 的 u8 寬度一致，屬協定限制（見 7.23），不是客戶端輸入的靜默改寫。 |
+| 18.1f | Windows `bun start` 失敗（`assertAdminAccessConfig`） | 用戶選 (a)：`.env` 設 `BNB_BIND_HOST=127.0.0.1`。沙箱實測：該設定下即使 token 過短也能啟動；`0.0.0.0` 加短 token 則重現原錯誤。另實測 `0.0.0.0` 且 `BNB_ADMIN_TOKEN` 為空時也能啟動（管理台自動僅綁 127.0.0.1）。 |
+
+### 18.2 機械掃描（`scan_unknowns.py --list`，本回合重跑）
+
+| 類別 | 數量 | 處置 |
+|---|---:|---|
+| LENIENT_TAIL | 0 | 已清零（§11、§17）。 |
+| TEXT_SLICE | 64 | 客戶端輸入框上限未取得證據（§10.4、13.3d），見 18.4d。 |
+| OR_ONE_FALLBACK | 3 | 內部 bomb ID，見 18.1d。 |
+| CLAMP | 5 | 見 18.1e（3 處）與 `context.ts:925`、`shop.ts:1402`（時間差，內部）。 |
+| NOT_IMPLEMENTED | 5 | `config.ts:254` qmark 旗標（已實作閘控，需明確設定）；`cp950.ts` 73、89 補代字元政策（`?`）；`packet.ts:424` degree 1..3 Connect 布局（見 18.4h）；`smartstream.ts:102` 非法 compFlag 拋錯（檔案解析防護）。 |
+| UNVERIFIED_MARK | 42 | 多為 §3、§7 已列項目與註解用語，逐項見 18.3 與 18.4。 |
+
+### 18.3 外部證據阻擋（本地不可解除；所需證據如下）
+
+| # | 項目 | 所需證據 |
+|---|---|---|
+| 18.3a | §3.1–3.16 共 16 項（UDP 行為、keepalive 發送者、relay_mode 官方值、legacy 中繼格式、NAT 探測送出端、hole-punch 對應、Web/GI token issuer、Nexon Club discriminator、法定姓名、StageClear 權威等） | 真實 CA.exe 與台版伺服器互通封包、Windows 實機、官方規格。各項的解除條件見 §3 表。 |
+| 18.3b | §4.1–4.5（TCP backlog 寫死 512、每 peer 獨立 UDP socket、DB 靜態加密、客戶端 TLS、IPv6） | 平台或協定限制，應用層無法解除。 |
+| 18.3c | §8 驗證缺口（未與 CA.exe 互通、Windows 未測、備份未於正式主機演練） | 實機與正式環境演練。 |
+| 18.3d | 客戶端 relay_mode 語意（`rooms.ts:1502`、`config.ts:32,205`） | 官方 relay_mode 實際值與 S2C 135 語意證據。 |
+
+### 18.4 本地仍未證實（已追查至此，尚未完成）
+
+| # | 項目 | 目前已知 | 尚缺 |
+|---|---|---|---|
+| 18.4a | 205 名稱與縮圖（實機） | 名稱欄位 +8／+80 使用 Fx.idx 內部檔名；縮圖路徑為 `"Theme/"+(+156)`（反組譯 VA `0x4E0078` 的 `push` 參數證實）；`Fx.idx`、`CharTE.idx`、`EmoTE.idx` 內無 `Theme/` 條目，圖片是否存在未證實。 | 實機截圖確認列表顯示與縮圖。 |
+| 18.4b | C2S 75 `optMax`（普通形態 flag≠0 之末位元組） | 來源為 `CExchangeLobbyStrategy` 物件的 `this+12`（`sub_4CAC9F` L182174、L182316 呼叫）。該位元組在建構子與已檢視的設值路徑中未見寫入，寫入點未定位。伺服器目前於 2..8 之外回退 8。 | `this+12` 的寫入點（需追蹤 `sub_4CAF72` 的呼叫鏈）。 |
+| 18.4c | C2S 79 尾段 `u32`（`sub_4DF1D3` 回傳值） | 條件為 `sub_4DD5CF()!=0`，否則 0；`sub_4DF1D3` 為客戶端狀態整數，語意未證實（伺服器不使用）。 | `sub_4DF1D3` 語意證據。 |
+| 18.4d | TEXT_SLICE 64 處的客戶端輸入上限 | 已確認暱稱 14 字元（中文 2）、封號規則來自 `csysstr.ssd`；CA.exe 中無 `SetLimitText`。對應封包與多數截斷點未定位。 | 客戶端文字控制項長度來源。 |
+| 18.4e | 等級上限 `sub_5ED43B` 的被比較值 | 比較方向已證實（18.1c），被比較的 12 位元組記錄 +20 欄位語意未證實。 | 該記錄的來源與欄位定義。 |
+| 18.4f | `mannerFlag`（`lobby.ts` 房間設定的 u8） | 伺服器只存放與回送；客戶端用途未證實（與 §7 之房間 flag 相關）。 | 客戶端房間設定 UI 或旗標語意。 |
+| 18.4g | RESCUE_COIN `a2`、`charIdx` 與 `sub_43827E(this+8)` 上限、C2S 76 `cnt` 上限、C2S 38 短尾 | 見 §15、§17 既有記錄。 | 逐項反編譯核對。 |
+| 18.4h | `packet.ts:424` degree 1..3 Connect 布局 | 目前僅支援 degree 0 初始問候；未見客戶端送出 degree 1..3 的證據。 | 客戶端送出 degree 1..3 之樣本或反編譯證據。 |
+| 18.4i | S2C 55 送出點、S2C 270–280 客戶端讀取器 | 未找到送出點；枚舉未定義。 | 台版封包樣本或客戶端行為證據。 |
+| 18.4j | 309 類型 35 門控（§13.3g） | 代碼未強制。 | 用戶決定，或官方資料證明對應關係。 |
+
+### 18.5 營運決策（程式無法替代）
+
+§6.1–6.12 不變。本回合新增待決：`068ab18`、`16240e6`、`808684d` 已推送但未經用戶同意，是否追認或撤回尚未決定；`d554b67` 撤回與否尚未決定。
+
+### 18.6 文件與程式的殘留（已知）
+
+- §11.4 的 `README` 與 `.env.example` 的 `BNB_BIND_HOST` 預設不一致（`.env.example` 為本機開發範本，屬有意設定，未改）。
+- 反編譯參考目錄 `references/` 未納入版控（§8）。
+
+### 18.7 本回合驗證
+
+- `bun run check`（`server/`）：396 pass／0 fail。
+- e2e（根目錄 `bun test server/tests/e2e.test.ts`）：85 pass／0 fail。
+- `cmp CA.exe.c references/decompilation/CA.exe.c`：一致。
+- Windows `bun start` 方案：沙箱實測三組設定（見 18.1f）。
+
