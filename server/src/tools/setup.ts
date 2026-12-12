@@ -15,9 +15,12 @@ function isSupportedBunVersion(version: string): boolean {
   return true;
 }
 
-const root = process.cwd();
-if (!existsSync(resolve(root, "package.json"))) {
-  console.error("請在 BnB TW v22 專案根目錄執行 `bun run setup`。");
+// Paths are derived from this file, not the cwd: server/ holds package.json and .env.example, while .env lives at the
+// repository root because the server reads client assets and .env from its working directory (see `start` in server/package.json).
+const serverDir = resolve(import.meta.dir, "..", "..");
+const root = resolve(serverDir, "..");
+if (!existsSync(resolve(serverDir, "package.json"))) {
+  console.error("請在 BnB TW v22 的 server/ 目錄執行 `bun run setup`。");
   process.exit(1);
 }
 
@@ -26,7 +29,7 @@ if (!isSupportedBunVersion(Bun.version)) {
   process.exit(1);
 }
 
-const examplePath = resolve(root, ".env.example");
+const examplePath = resolve(serverDir, ".env.example");
 const envPath = resolve(root, ".env");
 if (!existsSync(examplePath)) {
   console.error("找不到 .env.example，無法建立本機設定檔。");

@@ -22,7 +22,7 @@ describe("BNB_* settings are documented", () => {
     for (const m of readFileSync(file, "utf8").matchAll(/"(BNB_[A-Z0-9_]+)"/g)) names.add(m[1]!);
   }
   const readme = readFileSync(join(root, "README.md"), "utf8");
-  const example = readFileSync(join(root, ".env.example"), "utf8");
+  const example = readFileSync(join(root, "server", ".env.example"), "utf8");
 
   test("every BNB_* literal in src appears in README.md", () => {
     const missing = [...names].filter((n) => !readme.includes(`\`${n}\``));

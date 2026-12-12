@@ -10,30 +10,32 @@
 ## 目錄概覽
 
 ```text
-.
-├── .github/workflows/       GitHub Actions CI
-├── server/docs/                    專案文件與協定規格
-├── CA.exe.c  靜態反編譯參考（不參與建置或執行）
-├── server/src/
-│   ├── db/                  SQLite schema 與資料存取
-│   ├── protocol/            封包、加密、編碼、遊戲資源解析
-│   ├── server/              TCP/UDP/HTTP 伺服器與封包處理
-│   └── tools/               本機設定與 multisvr.ssd 工具
-├── server/tests/                   協定測試與 SimClient 端對端測試
+.                              倉庫根目錄（伺服器的工作目錄：客戶端素材與 .env 皆在此讀取）
+├── .github/workflows/       GitHub Actions CI（於 server/ 執行 bun run check）
+├── CA.exe.c                 靜態反編譯參考（不參與建置或執行）
 ├── *.exe、*.dll、*.asi      隨附的舊版 Windows 客戶端程式與相依元件
 ├── *.fft、*.bik             字型、影音等客戶端資源
 ├── *.idd、*.idx、*.ssd      遊戲資料與 SmartStream 素材
 ├── stringtable.ini          字串表素材
-├── .env.example、.gitignore、.bun-version、tsconfig.json
-├── package.json、bun.lock   Bun scripts、依賴與鎖定檔
-└── README.md                專案使用者入口
+├── .env                     執行 bun run setup 後產生（已忽略）
+├── .gitignore、README.md    Git 忽略規則與專案使用者入口
+└── server/
+    ├── package.json、bun.lock、tsconfig.json、.bun-version、.env.example
+    ├── src/
+    │   ├── db/              SQLite schema 與資料存取
+    │   ├── protocol/        封包、加密、編碼、遊戲資源解析
+    │   ├── server/          TCP/UDP/HTTP 伺服器與封包處理
+    │   └── tools/           本機設定與 multisvr.ssd 工具
+    ├── tests/               協定測試與 SimClient 端對端測試
+    ├── scripts/             反編譯佈局、資產與覆蓋率分析腳本
+    └── docs/                專案文件與協定規格
 ```
 
 ### 為何客戶端素材仍在根目錄
 
 根目錄的 `.exe`、DLL、資源與資料檔是既有客戶端素材；目前 `server/src/server/app.ts`、`server/src/protocol/fxidx.ts` 和部分測試會以專案根目錄為相對路徑基準讀取 `csysstr.ssd`、`filterstr.ssd`、`stringtable.ini`、`Fx.idx`、`Fx.idd` 等檔案。為避免只搬檔案就破壞啟動或測試，這些素材暫留原位。若要再收納到 `assets/`，應先引入單一可設定的資產根目錄，並同步更新伺服器載入、工具、測試與文件。
 
-`CA.exe.c` 是 Git 追蹤的靜態反編譯參考；來源曾由根目錄整理到此位置，協定程式註解與文件都應以此路徑核對。它只作為分析依據，不會被 TypeScript 編譯或伺服器載入。`data/*.sqlite`、`.env` 與產生的 `multisvr.ssd` 是本機輸出，已由 `.gitignore` 排除；`.env.example` 才是可提交的設定範本。
+`CA.exe.c` 是 Git 追蹤的靜態反編譯參考；來源曾由根目錄整理到此位置，協定程式註解與文件都應以此路徑核對。它只作為分析依據，不會被 TypeScript 編譯或伺服器載入。`data/*.sqlite`、`.env` 與產生的 `multisvr.ssd` 是本機輸出，已由 `.gitignore` 排除；`server/.env.example` 才是可提交的設定範本。
 
 ## 驗證範圍與限制
 

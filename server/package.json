@@ -1,0 +1,26 @@
+{
+  "name": "bnb-tw-22-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "scripts": {
+    "setup": "bun run src/tools/setup.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "cd .. && bun test server/tests",
+    "check": "bun run typecheck && bun run test",
+    "start": "cd .. && bun run server/src/index.ts",
+    "dev": "cd .. && bun --watch run server/src/index.ts",
+    "gen:multisvr": "cd .. && bun run server/src/tools/gen_multisvr.ts",
+    "backup": "cd .. && bun run server/src/tools/backup.ts",
+    "backup:verify": "cd .. && bun run server/src/tools/backup-verify.ts",
+    "backup:restore": "cd .. && bun run server/src/tools/backup-restore.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

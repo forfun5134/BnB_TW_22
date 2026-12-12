@@ -1926,7 +1926,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
     const documentedEnvNames = new Set(
       Array.from(readme.matchAll(/^\| `(BNB_[A-Z0-9_]+)` \|/gm), (match) => match[1]!),
     );
-    const envExample = readFileSync(".env.example", "utf8");
+    const envExample = readFileSync("server/.env.example", "utf8");
     const exampleEnvNames = new Set(
       Array.from(envExample.matchAll(/^\s*#?\s*(BNB_[A-Z0-9_]+)\s*=/gm), (match) => match[1]!),
     );

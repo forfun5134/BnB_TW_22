@@ -44,6 +44,8 @@
 
 ## 專案架構與模組說明
 
+`server/` 內含 `package.json`、`bun.lock`、`tsconfig.json`、`.bun-version` 與 `.env.example`（Bun 工具鏈與設定範本）；以下樹狀圖的 `src/`、`tests/` 皆位於 `server/` 之下。
+
 ```text
 server/src/
 ├── index.ts                      啟動 GameServer 與優雅關閉訊號處理
@@ -74,27 +76,29 @@ server/tests/
 
 本專案以 Bun 作為唯一的 JavaScript 執行環境、套件管理器與測試執行器；不需要另外安裝 Node.js 或其他工具。請先安裝 Bun **1.4.5 或更新版本**（[Bun 官方安裝指南](https://bun.sh/docs/installation)）。
 
-在專案根目錄執行以下指令；Windows PowerShell、macOS 與 Linux 都使用相同命令：
+在 `server/` 目錄執行以下指令；`bun run start` 會自動切換到專案根目錄（伺服器需從此讀取客戶端素材與 `.env`）。Windows PowerShell、macOS 與 Linux 都使用相同命令：
 
 ```bash
+cd server
+
 # 安裝鎖定版本的依賴
 bun install --frozen-lockfile
 
-# 建立本機 .env（若已有 .env，會保留而不覆寫）
+# 在根目錄建立本機 .env（由 server/.env.example 複製；若已有 .env，會保留而不覆寫）
 bun run setup
 
 # 啟動伺服器
 bun run start
 ```
 
-`.env.example` 是本機開發範本：將伺服器綁定於 `127.0.0.1`，並於啟動時產生 `multisvr.ssd`。此設定提供本機測試端點；若自行嘗試啟動根目錄附帶的 `CA.exe`，請在隔離環境操作，並將其視為尚未驗證的人工互通測試。瀏覽器可前往 `http://127.0.0.1:8080` 開啟管理台。
+`server/.env.example` 是本機開發範本：將伺服器綁定於 `127.0.0.1`，並於啟動時產生 `multisvr.ssd`。此設定提供本機測試端點；若自行嘗試啟動根目錄附帶的 `CA.exe`，請在隔離環境操作，並將其視為尚未驗證的人工互通測試。瀏覽器可前往 `http://127.0.0.1:8080` 開啟管理台。
 
-常用開發指令：
+常用開發指令（於 `server/` 執行）：
 
 ```bash
 bun run check          # 型別檢查 + 全部單元測試與端對端測試
 bun run typecheck      # 只做型別檢查
-bun test               # 只跑測試
+bun run test           # 只跑測試
 bun run dev            # 開發模式，變更時自動重啟
 bun run gen:multisvr   # 依目前環境設定重新產生 multisvr.ssd
 bun run backup <dest.sqlite>  # 線上 SQLite 快照（VACUUM INTO + integrity_check，目標檔不可存在，權限 0600）
@@ -105,7 +109,7 @@ bun run backup <dest.sqlite>  # 線上 SQLite 快照（VACUUM INTO + integrity_c
 > `bun run setup` 不會覆寫現有 `.env`；需要重設時請手動編輯或刪除 `.env` 後再執行。範本設定僅適用於本機測試，不適合直接公開到網際網路。正式部署請設定實際的 `BNB_PUBLIC_IP`、監聽位址及隨機產生的強 Bearer Token。公開管理服務會強制要求至少 32 個合法 Bearer-token ASCII 字元（例如 `openssl rand -hex 32` 產生 64 個十六進位字元）；長度檢查本身不能保證 Token 具有足夠熵。內嵌管理服務使用純 HTTP，請勿直接把管理埠暴露在不可信網路；應以 HTTPS 反向代理或加密私有網路保護，並用防火牆限制直接存取。
 
 啟動後：
-1. `bun run start` 會顯示 TCP／UDP 埠與管理台位址；使用 `.env.example` 時，本機登入端點為 `127.0.0.1:3838`。
+1. `bun run start` 會顯示 TCP／UDP 埠與管理台位址；使用 `server/.env.example` 時，本機登入端點為 `127.0.0.1:3838`。
 2. 測試帳號 `player1 / pass1`、`player2 / pass2` 與測試序號 `BNBTW2026`、`VIPCAP` **只有在明確設定 `BNB_SEED_DEV_DATA=true`，且對應資料表為空時才會建立**；程式預設為 `false`，setup 產生的 `.env` 也不會自動開啟。
 
 這些是公開於文件中的本機測試資料，不可用於正式部署；只應在隔離的開發資料庫啟用。對外開放前請移除／變更測試帳號並確認註冊政策；若不接受新帳號，將 `BNB_REGISTRATION_ENABLED=false` 同時關閉登入自動建帳與客戶端註冊，既有帳號仍可登入。
@@ -124,7 +128,7 @@ Bun TCP 部分寫入由 session queue 保持 frame 順序並在 drain 後續送�
 
 ## 連接埠與環境變數
 
-Bun 會自動載入專案根目錄的 `.env`。初次設定可執行 `bun run setup`，它會從 `.env.example` 建立 `.env`，但絕不覆寫既有設定；`.env` 已加入 Git 忽略清單，不會被提交。依賴版本由 `bun.lock` 固定，請使用 `bun install --frozen-lockfile` 安裝。
+Bun 會自動載入伺服器工作目錄（專案根目錄）的 `.env`。初次設定可在 `server/` 執行 `bun run setup`，它會從 `server/.env.example` 建立根目錄的 `.env`，但絕不覆寫既有設定；`.env` 已加入 Git 忽略清單，不會被提交。依賴版本由 `server/bun.lock` 固定，請在 `server/` 使用 `bun install --frozen-lockfile` 安裝。
 
 下表列的是程式內建預設值（沒有相應環境變數時）。空白值（`BNB_X=`，例如從 env 範本複製後未填寫）與未設定相同，`server/tests/env-defaults.test.ts` 對全部變數驗證此點，並驗證表中的字面預設值與未設定時的行為完全一致；`bun run setup` 建立的本機 `.env` 會另外覆寫 `BNB_BIND_HOST`、`BNB_PUBLIC_IP` 與 `BNB_EMIT_MULTISVR`。若略過 setup，內建 `BNB_BIND_HOST=0.0.0.0` 搭配少於 32 個合法 Bearer-token 字元的管理 Token 會觸發安全檢查並拒絕啟動；請改用 loopback bind，或設定隨機產生的強 `BNB_ADMIN_TOKEN`。
 
