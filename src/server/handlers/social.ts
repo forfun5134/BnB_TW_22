@@ -1206,6 +1206,8 @@ export function handleSocialPacket(rt: RouterRuntime, session: ClientSession, op
       return true;
 
     case C2S_OP.COUPLE_DIVORCE: {
+      // Native sender CA.exe 005BA899: exactly one u8 (local slot). Any other length is dropped.
+      if (!r.hasExactly(1)) return true;
       if (!canUseCharacterSocialActions(session)) return true;
       const localSlot = r.u8();
       const ch = session.localChars[localSlot];
@@ -1216,11 +1218,10 @@ export function handleSocialPacket(rt: RouterRuntime, session: ClientSession, op
       if (partnerSn !== null) {
         const partner = rt.findOnlineByCharSn(partnerSn);
         if (partner) {
-          const partnerSlot = Math.max(
-            0,
-            partner.localChars.findIndex((c) => c.sn === partnerSn),
-          );
-          partner.sendPacket(buildS2C254CoupleDivorce(partnerSlot));
+          const partnerSlot = partner.localChars.findIndex((c) => c.sn === partnerSn);
+          // Unlocatable partner character: skip the slot-addressed notice (previously fell back to slot 0,
+          // which would tell the wrong character). Couple state is still re-synced.
+          if (partnerSlot >= 0) partner.sendPacket(buildS2C254CoupleDivorce(partnerSlot));
           rt.pushCoupleSync(partner);
         }
       }

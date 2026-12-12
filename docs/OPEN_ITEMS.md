@@ -349,3 +349,45 @@
 | 12.17 | **§4.1 Bun TCP backlog 運行時已證實**：以 `gh api` 於標籤 `bun-v1.4.5`（commit `a7733435`）讀取源碼。呼叫鏈：`Bun.listen`（上游 src/runtime/socket/Listener.rs，主機分支）→ `SocketGroup::listen`（上游 src/uws_sys/SocketGroup.rs，無 backlog 參數）→ `us_socket_group_listen` → `bsd_bind_listen_fd`（上游 packages/bun-usockets/src/bsd.c L1197：`us_internal_bind_and_listen(..., 512, ...)`）。僅 `listen_fd` 路徑（上游 libusockets.h L413）帶 backlog 參數，但 `Bun.listen` 主機監聽不走此路徑。結論：應用層不可設定；有效值 = `min(512, somaxconn)`。 | 上游 bsd.c L1187–1197、Listener.rs L258 與 L532–545、SocketGroup.rs L143–166（皆為標籤 bun-v1.4.5）；`app.ts:314` 唯一 `Bun.listen` 呼叫（未傳 backlog） |
 | 12.18 | **第四十三回合後續核對**：(a) 309 類型門控：`sub_44525F(item+20)` 為混淆位元組讀取器（XOR 解碼＋校驗，`CA.exe.c` L67538），與 `handleShopBuy` 中 36／38 尾段規則所用之讀取器相同，故「目錄 `slot_type` ↔ 原生類型碼」之映射已有共享讀取器之支持；但原生 309 僅接受類型 35，而種子目錄無 35（商品類型為 1、2 等），強制門控會使全部現行商品拒絕。**決定：維持未強制**（使用者授權代為決定；強制會使全部現行商品拒絕，且類型 35 之語義未證實）。(b) S2C 178、179、266：已列於 PROTOCOL_SPEC §5 組件表（`CBulaComponent` L655、`CStageClearComponent` L660），12.x 原「未列」之項已完成 | `CA.exe.c` `sub_44525F` L67538；`src/server/handlers/shop.ts` `handleShopBuy`；`docs/PROTOCOL_SPEC.md` L655、L660 |
 | 12.7 | ~~`CA.exe.c` 為已追蹤檔，工作樹中被刪除（` D`），待使用者決定還原或正式刪除~~ **已更正**：使用者決定以獨立 commit 刪除，已由 `a785c11` 完成（見 UNKNOWNS D1）；根目錄 `CA.exe.c` 不得還原 | `git show --stat a785c11` |
+
+## 13. 第十八回合：最終交叉盤點（機械掃描＋逐項反編譯核對）
+
+**本節不是完成宣告。** 第十八回合重新核對了 §3–§11 的主要條目，並以 `scripts/audit/scan_unknowns.py --list` 重跑機械掃描（合計 122 命中）。以下分三類：本回合已實作、已核對為誤報或設計、仍未解且本地無法單獨解除。
+
+### 13.1 本回合已實作（每項皆有反編譯或程式依據）
+
+| # | 項目 | 處置 | 依據 |
+|---|---|---|---|
+| 13.1a | C2S 306 `COUPLE_DIVORCE` 原生布局為恰好 `u8`（送出點 005BA899）。原實作以 `r.u8()` 讀取，短封包會丟出截斷錯誤、尾隨位元組被靜默接受 | 改為 `hasExactly(1)`，不符即整包丟棄（`src/server/handlers/social.ts`） | `CA.exe.c` 中 `sub_5BA899` 寫入 `sub_695630(v10, n2)`；`NATIVE_C2S_LAYOUTS` 第 163 列 |
+| 13.1b | 離婚通知：伴侶角色若在本地角色列表中找不到，原實作以 `Math.max(0, -1)` 回退為槽位 0，會把離婚通知送給錯的角色 | 找不到時略過槽位通知，仍重新同步 couple 狀態 | `social.ts` 同一分支 |
+| 13.1c | C2S 274 送出點注釋：005BA899 同一函式另送 C2S 306 | 注釋補註（已於 01bccee 提交） | `CA.exe.c` L74、L24 |
+
+### 13.2 已核對：誤報或設計（不改）
+
+| # | 掃描項 | 結論 |
+|---|---|---|
+| 13.2a | `OR_ONE_FALLBACK` 3 處：`game.ts` L141、L642、L673 的 `(rm.nextBombId & 0xffff) \|\| 1` | 伺服器內部炸彈序號，非客戶端輸入。0 映射為 1 是為避開「無」的語意，**原生是否允許 0 未證實**，但不由客戶端決定，維持原樣 |
+| 13.2b | `CLAMP` 7 處 | `context.ts` L925、`social.ts` L129 為天數計算；`shop.ts` L1396 為 RTT；`social.ts` L1005 與 `shop.ts` L1025 為 S2C 185 的 u8 寫入限制（7.23，協定限制）；`lobby.ts` L332 見 13.3b |
+| 13.2c | `NOT_IMPLEMENTED` 5 處 | `config.ts` L254 為 QMark 預設關閉的設計閘門（C2S 285 已由 `shop.ts` L1563 處理）；`cp950.ts` 兩處為 CP950 不可映射字元的 `?` 替代，屬設計；`smartstream.ts` L102 對未知 compFlag 拒絕（既定規則）；`packet.ts` L424 的 `isConnect` 僅限 degree 0，屬既定限制 |
+| 13.2d | 測試 skip：`tests/board-bounds.test.ts` L16 `skipIf(!assetsPresent)` | 依 `Fx` 資源是否存在決定，**新 clone 會略過**；不是功能缺口，但本地驗證需要資源檔 |
+| 13.2e | 硬編碼 `127.0.0.1` | `config.ts`（L503、L1059）、`index.ts` L21、`rooms.ts` L295、`session.ts` L53–55 中，部署必需的公開 IP 預設值已列於 §6.7；`config.ts` L1165–1182 有 loopback 啟動警告。其餘為本地／測試用途 |
+
+### 13.3 仍未解（本地無法單獨解除）
+
+| # | 項目 | 為何未解 | 解除條件 |
+|---|---|---|---|
+| 13.3a | **C2S 81 `CREATE_PRACTICE_ROOM` 原生布局互相矛盾**：`NATIVE_C2S_LAYOUTS` 記為 `u8 u8 u8 u32`（004CCCE2），但反編譯 `CNormalLobbyStrategy::sub_4CCCE2` 顯示 `u8 count`（`sub_5D949D`）後接 `count × u8`（每槽 `sub_4879BC` 結果 `& 7`，或 12），無明顯 u32。服務器與 e2e 則接受 `u8 cnt, skip cnt, 可選 u32` | 生成器不處理迴圈，列表數字不可採信；需追蹤 `sub_5D949D` 的整數來源與 `sub_4DD9AC` 之後是否另寫入 | 完成 `sub_43827E` 來源與寫入寬度核對後，改為精確布局；在此之前**不改行為** |
+| 13.3b | `lobby.ts` L332 練習房：`r.skip(Math.min(localCnt, r.remaining))` 為寬鬆讀取，屬 13.3a 的一部分 | 同上 | 同上 |
+| 13.3c | `game.ts` L422–423 `remaining >= 2 ? u16 : 0`（RESCUE_COIN 分支）**不是誤報**：第十八回合重新核對，該分支的外層條件對 `RESCUE_COIN` 不檢查長度，故任意長度都會進入；可選座標讀取仍屬寬鬆讀取。先前記錄的「已判誤報」更正為「未解」 | 需逐一核對 RESCUE_COIN 各變體（7 位元組、≥8 位元組、3–4 位元組）的送出點與尾段，見 §11.3 之 C2S 113 | 完成 C2S 113 RESCUE_COIN 各分支之原生布局核對 |
+| 13.3d | `TEXT_SLICE` 64 處（`.slice(0, N)`） | 客戶端輸入框上限證據未取得（§10.4，R3）。已確認 CA.exe 中無 `SetLimitText`／`EM_SETLIMITTEXT` | 找到客戶端文字控制項的實際長度限制來源 |
+| 13.3e | `UNVERIFIED_MARK` 41 處 | 多為 §3、§7 已列的未證實條目（relay_mode 語意、rabbit ID 上限、官方經濟值等） | §3 各項之外部證據 |
+| 13.3f | §3 外部證據阻擋 16 項、§4 平台限制 5 項、§6 營運決策 12 項、§8 驗證缺口 6 項 | 需要實機 CA.exe 互通、Windows 實機、官方規則、營運或法務決定；本地無法解除 | 見各節之解除條件 |
+| 13.3g | 309 類型 35 門控（§12.18） | 已決定維持未強制 | 若有官方資料證明目錄類型與 35 對應，可再評估 |
+| 13.3h | S2C 270–280 客戶端讀取器（§12.13） | 伺服器不送、枚舉未定義；「台版停用」未證實 | 台版封包樣本或客戶端行為證據 |
+
+### 13.4 第十八回合的驗證
+
+- 全套 `bun test`：386 通過、0 失敗（實作後重跑）。
+- `tsc --noEmit`：exit 0。
+- 已撤銷一項錯誤修改：曾嘗試以無條件讀取取代 `game.ts` L422–423，但 RESCUE_COIN 分支無長度守衛，已還原（見 13.3c）。
+- **未新增**針對 13.1a、13.1b 的專屬單元測試；行為由既有 e2e（COUPLE_DIVORCE 的 `u8(0)` 用例）覆蓋，但不含短封包與尾隨位元組用例。
