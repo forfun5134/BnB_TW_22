@@ -1160,6 +1160,29 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     client.close();
   });
 
+  test("C2S 75 CREATE_ROOM rejects slot codes outside native {0..7, 12} and accepts the native form", async () => {
+    const suffix = Date.now();
+    const acct = server.store.createAccountWithCharacter(`slotCode${suffix}`, "pw", "Slot Code");
+    const ch = acct.characters[0]!;
+    const { client } = await enterChannelClient(server.ports.gamePort, [{ charId: ch.char_id, charSn: ch.sn }]);
+    await Bun.sleep(20);
+    client.drainQueue();
+
+    // Native slot bytes are `sub_4879BC & 7` (0..7) or the constant 12 (CA.exe L182166). Anything else drops the whole packet.
+    // Normal form: u8 flag=0, str title, u8 cnt, cnt*u8. Exchange-style form: str title, str pw, u8 sub, u8 cnt, cnt*u8, u32 rules.
+    client.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).u8(0).str("SlotProbe").u8(1).u8(8));
+    client.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).u8(0).str("SlotProbe").u8(1).u8(13));
+    client.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).str("SlotProbe").str("").u8(0).u8(1).u8(9).u32(0));
+    await Bun.sleep(150);
+    expect(client.drainQueue().filter((f) => f.opcode === S2C_OP.CREATE_ROOM_RESULT)).toEqual([]);
+
+    client.send(PacketWriter.base(C2S_OP.CREATE_ROOM, 2).u8(0).str("SlotProbe").u8(2).u8(0).u8(12));
+    const s79 = await client.waitForOpcode(S2C_OP.CREATE_ROOM_RESULT);
+    const r79 = new PacketReader(s79.payload, 3);
+    expect([r79.u16(), r79.u8()]).toEqual([S2C_OP.CREATE_ROOM_RESULT, 0]);
+    client.close();
+  });
+
   test("C2S 76 JOIN_ROOM drops non-native tails silently and answers only the native hasPw=0/1 layouts", async () => {
     const suffix = Date.now();
     const acct = server.store.createAccountWithCharacter(`joinNeg${suffix}`, "pw", "Join Neg");
@@ -11477,6 +11500,19 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       expect(repJson.integrityWarnings.some((w) => w.message === "GOLD_FLAG:Item/ItemGoldFlag(idx=12,kind=85)")).toBe(
         true,
       );
+
+      // C2S 143 is budgeted per session (BNB_RATE_GAME_ITEM_WARNING_PER_SESSION, default 10 per 1 s game window).
+      // After the window clears, 11 reports in one burst record exactly 10; the 11th is dropped without a record.
+      await Bun.sleep(1100);
+      const rateTag = `RateProbe${Date.now()}`;
+      for (let i = 0; i < 11; i++) {
+        cH.send(PacketWriter.base(C2S_OP.GAME_INTEGRITY_WARNING_LOG, 2).str(`${rateTag}-${i}`).u8(1).u8(1));
+      }
+      await Bun.sleep(60);
+      const rateJson = (await fetch(`http://127.0.0.1:${ports.adminPort}/api/reports`).then((r) => r.json())) as {
+        integrityWarnings: Array<{ message: string }>;
+      };
+      expect(rateJson.integrityWarnings.filter((w) => w.message.includes(rateTag)).length).toBe(10);
 
       // C2S 128 Kart lap/checkpoint progress -> S2C 164 rank sync (slot 0 ahead -> rank 1, slot 1 -> rank 2)
       cG.send(PacketWriter.base(C2S_OP.STAGE_CLEAR_CHECKPOINT, 2).u8(1).u8(0).u8(3));

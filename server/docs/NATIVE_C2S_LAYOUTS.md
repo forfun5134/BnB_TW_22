@@ -8,16 +8,16 @@
 | op | 名稱 | 送出點 | 原生布局（每個變體一行；括號為送出函式） | 服務器讀取 |
 |---:|---|---:|---|---|
 | 0 | BOOT_RESOURCE_CRC_CHECK | 1 | `u32 u32 u32 u32 u32` (005A1E40) | none |
-| 2 | LOGIN_REQUEST | 1 | `u8 u32 sub_695710? sub_6956E0? sub_6956E0? sub_6956E0? str u8 sub_695710? u32` (005D8BD8) | none |
+| 2 | LOGIN_REQUEST | 1 | `u8 u32 raw[n] enc_str enc_str enc_str str u8 raw[n] u32` (005D8BD8) | none |
 | 3 | CHECK_CHAR_ID_AVAILABILITY | 2 | `str u8` (00496AA6)<br>`str` (00498367) | strict |
 | 4 | CREATE_ACCOUNT_REQUEST | 2 | `u8 str u8 [str u8] (TW branch, 00496D15 L136092)` (00496D15)<br>`str str str str str u8 (004985CD L137249)` (004985CD) | strict |
 | 5 | SELECT_CHANNEL_SERVER | 1 | `u8 u32 (sub_5CEA88(6)==0, L324969)` (0056AF39)<br>`u8 u32 u16 (sub_5CEA88(6)!=0, L324969-L324980)` (0056AF39) | strict |
 | 6 | ENTER_CHANNEL_AUTH | 4 | `u8 str u32` (004C55BA, 005D8879)<br>`u8 str u32 u32 u8 u32 u32` (005D893D)<br>`u8 str u32 u8` (005D8A3F) | strict |
 | 7 | CLIENT_DIAGNOSTIC_LOG | 2 | `str` (005A885A, 005D090B) | strict |
-| 8 | CRASH_DUMP_CHUNK_UPLOAD | 2 | `u8 u32 sub_695710?` (005D06FA)<br>`u8 u32` (005D137C) | strict |
+| 8 | CRASH_DUMP_CHUNK_UPLOAD | 2 | `u8 u32 raw[n]` (005D06FA)<br>`u8 u32` (005D137C) | strict |
 | 9 | CLIENT_CHECKSUM_REPORT | 4 | `u32` (004B94A6, 00563721, 00566E08, 005B21B5) | strict |
 | 10 | FORCE_KICK_DUPLICATE_LOGIN | 3 | `str` (00563721, 005B2878)<br>`(empty)` (00567400) | none |
-| 11 | WEB_TOKEN_LOGIN | 1 | `sub_6956E0? sub_6956E0? sub_695710? u32` (005D85A0) | strict |
+| 11 | WEB_TOKEN_LOGIN | 1 | `enc_str enc_str raw[n] u32` (005D85A0) | strict |
 | 12 | ACCOUNT_DATA_ACK | 1 | `u8 str str str str str u32 u32 u8` (004C667A) | none |
 | 13 | LEAVE_CHANNEL_TO_SELECT_SERVER | 2 | `(empty)` (004BF661, 004C1944) | none |
 | 14 | KEEPALIVE_PING | 1 | `u32 u32` (005AA9CC) | strict |
@@ -29,7 +29,7 @@
 | 27 | FETCH_GUILD_ICON_VIA_ICON_SOCKET | 1 | `u32 u16` (0059A700) | none |
 | 28 | FETCH_GUILD_ICON_PRIMARY | 1 | `u32 u16` (0059B5A2) | min-guard |
 | 29 | CHANGE_PASSWORD | 1 | `str str (0046BABD L101522-L101547, per branch)` (0046BABD) | none |
-| 31 | CHANNEL_REAUTH_CREDENTIALS | 1 | `u8 sub_6956E0? sub_6956E0?` (005D8494) | none |
+| 31 | CHANNEL_REAUTH_CREDENTIALS | 1 | `u8 enc_str enc_str` (005D8494) | none |
 | 32 | CLIENT_SETTINGS_SYNC | 1 | `u8 str str u8 u32` (0055FB0B) | none |
 | 34 | CHECK_REGISTER_ID_OR_PT_ID | 2 | `u8 str` (0049A5CA, 0049A7F4) | min-guard |
 | 35 | REGISTER_ACCOUNT_AND_PT_ID | 1 | `str str str str str u8 str str` (0049AB07) | strict |
@@ -109,7 +109,7 @@
 | 133 | GAME_SPAWN_TIMED_TILE_ITEM | 1 | `u8 u32 u32 u8 u8` (0050CC40) | min-guard |
 | 134 | GAME_THROW_OR_DROP_ITEM | 1 | `（未解析：sub_57B69C 重開點，未找到寫入；未證實為空）` (004E8E54) | min-guard |
 | 135 | GAME_LATENCY_TIMING_SYNC | 1 | `u32 u32 u32 u32 u32` (004EA8FA) | strict |
-| 136 | NET_SYNC_CREATE_OBJECT | 1 | `u16 sub_695710?` (00578D03) | strict |
+| 136 | NET_SYNC_CREATE_OBJECT | 1 | `u16 raw[n]` (00578D03) | strict |
 | 137 | NET_SYNC_DESTROY_OBJECT | 1 | `u16 u32` (00579EE3) | strict |
 | 138 | GAME_BATCH_DESTROY_TILES | 1 | `u8 u8 u8 u8` (004E9C99) | min-guard |
 | 139 | BULA_CAPTURE_TERRITORY | 1 | `u8 u8 u8 u8 u8 u8 u8 u8` (004FAF56) | min-guard |

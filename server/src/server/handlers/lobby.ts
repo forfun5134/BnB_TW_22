@@ -183,6 +183,12 @@ type CreateRoomFields = {
  *   X2/X3 (`sub_4CC28E`, `sub_4CD379`): as X1, plus u8 mode before the u32 ruleFlags
  * Returns null without consuming when the body is not exactly one of these.
  */
+// Native slot codes in the C2S 75 lobby list (CA.exe `sub_4CAC9F` L182166, X1 `sub_4CB60D` L182613): each byte is
+// `sub_4879BC(…) & 7` (0..7) or the constant 12 when the slot is not open. Other values never occur natively.
+function isNativeLobbySlotCode(code: number): boolean {
+  return code <= 7 || code === 12;
+}
+
 function tryExchangeCreateRoom(r: PacketReader): CreateRoomFields | null {
   const mark = r.mark();
   const fail = (): null => {
@@ -200,6 +206,7 @@ function tryExchangeCreateRoom(r: PacketReader): CreateRoomFields | null {
   const subFlag = r.u8();
   const cnt = r.u8();
   if (r.remaining < cnt) return fail();
+  for (let i = 0; i < cnt; i++) if (!isNativeLobbySlotCode(r.peekU8At(i))) return fail();
   r.skip(cnt);
   if (r.hasExactly(4)) {
     const ruleFlags = r.u32();
@@ -238,6 +245,7 @@ function tryNormalCreateRoom(r: PacketReader): CreateRoomFields | null {
   if (r.remaining < 1) return fail();
   const cnt = r.u8();
   if (r.remaining < cnt) return fail();
+  for (let i = 0; i < cnt; i++) if (!isNativeLobbySlotCode(r.peekU8At(i))) return fail();
   r.skip(cnt);
   let maxPlayers = 8;
   if (flag !== 0) {

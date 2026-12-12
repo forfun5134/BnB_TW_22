@@ -28,7 +28,11 @@ def fn_addr(i):
     k = bisect.bisect_right(starts, i) - 1
     return banners[k][1] if k >= 0 else "?"
 
-W = {"sub_695630": "u8", "sub_695650": "u16", "sub_695670": "u32", "sub_695690": "u64", "sub_6956C0": "str"}
+# Vtable slots verified by disassembly (CA.exe, CSendPacket/CSendPacketBase vftables 0x7BF714 / 0x7CE214):
+#   +64 (0x40) 695FE0 writes 1 byte; +68 696070 2 bytes; +72 696100 4 bytes; +76 696190 8 bytes;
+#   +80 6979B0 u16-length str; +84 697AD0 u16-length str passed through the field cipher (0x695B00); +88 696210 n raw bytes (memcpy).
+W = {"sub_695630": "u8", "sub_695650": "u16", "sub_695670": "u32", "sub_695690": "u64", "sub_6956C0": "str",
+     "sub_6956E0": "enc_str", "sub_695710": "raw[n]"}
 CTOR = re.compile(r"CSendPacket(?:Base)?::possible_ctor_or_dtor_[23]\(\s*(\w+)\s*,\s*(\w+)\s*(?:,[^()]*)?\)")
 
 # `CSendPacketBase::sub_695DF0(this, opcode, 2)` via `sub_57B69C(obj, opcode)` re-opens an existing packet object with a

@@ -849,6 +849,8 @@ export function handleGamePacket(
       const itemName = r.str();
       const itemIdx = r.u8();
       const itemKind = r.u8();
+      // BNB_RATE_GAME_ITEM_WARNING_PER_SESSION: reports beyond the per-session budget are dropped without a record.
+      if (!rt.allowRateLimitedAction(`game-item-warning:${session.id}`, rt.ctx.config.rateLimits.gameItemWarningPerSession, rt.ctx.config.rateLimitWindows.gameWindowMs)) return true;
       rt.ctx.rooms.addIntegrityWarning({
         atMs: Date.now(),
         username: session.account?.username ?? "",
