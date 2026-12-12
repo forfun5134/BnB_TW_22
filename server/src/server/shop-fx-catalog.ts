@@ -25,6 +25,8 @@ export const FX_SHOP_DEFAULT_QTY = 1;
 
 /** Fx asset name (`name2`, e.g. `Item/Bomb`) per shop item id. Filled by `ensureFxShopCatalog`. */
 const fxShopAssetNames = new Map<number, string>();
+/** ItemAttr kind per shop item id (the kind the client uses to place the item in its tabs). */
+const fxShopKinds = new Map<number, number>();
 
 export interface FxShopRow {
   kind: number;
@@ -32,8 +34,16 @@ export interface FxShopRow {
   assetName: string;
 }
 
-/** Display name = the asset name without its `Item/`, `Icon/` folder prefix. */
-function displayName(assetName: string): string {
+/**
+ * Display name. No Chinese item-name table exists in the client resources (`csysstr.ssd` and `stringtable.ini`
+ * hold no item-name keys; see OPEN_ITEMS 21.2), so the name is the ItemAttr kind number (`Item #20`).
+ */
+export function fxShopDisplayName(kind: number): string {
+  return `Item #${kind}`;
+}
+
+/** The asset-based name written by earlier builds. Rows still carrying it are renamed to `fxShopDisplayName`. */
+function legacyAssetDisplayName(assetName: string): string {
   return assetName.replace(/^(Item|Icon)\//, "");
 }
 
@@ -54,7 +64,7 @@ export function buildFxShopRows(fx: FxGameData): { rows: FxShopRow[]; skipped: n
       assetName: it.name2,
       row: {
         item_id: FX_SHOP_ID_BASE + it.kind,
-        name: displayName(it.name2),
+        name: fxShopDisplayName(it.kind),
         slot_type: it.category === 1 ? 1 : 2,
         part_slot: 0,
         price_lucci: FX_SHOP_DEFAULT_PRICE_LUCCI,
@@ -79,16 +89,28 @@ export function ensureFxShopCatalog(
   const { rows, skipped } = buildFxShopRows(fx);
   let inserted = 0;
   let repriced = 0;
-  for (const { row, assetName } of rows) {
+  for (const { row, assetName, kind } of rows) {
     fxShopAssetNames.set(row.item_id, assetName);
+    fxShopKinds.set(row.item_id, kind);
     const existing = store.getShopItem(row.item_id);
     if (!existing) {
       store.upsertShopItem(row);
       inserted++;
-    } else if (existing.price_lucci === FX_SHOP_LEGACY_PLACEHOLDER_PRICE_LUCCI && existing.price_lucci !== row.price_lucci) {
-      store.upsertShopItem({ ...existing, price_lucci: row.price_lucci });
+      continue;
+    }
+    const next = { ...existing };
+    let changed = false;
+    if (existing.price_lucci === FX_SHOP_LEGACY_PLACEHOLDER_PRICE_LUCCI && existing.price_lucci !== row.price_lucci) {
+      next.price_lucci = row.price_lucci;
+      changed = true;
       repriced++;
     }
+    // Earlier builds named rows after the asset (`Fire`); an operator rename is kept, the auto name is replaced.
+    if (existing.name === legacyAssetDisplayName(assetName) && existing.name !== row.name) {
+      next.name = row.name;
+      changed = true;
+    }
+    if (changed) store.upsertShopItem(next);
   }
   return { inserted, repriced, skipped };
 }
@@ -96,4 +118,9 @@ export function ensureFxShopCatalog(
 /** Fx asset name for a shop item generated from ItemAttr, or undefined for seed/fixture ids. */
 export function fxShopAssetNameFor(itemId: number): string | undefined {
   return fxShopAssetNames.get(itemId);
+}
+
+/** ItemAttr kind for a shop item generated from ItemAttr, or undefined for seed/fixture ids. */
+export function fxShopKindFor(itemId: number): number | undefined {
+  return fxShopKinds.get(itemId);
 }

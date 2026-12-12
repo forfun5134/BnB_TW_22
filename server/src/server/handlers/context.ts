@@ -44,7 +44,8 @@ import {
 import type { RoomManager } from "../rooms.ts";
 import { toSessionAccount, type ClientSession } from "../session.ts";
 import type { AuthTokenEntry, RoomState, SmartDataCache } from "../types.ts";
-import { fxShopAssetNameFor } from "../shop-fx-catalog.ts";
+import { fxShopAssetNameFor, fxShopKindFor } from "../shop-fx-catalog.ts";
+import { nativeShopPlacement } from "../../protocol/shop-placement.ts";
 
 /**
  * Client Fx asset name per item id. Every name here is an entry of the client resource index `Fx.idx`
@@ -131,6 +132,12 @@ export function buildCatalogItemTemplates(
   return Array.from(map.values()).sort((a, b) => a.itemId - b.itemId);
 }
 
+/**
+ * One S2C 193 / S2C 255 record. ItemAttr-backed rows (`fxShopKindFor`) carry their real ItemAttr kind, because the
+ * client derives the shop tab from that kind (`sub_588733`). Such a row keeps sale flags 0 when the client has a
+ * tab for its kind; otherwise bit0 is set, which the client draws in tab 1 (項目 / 超值優惠) so the item still
+ * appears. Rows without an ItemAttr kind (operator or fixture ids) keep the legacy item-type kind.
+ */
 export function toShopCatalogEntry(
   cat: ShopCatalogRow | null,
   itemId: number,
@@ -140,19 +147,32 @@ export function toShopCatalogEntry(
 ): ShopCatalogSmartEntry {
   const name = cat?.name ?? fallbackName;
   const priceCash = cat?.price_cash ?? 0;
+  const fxKind = fxShopKindFor(itemId);
+  let kind = toUserItemType(cat?.slot_type, itemId);
+  let tab = cat?.slot_type ?? 2;
+  let subtab = cat?.part_slot ?? 0;
+  let saleFlags = 1;
+  if (fxKind !== undefined) {
+    const tpl = toUserItemTemplate(cat, itemId);
+    const placement = nativeShopPlacement(fxKind, 0, { paramA: tpl.paramA ?? 0, paramB: tpl.paramB ?? 0 });
+    kind = fxKind;
+    tab = placement?.top ?? 1;
+    subtab = placement?.sub ?? 0;
+    saleFlags = placement ? 0 : 1;
+  }
   return {
     stockSn: stockSn ?? cat?.item_id ?? itemId,
-    kind: toUserItemType(cat?.slot_type, itemId),
+    kind,
     name,
-    tab: cat?.slot_type ?? 2,
-    subtab: cat?.part_slot ?? 0,
+    tab,
+    subtab,
     itemId,
     qtyOrDays: cat?.qty ?? 1,
     desc: `${name} (${cat?.period_days ?? defaultPeriodDays}天)`,
     priceLucci: cat?.price_lucci ?? 0,
     priceCash,
     payType: priceCash > 0 ? 2 : 1,
-    saleFlags: 1,
+    saleFlags,
   };
 }
 

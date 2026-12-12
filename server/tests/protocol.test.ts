@@ -8412,6 +8412,77 @@ test("S2C 205 thumbnail theme: every Fx.idx map resolves to an existing Theme/ e
   expect(entries.find((e) => e.name === "Pangland13")!.theme).toBe("PangLand");
 });
 
+test("shop placement: client tab rules (sub_588733 / sub_588833) and S2C 193 kind, flags, currency and name", async () => {
+  const pl = await import("../src/protocol/shop-placement.ts");
+  const ss = await import("../src/protocol/smartstream.ts");
+  const shop = await import("../src/server/shop-fx-catalog.ts");
+  const ctx = await import("../src/server/handlers/context.ts");
+  const { GameStore } = await import("../src/db/store.ts");
+  const fx = loadFxGameData();
+  if (!fx) throw new Error("Fx.idx/Fx.idd required");
+  const T0 = { paramA: 0, paramB: 0 };
+
+  // Top tab from kind (`sub_588733`), flags bit0 forces tab 1, flags 0x4|0x8|0x20 hide.
+  expect(pl.nativeTopTab(26, 0)).toBe(2);
+  expect(pl.nativeTopTab(19, 0)).toBe(3);
+  expect(pl.nativeTopTab(5, 0)).toBe(4);
+  expect(pl.nativeTopTab(34, 0)).toBe(0);
+  expect(pl.nativeTopTab(103, 0)).toBeNull();
+  expect(pl.nativeTopTab(103, 1)).toBe(1);
+  expect(pl.nativeTopTab(13, 0)).toBe(6);
+  expect(pl.nativeTopTab(1, 0x4)).toBe(6);
+
+  // Sub tabs (`sub_588833`): 項目 Item00/01/02, 角色 Character00..06, 櫥窗 Set00..04.
+  expect(pl.nativeShopPlacement(1, 0, T0)).toEqual({ top: 1, sub: 1 });
+  expect(pl.nativeShopPlacement(2, 0, T0)).toEqual({ top: 1, sub: 0 });
+  expect(pl.nativeShopPlacement(15, 0, T0)).toEqual({ top: 1, sub: 2 });
+  expect(pl.nativeShopPlacement(11, 0, T0)).toEqual({ top: 2, sub: 1 });
+  expect(pl.nativeShopPlacement(26, 0, T0)).toEqual({ top: 2, sub: 0 });
+  expect(pl.nativeShopPlacement(5, 0, T0)).toEqual({ top: 4, sub: 4 });
+  expect(pl.nativeShopPlacement(4, 0, T0)).toEqual({ top: 4, sub: 6 });
+  expect(pl.nativeShopPlacement(3, 0, T0)).toEqual({ top: 3, sub: 6 });
+  expect(pl.nativeShopPlacement(14, 0, T0)).toEqual({ top: 3, sub: 0 });
+  // Kind 10 needs template paramB 1/4/7/6; with 0 the client leaves the sub tab unset, so it is not drawn.
+  expect(pl.nativeShopPlacement(10, 0, T0)).toBeNull();
+  expect(pl.nativeShopPlacement(10, 0, { paramA: 0, paramB: 4 })).toEqual({ top: 4, sub: 1 });
+  // Flag bit0 draws an unmatched kind in tab 1, sub 0 (超值優惠) — the Skeleton/SuperMan case in the screenshot.
+  expect(pl.nativeShopPlacement(7, 1, T0)).toEqual({ top: 1, sub: 0 });
+  expect(pl.nativeShopPlacement(7, 0, T0)).toBeNull();
+  // Kind 13 is drawn with its sub tab unset (255), which the client never lists.
+  expect(pl.nativeShopPlacement(13, 1, T0)).toBeNull();
+
+  const dir = (await import("node:fs")).mkdtempSync(`${(await import("node:os")).tmpdir()}/bnb-placement-`);
+  const store = new GameStore(`${dir}/p.sqlite`, false, 10);
+  try {
+    shop.ensureFxShopCatalog(store, fx);
+    const bytes = ctx.buildShopCatalogBytes(store);
+    const entries = ss.readShopCatalogSmartStream(bytes);
+    const byKind = new Map(entries.map((e) => [e.kind, e]));
+    // The S2C 193 kind is the ItemAttr kind, not the legacy item type (2/15).
+    const kind1 = byKind.get(1)!;
+    expect(kind1.itemId).toBe(shop.FX_SHOP_ID_BASE + 1);
+    expect(kind1.saleFlags).toBe(0);
+    expect(kind1.tab).toBe(1);
+    expect(kind1.subtab).toBe(1);
+    // Lucci-priced rows sit in the Lucci currency group (+260 = 1).
+    expect(kind1.currency).toBe(1);
+    expect(kind1.payType).toBe(1);
+    // Display name is the kind number; no asset name leaks into the shop name.
+    expect(kind1.name).toBe("Item #1");
+    expect(byKind.get(26)!.tab).toBe(2);
+    // Items the client has no tab for are kept, but drawn in tab 1 through the flag fallback.
+    const skeleton0 = byKind.get(7)!;
+    expect(skeleton0.saleFlags).toBe(1);
+    expect(skeleton0.tab).toBe(1);
+    expect(skeleton0.name).toBe("Item #7");
+    expect(skeleton0.currency).toBe(1);
+    // Legacy item-type kinds are kept for operator/fixture rows.
+    expect(ctx.toShopCatalogEntry(null, 9999, "x").kind).toBe(ctx.toUserItemType(undefined, 9999));
+  } finally {
+    store.close();
+  }
+});
+
 test("shop catalog: every ItemAttr item with a Fx asset is listed; operator rows are kept; legacy placeholder is re-priced", async () => {
   const fx = await import("../src/protocol/fxidx.ts");
   const shop = await import("../src/server/shop-fx-catalog.ts");

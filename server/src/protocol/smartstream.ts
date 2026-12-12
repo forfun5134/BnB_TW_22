@@ -256,7 +256,8 @@ export interface ShopCatalogSmartEntry {
   priceLucci: number;
   priceCash: number;
   payType: number; // 1=lucci, 2=cash
-  saleFlags?: number; // bit 0 = 1 enabled
+  saleFlags?: number; // sale-flag word at +296 (bit 0 = client tab 1 fallback; 0x4|0x8|0x20 hidden; see shop-placement.ts)
+  currency?: number; // +260: 0 = Gash (cash group), 1 = Lucci
 }
 
 export function writeShopCatalogSmartFields(w: SmartBodyWriter, it: ShopCatalogSmartEntry): void {
@@ -277,7 +278,7 @@ export function writeShopCatalogSmartFields(w: SmartBodyWriter, it: ShopCatalogS
     .u16(0) // +224
     .u32(1) // +236 stock flag
     .u8(0) // +248
-    .u8(0) // +260
+    .u8(it.payType === 2 ? 0 : 1) // +260 currency group: 0 = Gash (`sub_48BC39`), 1 = Lucci
     .u32(0) // +272 (`sub_588ED2` L351828 `sub_699610`)
     .u16(0) // +284 (`sub_588ED2` L351835 `sub_6995F0`)
     .u32(it.saleFlags ?? 1); // +296 (`sub_588ED2` L351841 `sub_699610` bit0=on sale)
@@ -301,7 +302,7 @@ export function readShopCatalogSmartFields(r: SmartBodyReader): ShopCatalogSmart
   r.u16();
   r.u32();
   r.u8();
-  r.u8();
+  const currency = r.u8();
   r.u32();
   r.u16();
   const saleFlags = r.u32();
@@ -318,6 +319,7 @@ export function readShopCatalogSmartFields(r: SmartBodyReader): ShopCatalogSmart
     priceCash,
     payType,
     saleFlags,
+    currency,
   };
 }
 
