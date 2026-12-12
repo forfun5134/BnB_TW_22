@@ -1,6 +1,6 @@
-# UNKNOWNS_CROSSCHECK — 第四十一回合交叉盤點（未知、疑慮、硬編碼、未實作）
+# UNKNOWNS_CROSSCHECK — 第四十回合交叉盤點（未知、疑慮、硬編碼、未實作）
 
-> 本文件是第四十一回合的整合盤點，對照源碼、`docs/OPEN_ITEMS.md`、`docs/PROJECT_AUDIT.md`、`docs/PROTOCOL_SPEC.md` 與 `references/decompilation/CA.exe.c`。
+> 本文件是第四十回合的整合盤點，對照源碼、`docs/OPEN_ITEMS.md`、`docs/PROJECT_AUDIT.md`、`docs/PROTOCOL_SPEC.md` 與 `references/decompilation/CA.exe.c`。
 > 機械計數由 `scripts/audit/scan_unknowns.py` 產生（可重現）；分類與處置為人工判斷，標註證據位置。
 > **本文件不是「已完整」宣告。** 需外部證據或使用者決定的項目，本地無法單獨解除，見第 4、5 節。
 
@@ -49,18 +49,18 @@
 
 ### 2.3 既有項目重新核對（維持不變，附新證據）
 
-- **C2S 36 `REGISTER_PT_ID`**：原生 `str str u8`；服務器仍寬鬆（`auth.ts`）。**需使用者決定是否嚴格化**（第 5 節）。
-- **RESCUE_COIN 非原生尾段 `hasCompatTargetByte`**：需使用者決定是否拒絕（第 5 節）。
+- **C2S 36 `REGISTER_PT_ID`**：原生 `str str u8`；服務器仍寬鬆（`auth.ts`）。**已由使用者決定嚴格化（D3）**；`auth.ts` 已改為整包精確消費，長度不符整包拒絕。
+- **RESCUE_COIN 非原生尾段 `hasCompatTargetByte`**：**已由使用者決定拒絕（D4）**；`game.ts` 已移除兼容尾段，坐標後 1 位元組的尾段整包拒絕；既有 e2e 已改為原生 6 位元組觸碰。
 - **文字截斷（64 處）**：客戶端上限來源未找到（R3）。
 
 ### 2.4 發現的新問題（需處理或決定）
 
 | # | 問題 | 證據 | 建議 |
 |---|---|---|---|
-| N1 | `CA.exe.c` 為**已追蹤**檔案，但工作樹中被刪除（` D`） | `git ls-files CA.exe.c` 有輸出；`git status` 顯示 ` D CA.exe.c` | 需決定：還原（`git checkout`），或以新 commit 正式刪除。本回合未處理。 |
+| N1 | `CA.exe.c` 為**已追蹤**檔案，但工作樹中被刪除（` D`） | `git ls-files CA.exe.c` 有輸出；`git status` 顯示 ` D CA.exe.c` | 已依使用者決定以獨立 commit `a785c11` 刪除；未還原。 |
 | N2 | `.env.example` 的 `BNB_BIND_HOST=127.0.0.1` 與程式預設 `0.0.0.0` 不一致 | README 第 105 行明載「範本僅適用本機測試」 | **已說明，非錯誤**；維持。 |
 | N3 | `references/` 未追蹤；文件中的 `references/…` 路徑在新 clone 中無法解析 | `OPEN_ITEMS` §8 已揭露 | 維持（大型分析目錄）。 |
-| N4 | `game.ts` 注釋改動已隨 `0f8cb57` 進入 commit，但未列於授權清單 | `git show --stat 0f8cb57` | 需決定接受或以新 commit 還原（見 5）。 |
+| N4 | `game.ts` 注釋改動已隨 `0f8cb57` 進入 commit，但未列於授權清單 | `git show --stat 0f8cb57` | 已由使用者決定接受（見 D2）。 |
 
 ### 2.5 未實作拋錯（機械掃描 NOT_IMPLEMENTED 命中 5 行，對應 4 項）逐一判定
 
@@ -92,11 +92,11 @@
 
 | # | 決定 | 選項 | 影響 |
 |---|---|---|---|
-| D1 | `CA.exe.c` 根目錄檔案的處置（N1） | 還原／以 commit 刪除 | 追蹤狀態 |
-| D2 | `game.ts` 注釋改動（N4） | 接受／以新 commit 還原 | 僅注釋，行為不變 |
-| D3 | C2S 36 `REGISTER_PT_ID` 嚴格化 | 嚴格／維持寬鬆 | 拒絕非原生長度 |
-| D4 | RESCUE_COIN 非原生尾段 `hasCompatTargetByte` | 拒絕／保留 | 非原生長度封包 |
-| D5 | 寬鬆尾端讀取 43 處（LENIENT_TAIL）是否逐一收緊 | 逐一查證後收緊／維持 | 需逐項反編譯，耗時高 |
+| D1 | `CA.exe.c` 根目錄檔案的處置（N1） | 還原／以 commit 刪除 | **已決定：以 commit 刪除（`a785c11`）** |
+| D2 | `game.ts` 注釋改動（N4） | 接受／以新 commit 還原 | **已決定：接受**；僅注釋，行為不變 |
+| D3 | C2S 36 `REGISTER_PT_ID` 嚴格化 | 嚴格／維持寬鬆 | **已決定：嚴格**（拒絕非原生長度） |
+| D4 | RESCUE_COIN 非原生尾段 `hasCompatTargetByte` | 拒絕／保留 | **已決定：拒絕**（非原生長度封包） |
+| D5 | 寬鬆尾端讀取 43 處（LENIENT_TAIL）是否逐一收緊 | 逐一查證後收緊／維持 | **已決定：逐一查證後收緊（尚未執行）**；需逐項反編譯 |
 | D6 | S2C 55、130、270–280 文件歸屬（C2、C3） | 逐一查證並修正文件／暫不處理 | 文件正確性 |
 
 ## 6. 驗證

@@ -6182,6 +6182,14 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       const s6Err = await regClient.waitForOpcode(S2C_OP.REGISTER_RESULT);
       const r6Err = new PacketReader(s6Err.payload, 3);
       expect([r6Err.u16(), r6Err.u8()]).toEqual([6, 2]);
+
+      // Strict native layout (`str str u8`): a missing u8 or a trailing byte is dropped before any side effect.
+      regClient.send(PacketWriter.base(C2S_OP.REGISTER_PT_ID, 2).str("ptpw11").str("ptShort1"));
+      regClient.send(PacketWriter.base(C2S_OP.REGISTER_PT_ID, 2).str("ptpw11").str("ptLong11").u8(0).u8(0));
+      await Bun.sleep(300);
+      expect(regClient.drainQueue().some((f) => f.opcode === S2C_OP.REGISTER_RESULT)).toBe(false);
+      expect(server.store.getCharacterByCharId("ptShort1")).toBeNull();
+      expect(server.store.getCharacterByCharId("ptLong11")).toBeNull();
     } finally {
       regClient.close();
     }
@@ -7636,7 +7644,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .u8((GAME_EVENT_SUB_OP.RESCUE_TEAMMATE << 4) | 0)
           .u16(5)
           .u16(6)
-          .u8(1),
+          .u8(0)
+          .u8(0),
       );
       const r161 = new PacketReader((await c2.waitForOpcode(S2C_OP.STAGE_CLEAR_STATE_161)).payload, 3);
       expect([r161.u16(), r161.u8(), r161.u8(), r161.u16(), r161.u16()]).toEqual([
@@ -10041,7 +10050,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
           .u8((GAME_EVENT_SUB_OP.RESCUE_TEAMMATE << 4) | 1)
           .u16(3)
           .u16(4)
-          .u8(2),
+          .u8(1)
+          .u8(0),
       );
       const r161 = new PacketReader((await cAlly.waitForOpcode(S2C_OP.STAGE_CLEAR_STATE_161)).payload, 3);
       expect([r161.u16(), r161.u8(), r161.u8(), r161.u16(), r161.u16()]).toEqual([
@@ -10609,13 +10619,25 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       await Bun.sleep(25);
       expect(cPeer.drainQueue().some((f) => f.opcode === S2C_OP.STAGE_CLEAR_STATE_161)).toBe(false);
 
-      // 6B rescue trigger (5B tail: u16 gx, u16 gy, u8 targetSlot=1) DOES fire S2C 161
+      // A 5B tail (1 byte after x/y) is non-native and is rejected whole: no S2C 161
       cPeer.send(
         PacketWriter.base(C2S_OP.GAME_PLAYER_EVENT_ACTION, 2)
           .u8((GAME_EVENT_SUB_OP.RESCUE_TEAMMATE << 4) | 0)
           .u16(8)
           .u16(9)
           .u8(1),
+      );
+      await Bun.sleep(25);
+      expect(cPeer.drainQueue().some((f) => f.opcode === S2C_OP.STAGE_CLEAR_STATE_161)).toBe(false);
+
+      // 6B native StageClear touch (u16 gx, u16 gy, u8 rescuer, u8 invulnFlag) DOES fire S2C 161
+      cPeer.send(
+        PacketWriter.base(C2S_OP.GAME_PLAYER_EVENT_ACTION, 2)
+          .u8((GAME_EVENT_SUB_OP.RESCUE_TEAMMATE << 4) | 0)
+          .u16(8)
+          .u16(9)
+          .u8(0)
+          .u8(0),
       );
       const r161 = new PacketReader((await cPeer.waitForOpcode(S2C_OP.STAGE_CLEAR_STATE_161)).payload, 3);
       expect([r161.u16(), r161.u8(), r161.u8()]).toEqual([S2C_OP.STAGE_CLEAR_STATE_161, 0, 1]);

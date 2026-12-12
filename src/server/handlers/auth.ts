@@ -965,10 +965,14 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
     }
 
     case C2S_OP.REGISTER_PT_ID: {
-      if (!canUseRegistrationFlow(session) || r.remaining < 4) return true;
-      const password = r.str();
-      const ptId = r.str().trim();
-      const gender = r.remaining >= 1 ? r.u8() : 0;
+      if (!canUseRegistrationFlow(session)) return true;
+      // Native sender (C2S 36, CA.exe 0049B6E4): exactly `str password, str ptId, u8 gender`. Any other length is
+      // dropped before any side effect (round 40 decision: strict).
+      const password = r.tryStr();
+      const ptIdRaw = password === null ? null : r.tryStr();
+      if (password === null || ptIdRaw === null || r.remaining !== 1) return true;
+      const ptId = ptIdRaw.trim();
+      const gender = r.u8();
       registerAccount(rt, session, ptId, password, ptId, gender);
       return true;
     }

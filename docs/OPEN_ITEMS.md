@@ -325,7 +325,7 @@
 - 反編譯核對工具（`scripts/native-layouts/`）依賴未追蹤的 `references/`；新 clone 無法重現。
 
 
-## 12. 第四十一回合交叉盤點（指向整合文件）
+## 12. 第四十回合交叉盤點（指向整合文件）
 
 完整盤點、機械掃描基線與決定清單見 `docs/UNKNOWNS_CROSSCHECK.md`；可重現計數見 `scripts/audit/scan_unknowns.py`。本節只記錄對上文狀態的變更：
 

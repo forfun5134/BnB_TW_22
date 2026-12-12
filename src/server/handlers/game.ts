@@ -428,9 +428,6 @@ export function handleGamePacket(
         let normalizeRescueCoinS2C = false;
         let malformedRescueCoin = false;
         let isNativeStageClearTouch = false;
-        let hasCompatTargetByte = false;
-        let compatTargetByte = 0;
-        let compatExtraTail: Uint8Array = new Uint8Array(0);
         if (subType === GAME_EVENT_SUB_OP.RESCUE_COIN) {
           normalizeRescueCoinS2C = true;
           if (r.remaining >= 8) {
@@ -491,17 +488,10 @@ export function handleGamePacket(
           if (!deadMate) return true;
           targetSlot = deadMate.slotIndex;
         } else {
-          if (r.remaining >= 1) {
-            hasCompatTargetByte = true;
-            compatTargetByte = r.u8();
-            if (compatTargetByte < rm.slots.length && rm.slots[compatTargetByte]?.charSn !== null) {
-              targetSlot = compatTargetByte;
-            }
-            compatExtraTail = r.raw(r.remaining);
-          } else {
-            const deadMate = rm.slots.find((s) => s.charSn !== null && !s.alive);
-            if (deadMate) targetSlot = deadMate.slotIndex;
-          }
+          // Non-native tail (1 byte after x/y). The native StageClear touch carries 2 bytes after x/y
+          // (`u8 rescuer, u8 invulnFlag`, CA.exe.c:213265 / 218256); native RESCUE_BUBBLE (0x60) carries 0
+          // (CA.exe.c:213342). No native sender produces this length, so the whole packet is rejected.
+          malformedRescueCoin = true;
         }
         if (malformedRescueCoin) return true;
         const completeRescue = rt.ctx.rooms.prepareRescueEvent(
@@ -524,9 +514,7 @@ export function handleGamePacket(
           if (isNativeStageClearTouch) {
             return pw.u16(gx).u16(gy).u8(invulnFlag);
           }
-          pw.u16(gx).u16(gy);
-          if (hasCompatTargetByte) pw.u8(compatTargetByte).raw(compatExtraTail);
-          return pw;
+          return pw.u16(gx).u16(gy);
         });
         completeRescue();
       } else {
