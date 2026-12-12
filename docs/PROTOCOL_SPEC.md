@@ -687,9 +687,9 @@ UDP endpoint 閒置租約預設 `300000ms`（`BNB_UDP_ENDPOINT_IDLE_TIMEOUT_MS=0
 | **`257`** | `Global` | `sub_5C23DB` | **魔力籃合成結果**：`u8 ok` (`1`->`u32 coin_sn, str msg, smart(singleShopItem), u32(cnt+1), cnt*[u32 item_id, u32 qty]`) |
 | **`259`** | `Global` | `sub_5C0289` | **魔力籃內容查詢**：`u32 cnt, cnt * [u32 item_id, u32 qty]` |
 | **`276`** | `Market` | `sub_57388F` | **點數兌換 Lucci 結果** *(可與 `198` 並送)*：`u16 status(0=OK), u32 new_lucci, u32 pending` |
-| **`278/279`** | `Shop`/`Market` | `sub_539A17 / 539C8B` | 拍賣結算通知 |
+| **`278/279`** | `Shop`/`Market`（另見 §5.4 `CLobbyStage`） | `sub_539A17 / 539C8B`（Shop：`CShopStageNew`，`0053C550`；Market：`CUserMarketStage::sub_574380`） | 拍賣結算通知（各階段處理器；讀取格式與 §5.4 之 `str um_id, u32 cnt, ...` 未逐一對照） |
 | **`126..129`** | `CExchangeStage` | `sub_559DCC..55B6DB`（與原列同一函式範圍；僅 126–129 對應交易室） | `Stage 18` 1:1 交易室封包（`126`: 階段機狀態切換 `sub_558918(0..5/7)`，`2`=交易中, `3`=己方鎖定, `4`=雙方鎖定啟用確認框, `5`=待對方確定；`127`: 交易事件 `act 1..18`；`128`: 雙方提案道具流 `sub_5578FF`；`129`: `sub_55AA90` 雙格 `CSlotAccessoryPacket` 外觀裝備列表）。**更正（第四十一回合）**：原列之 `104..130,267` 範圍錯誤：104–125 為房間／對戰封包（名稱與 §5.2–5.5 各列一致），130 在 `S2C_OP` 無定義，267 見 §5.4（`CChatStage`）。 |
-| **`270..275`、`277`、`280`** | `CUserMarketStage` | — | **在 `S2C_OP` 中無定義，不列為封包**（OPEN_ITEMS 12.13）。原列之 `261` 已歸於 §5.4（`sub_4B9E08`；`sub_57224C` 僅為 CUserMarketStage 的包裝函式）。`sub_57175A` 為 stage 鉤子，不讀取封包。原文「台版停用」之說法**未證實**。 |
+| **`270..275`、`277`、`280`** | `CUserMarketStage` | `sub_5725C0`（270）、`sub_5725A4`（271）、`sub_57226C`（272）、`sub_5734F0`（273）、`sub_5736F5`（274）、`sub_573991`（277）、`sub_572277`（280）；275 僅 `sub_57175A` 鉤子 | **在 `S2C_OP` 中無定義，伺服器不送、不列為封包**；但客戶端 `CUserMarketStage` 有上述讀取器（OPEN_ITEMS 12.13）。原列之 `261` 已歸於 §5.4（`sub_4B9E08`；`sub_57224C` 僅為 CUserMarketStage 的包裝函式）。`sub_57175A` 為 stage 鉤子，不讀取封包。原文「台版停用」之說法**未證實**。 |
 
 ---
 

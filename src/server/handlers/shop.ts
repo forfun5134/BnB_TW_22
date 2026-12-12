@@ -479,7 +479,7 @@ function handleShopBuy(rt: RouterRuntime, session: ClientSession, r: PacketReade
 
 function handleEquipItem(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
   if (!session.activeChar) return;
-  // Native senders (C2S 274: CA.exe 00541682, 00594F84, 005BA899, 005BBB54): `u8 slot, u8 equipSlot, u32 itemIdOrSn`,
+  // Native senders (C2S 274: CA.exe 00541682, 00594F84, 005BA899 (same function also sends C2S 306), 005BBB54): `u8 slot, u8 equipSlot, u32 itemIdOrSn`,
   // with one `str` on some paths only. Any other length is dropped before any side effect.
   if (r.remaining < 6) return;
   const slot = r.u8();
