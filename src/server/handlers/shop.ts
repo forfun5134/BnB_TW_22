@@ -244,12 +244,17 @@ function handleShopAuth(rt: RouterRuntime, session: ClientSession, r: PacketRead
     return;
   }
   const cnt = declaredCount;
+  // Native sender C2S 38 (CA.exe 00529D8E): `u8 mode, u8 count, count×(str, u32), u8 localSlot, u32 token`.
+  // The trailer is written unconditionally, so a short body is malformed: drop it before any side effect.
   const entries: Array<{ id: string; sn: number }> = [];
   for (let i = 0; i < cnt; i++) {
-    entries.push({ id: r.str(), sn: r.u32() });
+    const id = r.tryStr();
+    if (id === null || r.remaining < 4) return;
+    entries.push({ id, sn: r.u32() });
   }
-  const localSlot = r.remaining >= 1 ? r.u8() : 0;
-  const token = r.remaining >= 4 ? r.u32() : 0;
+  if (r.remaining !== 5) return;
+  const localSlot = r.u8();
+  const token = r.u32();
 
   // C2S 38 is valid on a dedicated Shop socket only with its one-use ticket, or on an
   // already-authenticated channel socket's native in-place shop flow with token=0.
@@ -474,10 +479,18 @@ function handleShopBuy(rt: RouterRuntime, session: ClientSession, r: PacketReade
 
 function handleEquipItem(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
   if (!session.activeChar) return;
+  // Native senders (C2S 274: CA.exe 00541682, 00594F84, 005BA899, 005BBB54): `u8 slot, u8 equipSlot, u32 itemIdOrSn`,
+  // with one `str` on some paths only. Any other length is dropped before any side effect.
+  if (r.remaining < 6) return;
   const slot = r.u8();
   const equipSlot = r.u8();
   const itemIdOrSn = r.u32();
-  const metaText = r.remaining >= 2 ? r.str().slice(0, 64) : undefined;
+  let metaText: string | undefined;
+  if (!r.hasExactly(0)) {
+    const meta = r.tryStr();
+    if (meta === null || !r.hasExactly(0)) return;
+    metaText = meta.slice(0, 64);
+  }
 
   const targetChar = session.localChars[slot];
   if (!targetChar) {

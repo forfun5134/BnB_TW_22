@@ -1937,6 +1937,13 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     await shop1.waitForOpcode(S2C_OP.INVENTORY_SYNC);
     expect(server.store.getInventory(p1Sn).find((it) => it.sn === boughtSn)!.equipped).toBe(0);
 
+    // C2S 274 accepts only `u8 u8 u32` or `u8 u8 u32 str` (native). A one-byte tail is malformed and must be
+    // dropped before any side effect: the item must stay unequipped.
+    shop1.send(PacketWriter.base(C2S_OP.EQUIP_OR_UNEQUIP_ITEM, 2).u8(0).u8(1).u32(boughtSn).u8(7));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(server.store.getCharacterBySn(p1Sn)!.equip_1).toBe(0);
+    expect(server.store.getInventory(p1Sn).find((it) => it.sn === boughtSn)!.equipped).toBe(0);
+
     // Re-equip by SN and delete by CA.exe C2S 271 (u32 itemId, u32 bagIndex -> resolves itemId or sn; replies S2C 194 only!)
     shop1.send(PacketWriter.base(C2S_OP.EQUIP_OR_UNEQUIP_ITEM, 2).u8(0).u8(1).u32(boughtSn).str("經典水球造型"));
     await shop1.waitForOpcode(S2C_OP.INVENTORY_SYNC);

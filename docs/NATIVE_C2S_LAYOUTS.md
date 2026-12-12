@@ -35,7 +35,7 @@
 | 35 | REGISTER_ACCOUNT_AND_PT_ID | 1 | `str str str str str u8 str str` (0049AB07) | strict |
 | 36 | REGISTER_PT_ID | 1 | `str str u8` (0049B6E4) | strict |
 | 37 | STAGE_TRANSITION_REQUEST | 1 | `u8 u32` (00529AFB) | strict |
-| 38 | SHOP_SERVER_AUTH | 1 | `u8 u8 (str u32)×count u8 u32 (count = second u8)` (00529D8E) | lenient |
+| 38 | SHOP_SERVER_AUTH | 1 | `u8 u8 (str u32)×count u8 u32 (count = second u8)` (00529D8E) | strict |
 | 40 | REQUEST_PERMISSION_TABLE | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | none |
 | 44 | REQUEST_QUEST_DATA | 1 | `u8 u32 u32` (00551AE2) | min-guard |
 | 46 | RECOVER_PASSWORD_QUERY | 1 | `str str str (00495C32 L135215-L135250, per branch)` (00495C32) | strict |
@@ -130,7 +130,7 @@
 | 270 | SHOP_BUY_ITEM | 1 | `u32` (0058EAEF) | strict |
 | 271 | INVENTORY_DELETE_ITEM | 1 | `u32 u32 (sub_5CEA88(26)==0)` (0058013E)<br>`u32 str u32 (sub_5CEA88(26)!=0, L342804-L342806)` (0058013E) | strict |
 | 273 | EQUIP_BATCH_SYNC | 6 | `u8 u8` (00468FCA, 0053614A, 00536271, 0053C550)<br>`u8 u8 u8 u8` (005363A0, 0054467A) | none |
-| 274 | EQUIP_OR_UNEQUIP_ITEM | 4 | `u8 u8 u32 [str] (00541682; str iff v22 != &v21)` (00541682)<br>`u8 u8 u32 str (00594F84, 005BA899, 005BBB54)` (00594F84, 005BA899, 005BBB54) | lenient |
+| 274 | EQUIP_OR_UNEQUIP_ITEM | 4 | `u8 u8 u32 [str] (00541682; str iff v22 != &v21)` (00541682)<br>`u8 u8 u32 str (00594F84, 005BA899, 005BBB54)` (00594F84, 005BA899, 005BBB54) | strict |
 | 275 | SET_CUSTOM_ITEM_META_TEXT | 1 | `u8 u8 u32 str` (0048ED44) | min-guard |
 | 276 | REQUEST_SHOP_CATALOG_FXSTOCK | 1 | `(empty)` (00594353) | none |
 | 277 | REFRESH_CASH_BALANCE | 1 | `(empty)` (00589D78) | none |
