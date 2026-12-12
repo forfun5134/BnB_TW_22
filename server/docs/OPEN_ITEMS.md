@@ -531,7 +531,7 @@
 
 ### 18.7 本回合驗證
 
-- `bun run check`（`server/`）：397 pass／0 fail（typecheck 通過）。
+- `bun run check`（`server/`）：397 pass／0 fail（typecheck 通過）。（第五十一回合重跑為 398 pass／0 fail，見 §21。）
 - e2e（根目錄 `bun test server/tests/e2e.test.ts`）：85 pass／0 fail。
 - `cmp CA.exe.c references/decompilation/CA.exe.c`：一致。
 - Windows `bun start` 方案：沙箱實測三組設定（見 18.1f）。
@@ -614,3 +614,42 @@
 - **`recv STAGE_TRANSITION_REQUEST(37)` 後出現 `denied`**：列出 account／activeChar／canEnterShop／stage，可直接判斷拒絕條件。
 - **出現 `separate-shop mode -> S2C 48 ok=1`**：伺服器已回應；若客戶端仍無反應，問題在 S2C 48 之後的 Shop TCP 連線或 ticket 提交，需對照 `shop:<session>/shop` 的 `C2S 38` 行。
 - **`C2S 38 dropped silently`**：伺服器未回覆的情況，最可能是尾段長度與原生布局不符，需比對 remaining 數值。
+
+## 21. 第五十一回合：再盤點、驗證與整理（誠實結論）
+
+**結論**：本回合**未能使全部未知項目完整解決**。已完成的是：重新核對既有待辦、把商城問題定位到客戶端守衛、加入可由用戶實機產生證據的診斷 log。其餘仍為「未證實」或「外部阻擋」，見下表。
+
+### 21.1 本回合已完成並驗證
+
+| 項目 | 結果 |
+|---|---|
+| 待辦：`protocol.test.ts` 重跑 | 93 pass／0 fail（改動前後皆然）。 |
+| 待辦：`unsent-builders.test.ts` L30 誤標 205 | 已不存在於現行檔案（搜尋 `205`／`DynMap` 無命中），check 通過，視為已關閉。 |
+| 待辦：`cmp CA.exe.c references/decompilation/CA.exe.c` | 一致（CMP_OK）。 |
+| 待辦：`docs-consistency` | 6 pass／0 fail。 |
+| 待辦：§18.7 數字 | 已加註 398 pass／0 fail（本回合 check）。 |
+| 原始碼 `TODO`／`FIXME`／`XXX`／`HACK` 標記 | `server/src` 中 0 處。 |
+| 商城「無反應」守衛定位 | `CA.exe.c` `sub_529AFB` 守衛（§20），以診斷 log 待用戶實機驗證（commit `b8c71fe`）。 |
+| `bun run check` | 398 pass／0 fail（commit `b8c71fe` 狀態）。 |
+
+### 21.2 仍未解（逐項狀態）
+
+| 項目 | 狀態 | 所需證據或工作 |
+|---|---|---|
+| 商城無反應的根因（§20，守衛 `dword_929D6C+104` 物件 `+28`） | **未證實** | 用戶實機重現並提供 `[shop:` log；`+28` 寫入者需大量反編譯（本回合追查 `+104` 為跨類別通用欄位，未能定位）。 |
+| 遊戲內地圖列表的縮圖與實機顯示（§18.4a） | **外部阻擋** | 倉庫根目錄**沒有 `Theme/` 目錄**，無法驗證縮圖存在；需用戶提供客戶端安裝中的 `Theme/`，並附實機截圖。 |
+| C2S 38 token 來源（§20） | **未證實** | 需實機 log 與反編譯 `L169200–169232` 區段定案。 |
+| §18.4d 文字輸入框上限（64 處 TEXT_SLICE） | **未證實** | 客戶端 `SetLimitText` 或控制項長度來源未定位。 |
+| §18.4e 等級上限被比較值（`sub_5ED43B`） | **未證實** | 12 位元組記錄 +20 欄位定義未定位。 |
+| §18.4f `mannerFlag` 語意 | **未證實** | 客戶端房間設定 UI 或旗標語意未定位。 |
+| §18.4g RESCUE_COIN `a2`、`charIdx`、`sub_43827E(this+8)` 上限、C2S 76 `cnt` 上限 | **未證實** | 逐項反編譯核對，本回合未進行。 |
+| §18.4h `packet.ts` degree 1..3 Connect 布局 | **未證實** | 需客戶端送出 degree 1..3 的樣本或反編譯證據。 |
+| §18.4i S2C 55 送出點、S2C 270–280 客戶端讀取器 | **未證實** | 未找到送出點；需台版樣本或行為證據。 |
+| §18.4j C2S 309 `sub_44525F(item+20)==35` 門控 | **外部阻擋**（§19.4） | 商品記錄加密結構解碼的證據。 |
+| §3 外部證據阻擋 16 項、§4 平台限制 5 項、§6 營運決策 12 項 | **外部阻擋／營運決策** | 見各節；本地無法解除。 |
+
+### 21.3 尚未處理的誠實揭露
+
+- 本回合沒有對 `sub_529AFB` 守衛做任何行為改動；商城問題在用戶提供實機 log 前不視為已修正。
+- `docs/OPEN_ITEMS.md` §18.4 的「未證實」項目多數需要獨立的反編譯工作（每項數小時），不應在單一回合宣稱完成。
+- 以上「已完成」只指本回合實際執行並有輸出證據的項目。
