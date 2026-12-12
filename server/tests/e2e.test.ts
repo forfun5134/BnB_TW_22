@@ -3083,6 +3083,30 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     }
   });
 
+  test("Zero-config public bind: no BNB_ADMIN_TOKEN starts normally with the Admin API on loopback", async () => {
+    const zeroConfig = new GameServer({
+      bindHost: "0.0.0.0",
+      publicIp: "127.0.0.1",
+      loginPort: 0,
+      gamePort: 0,
+      shopPort: 0,
+      guildIconPort: 0,
+      udpProbePort: 0,
+      udpRelayPort: 0,
+      adminPort: 0,
+      adminToken: "",
+      dbPath: ":memory:",
+    });
+    try {
+      await zeroConfig.start();
+      expect(zeroConfig.ports.adminPort).toBeGreaterThan(0);
+      const res = await fetch(`http://127.0.0.1:${zeroConfig.ports.adminPort}/`);
+      expect(res.status).toBe(200);
+    } finally {
+      zeroConfig.stop();
+    }
+  });
+
   test("Admin Bearer Token Enforcement (`BNB_ADMIN_TOKEN`)", async () => {
     const securedSrv = new GameServer({
       bindHost: "127.0.0.1",

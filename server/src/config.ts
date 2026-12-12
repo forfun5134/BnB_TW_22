@@ -513,9 +513,22 @@ export function assertAdminTlsConfig(config: Pick<ServerConfig, "adminTlsCertFil
   }
 }
 
+/**
+ * Address the Admin API listens on. Zero-config default: without a `BNB_ADMIN_TOKEN` the admin is loopback-only
+ * even when the game listeners bind publicly (`BNB_BIND_HOST`, default 0.0.0.0), so `bun start` needs no secrets and
+ * no administrative surface is exposed. With a token, the admin follows `BNB_BIND_HOST`; `assertAdminAccessConfig`
+ * then validates that token before any public bind.
+ */
+export function resolveAdminBindHost(config: Pick<ServerConfig, "bindHost" | "adminToken">): string {
+  if (isLoopbackBindHost(config.bindHost)) return config.bindHost;
+  return config.adminToken.trim().length > 0 ? config.bindHost : "127.0.0.1";
+}
+
 export function assertAdminAccessConfig(config: Pick<ServerConfig, "adminPort" | "adminToken" | "bindHost">): void {
   if (config.adminPort < 0 || isLoopbackBindHost(config.bindHost)) return;
   const token = config.adminToken.trim();
+  // No token: the admin stays on loopback (see resolveAdminBindHost); nothing to validate.
+  if (token.length === 0) return;
   // RFC 6750 b64token grammar permits Base64 padding only in a trailing run.
   const isBearerToken = /^[A-Za-z0-9._~+/-]+=*$/.test(token);
   if (!isBearerToken || token.length < MIN_PUBLIC_ADMIN_TOKEN_LENGTH) {
@@ -1027,7 +1040,8 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
   );
   const autoRegisterConfigured = overrides.autoRegister ?? parseBooleanEnv("BNB_AUTO_REGISTER", true);
   const autoRegister = registrationEnabled && autoRegisterConfigured;
-  const emitMultiSvr = overrides.emitMultiSvr ?? parseBooleanEnv("BNB_EMIT_MULTISVR", false);
+  // Default on: a zero-config `bun start` writes multisvr.ssd so a local CA.exe finds this server without extra setup.
+  const emitMultiSvr = overrides.emitMultiSvr ?? parseBooleanEnv("BNB_EMIT_MULTISVR", true);
   const qmarkEnabled = overrides.qmarkEnabled ?? parseBooleanEnv("BNB_QMARK_ENABLED", false);
   const qmarkTokenItemId =
     overrides.qmarkTokenItemId !== undefined
@@ -1167,11 +1181,12 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
  */
 /** Admin API on a non-loopback address without TLS sends the Bearer token in cleartext. */
 export function adminTransportSettingWarnings(
-  config: Pick<ServerConfig, "adminPort" | "bindHost" | "adminTlsCertFile">,
+  config: Pick<ServerConfig, "adminPort" | "bindHost" | "adminTlsCertFile" | "adminToken">,
 ): string[] {
-  if (config.adminPort < 0 || isLoopbackBindHost(config.bindHost) || config.adminTlsCertFile.length > 0) return [];
+  const adminHost = resolveAdminBindHost(config);
+  if (config.adminPort < 0 || isLoopbackBindHost(adminHost) || config.adminTlsCertFile.length > 0) return [];
   return [
-    `[admin] Admin API is bound to ${config.bindHost} without HTTPS; the Bearer token and admin traffic travel in cleartext. Set BNB_ADMIN_TLS_CERT_FILE and BNB_ADMIN_TLS_KEY_FILE or front it with a TLS proxy.`,
+    `[admin] Admin API is bound to ${adminHost} without HTTPS; the Bearer token and admin traffic travel in cleartext. Set BNB_ADMIN_TLS_CERT_FILE and BNB_ADMIN_TLS_KEY_FILE or front it with a TLS proxy.`,
   ];
 }
 

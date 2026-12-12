@@ -12,6 +12,7 @@ import {
   DEFAULT_PASSWORD_HASH_COST,
   DEFAULT_UDP_RELAY_PORT,
   assertAdminAccessConfig,
+  resolveAdminBindHost,
   assertAdminTlsConfig,
   isLoopbackBindHost,
   DEFAULT_ECONOMY_POLICY,
@@ -1530,7 +1531,13 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
     expect(() => assertAdminAccessConfig({ ...publicConfig, adminToken: `${"x".repeat(31)}!` })).toThrow("valid Bearer-token");
     expect(() => assertAdminAccessConfig({ ...publicConfig, adminToken: "x".repeat(32) })).not.toThrow();
     expect(() => assertAdminAccessConfig({ ...publicConfig, adminToken: "x".repeat(32), adminPort: -1 })).not.toThrow();
-    expect(() => assertAdminAccessConfig(publicConfig)).toThrow("BNB_ADMIN_TOKEN");
+    // Zero-config: no token on a public bind is allowed; the admin is then loopback-only (see resolveAdminBindHost).
+    expect(() => assertAdminAccessConfig(publicConfig)).not.toThrow();
+    expect(resolveAdminBindHost(publicConfig)).toBe("127.0.0.1");
+    expect(resolveAdminBindHost(loopbackConfig)).toBe("127.0.0.1");
+    expect(resolveAdminBindHost({ bindHost: "0.0.0.0", adminToken: "x".repeat(32) })).toBe("0.0.0.0");
+    expect(resolveAdminBindHost({ bindHost: "10.0.0.5", adminToken: "   " })).toBe("127.0.0.1");
+    expect(resolveAdminBindHost({ bindHost: "127.0.0.1", adminToken: "x".repeat(32) })).toBe("127.0.0.1");
   });
 
   test("Admin HTML client script parses and escapes API-derived values before HTML rendering", () => {
@@ -1748,7 +1755,7 @@ describe("Protocol Crypto, S-Boxes, CRC & Framing", () => {
         defaults.singleServerShopMode,
         defaults.channelType,
         defaults.seedDevelopmentData,
-      ]).toEqual([true, true, false, false, 10, false]);
+      ]).toEqual([true, true, true, false, 10, false]);
 
       process.env.BNB_REGISTRATION_ENABLED = "false";
       process.env.BNB_AUTO_REGISTER = "true";

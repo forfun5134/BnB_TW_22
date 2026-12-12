@@ -84,14 +84,13 @@ cd server
 # 安裝鎖定版本的依賴
 bun install --frozen-lockfile
 
-# 在根目錄建立本機 .env（由 server/.env.example 複製；若已有 .env，會保留而不覆寫）
-bun run setup
-
-# 啟動伺服器
+# 啟動伺服器（零設定：不需要 .env，也不需要任何密鑰）
 bun run start
 ```
 
-`server/.env.example` 是本機開發範本：將伺服器綁定於 `127.0.0.1`，並於啟動時產生 `multisvr.ssd`。此設定提供本機測試端點；若自行嘗試啟動根目錄附帶的 `CA.exe`，請在隔離環境操作，並將其視為尚未驗證的人工互通測試。瀏覽器可前往 `http://127.0.0.1:8080` 開啟管理台。
+**零設定即可啟動。** 沒有 `.env` 時，伺服器使用內建預設值：遊戲埠監聽於 `0.0.0.0`，管理台自動只綁 `127.0.0.1`（僅本機），並於根目錄輸出 `multisvr.ssd`，讓本機 `CA.exe` 連到 `127.0.0.1`。瀏覽器可前往 `http://127.0.0.1:8080` 開啟管理台。
+
+可選：`bun run setup` 會從 `server/.env.example` 建立根目錄的 `.env`（既有 `.env` 不會被覆寫）。該範本把伺服器限定在 `127.0.0.1`，適合只在本機測試。若自行嘗試啟動根目錄附帶的 `CA.exe`，請在隔離環境操作，並將其視為尚未驗證的人工互通測試。
 
 常用開發指令（於 `server/` 執行）：
 
@@ -162,7 +161,7 @@ Bun 會自動載入伺服器工作目錄（專案根目錄）的 `.env`。初次
 | `BNB_UDP_LEGACY_IP_PORT_RELAY` | `false` | 是否接受未經 CA.exe 證實的 `[u32 dst_ip][u32 dst_port]` 中繼標頭；預設關閉（CA.exe 從不送出此格式）。設為 `true` 時中繼目標限於同房 PLAYING 且已綁定的成員端點（非開放反射器），並於啟動時警告；`false` 只保留已驗證的 8-byte charSn 標頭與 `[0x01, slot]` 中繼（`true`／`false`） |
 | `BNB_MATCH_INIT_DELAY_MS` | `250` | 若載入同步尚未抵達，自動送出 S2C 135/136/137 的延遲（毫秒）；`0` 立即執行 |
 | `BNB_ADMIN_PORT` | `8080` | 內嵌 HTTP 管理台連接埠（設為 `-1` 可關閉） |
-| `BNB_ADMIN_TOKEN` | `""` | 非 loopback bind 必須設定至少 32 個合法 Bearer-token 字元（建議 `openssl rand -hex 32`）；所有 `/api/*` 請求都須帶 Bearer Token |
+| `BNB_ADMIN_TOKEN` | `""` | 留空時管理台只綁 `127.0.0.1`（僅本機，零設定即可啟動）。設定時須為至少 32 個合法 Bearer-token 字元（建議 `openssl rand -hex 32`），管理台才會跟隨 `BNB_BIND_HOST` 對外綁定；所有 `/api/*` 請求都須帶 Bearer Token |
 | `BNB_ADMIN_TLS_CERT_FILE` | `""` | 可選 PEM 憑證路徑；必須與 `BNB_ADMIN_TLS_KEY_FILE` 成對設定。設定後管理台與 `/api/*` 改以 HTTPS 提供（啟動時讀檔，缺檔即啟動失敗）。 |
 | `BNB_FIELD_ENCRYPTION_KEY` | `""` | 可選 64 個 hex 字元（32 bytes）的 AES-256-GCM 金鑰，用於加密 `accounts.ssn`／`accounts.email`。設定後啟動時會把既有明文封裝；遺失金鑰即無法讀取已加密資料，請與資料庫備份分開保存。空字串維持明文（既有行為） |
 | `BNB_MAX_LUCCI` | `3000000` | 所有 Lucci 入帳的上限（`1..2147483647`） |
@@ -259,7 +258,7 @@ Bun 會自動載入伺服器工作目錄（專案根目錄）的 `.env`。初次
 | `BNB_MAX_TCP_SESSIONS` | `2048` | 四個 TCP listener 共用的活動連線上限；有效範圍 `1..65535`。超限時新 socket 立即關閉；本地資源政策，不是官方限制 |
 | `BNB_MAX_TCP_SESSIONS_PER_IP` | `256` | 同一來源 IP 跨四個 TCP listener 的活動連線上限；有效範圍 `0..65535`，`0` 停用。預設值為 NAT／網咖保留空間，本地資源政策，不是官方限制 |
 | `BNB_MAX_TCP_QUEUED_BYTES` | `67108864` | 所有 session 的應用層未送出 TCP queue 合計上限（bytes），有效範圍 `0..1073741824`；超限會關閉觸發的慢速 peer。設 `0` 即不允許任何待送 queue，部分寫入 peer 會立即關閉。另有每 session 1 MiB 上限；不包含核心 socket buffer，屬本地資源政策 |
-| `BNB_EMIT_MULTISVR` | `false` | 設為小寫 `true`（或傳入 `--emit-multisvr`）時於啟動時輸出 `multisvr.ssd`；未設定或純空白採預設，其餘只接受小寫 `true` / `false` |
+| `BNB_EMIT_MULTISVR` | `true` | 啟動時輸出 `multisvr.ssd`（本機 `CA.exe` 據此連到伺服器，零設定即可用）；設為小寫 `false` 關閉；未設定或純空白採預設，其餘只接受小寫 `true` / `false`（或傳入 `--emit-multisvr`） |
 
 `BNB_CHANNELS` 範例（實際 `.env` 請維持單行 JSON）：
 

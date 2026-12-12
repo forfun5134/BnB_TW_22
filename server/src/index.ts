@@ -1,4 +1,4 @@
-import { adminTransportSettingWarnings, publicIpSettingWarnings } from "./config.ts";
+import { adminTransportSettingWarnings, publicIpSettingWarnings, resolveAdminBindHost } from "./config.ts";
 import { GameServer } from "./server/app.ts";
 
 const server = new GameServer();
@@ -15,10 +15,17 @@ for (const warning of publicIpSettingWarnings(server.config.publicIp)) console.w
 for (const warning of adminTransportSettingWarnings(server.config)) console.warn(warning);
 const emitMultisvr = process.argv.includes("--emit-multisvr") || server.config.emitMultiSvr;
 if (emitMultisvr) {
-  const path = server.writeMultiSvrFile("multisvr.ssd");
-  console.log(`Generated ${path} -> ${server.config.publicIp}:${p.loginPort}`);
+  // A read-only working directory must not stop the server; the client just needs this file for its login target.
+  try {
+    const path = server.writeMultiSvrFile("multisvr.ssd");
+    console.log(`Generated ${path} -> ${server.config.publicIp}:${p.loginPort}`);
+  } catch (err) {
+    console.warn(`[multisvr] could not write multisvr.ssd (${String(err)}); the server keeps running.`);
+  }
 }
-const adminHost = server.config.bindHost === "0.0.0.0" ? "127.0.0.1" : server.config.bindHost;
+// Display the address the admin listener actually binds, with 0.0.0.0 shown as the local address.
+const adminBound = resolveAdminBindHost(server.config);
+const adminHost = adminBound === "0.0.0.0" ? "127.0.0.1" : adminBound;
 const shopLabel = server.config.singleServerShopMode ? `${p.shopPort} (single-server mode)` : `${p.shopPort}`;
 console.log(
   [

@@ -1,5 +1,11 @@
 import { timingSafeEqual } from "node:crypto";
-import { assertAdminAccessConfig, assertAdminTlsConfig, isLoopbackBindHost, type ServerConfig } from "../config.ts";
+import {
+  assertAdminAccessConfig,
+  assertAdminTlsConfig,
+  isLoopbackBindHost,
+  resolveAdminBindHost,
+  type ServerConfig,
+} from "../config.ts";
 import { readFileSync } from "node:fs";
 import {
   MAX_CASH,
@@ -1033,8 +1039,9 @@ export function startAdminServer(ctx: AdminContext): AdminServerHandle | null {
     }
   };
 
+  const adminHost = resolveAdminBindHost(ctx.config);
   const srv = Bun.serve({
-    hostname: ctx.config.bindHost,
+    hostname: adminHost,
     port: ctx.config.adminPort,
     tls,
     maxRequestBodySize: ctx.config.adminMaxBodyBytes,
@@ -1058,7 +1065,7 @@ export function startAdminServer(ctx: AdminContext): AdminServerHandle | null {
       };
       // Origin equality alone is vulnerable to DNS rebinding when the loopback-only admin has no token:
       // both Host-derived `url.origin` and Origin can be the attacker's hostname.
-      if (isLoopbackBindHost(ctx.config.bindHost) && !isLoopbackBindHost(url.hostname)) {
+      if (isLoopbackBindHost(adminHost) && !isLoopbackBindHost(url.hostname)) {
         return json({ error: "Forbidden" }, 403);
       }
       const origin = req.headers.get("origin");

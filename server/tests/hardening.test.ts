@@ -89,8 +89,10 @@ describe("Hardening settings: defaults, bounds, and warnings", () => {
   });
 
   test("admin API without HTTPS on a non-loopback address produces a cleartext warning", () => {
-    const base = { adminPort: 8080, bindHost: "0.0.0.0", adminTlsCertFile: "" };
+    const base = { adminPort: 8080, bindHost: "0.0.0.0", adminTlsCertFile: "", adminToken: "x".repeat(32) };
     expect(adminTransportSettingWarnings(base)).toHaveLength(1);
+    // Without a token the admin is loopback-only, so there is no cleartext exposure to warn about.
+    expect(adminTransportSettingWarnings({ ...base, adminToken: "" })).toEqual([]);
     expect(adminTransportSettingWarnings({ ...base, adminTlsCertFile: "/etc/tls/cert.pem" })).toEqual([]);
     expect(adminTransportSettingWarnings({ ...base, bindHost: "127.0.0.1" })).toEqual([]);
     expect(adminTransportSettingWarnings({ ...base, adminPort: -1 })).toEqual([]);
