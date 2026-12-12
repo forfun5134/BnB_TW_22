@@ -405,6 +405,14 @@ export class PacketReader {
     this.need(n);
     this.offset += n;
   }
+
+  /**
+   * True only when the unread payload is exactly `n` bytes. Used to reject a native-length mismatch as a
+   * whole packet without a mid-read throw (a throw closes the session in the router).
+   */
+  hasExactly(n: number): boolean {
+    return this.remaining === n;
+  }
 }
 
 export interface FrameEncodeOptions {

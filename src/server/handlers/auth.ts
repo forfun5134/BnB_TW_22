@@ -619,8 +619,12 @@ function getChannelReplacementSessionIds(
 }
 
 function handleSelectChannel(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
-  const chType = r.remaining >= 1 ? r.u8() : CHANNEL_TYPE.LADDER_SOLO;
-  const channelIdx = r.remaining >= 4 ? r.u32() : 0;
+  // Native sender (C2S 5, 0056AF39 L324963-L324982): `u8 u32`, plus a `u16` only when sub_5CEA88(6) != 0.
+  // Any other length is rejected as a whole packet; the former defaults were not native.
+  if (!r.hasExactly(5) && !r.hasExactly(7)) return;
+  const chType = r.u8();
+  const channelIdx = r.u32();
+  if (r.hasExactly(2)) r.u16(); // gated trailing u16: value not established, not used
   const channels = resolveChannelEntries(rt.ctx.config);
   // Only authenticated login/channel sessions at the server-selection stage may mint channel tickets.
   const canSelectChannel =
@@ -1028,9 +1032,12 @@ export function handleAuthPacket(rt: RouterRuntime, session: ClientSession, op: 
       const canRecover =
         rt.ctx.config.passwordRecoveryEnabled &&
         session.role === "login" && session.stage === STAGE_ID.LOGIN && session.account === null;
-      const loginId = r.remaining >= 2 ? r.str() : "";
-      const ssn = r.remaining >= 2 ? r.str() : "";
-      const email = r.remaining >= 2 ? r.str() : "";
+      // Native sender (C2S 46, 00495C32 L135215-L135250) always writes three strs (the second is CMD5-encrypted
+      // only under sub_5CDBF2(64)). Any other payload is rejected as a whole packet; the former empty defaults were not native.
+      const loginId = r.tryStr();
+      const ssn = loginId === null ? null : r.tryStr();
+      const email = ssn === null ? null : r.tryStr();
+      if (loginId === null || ssn === null || email === null || !r.hasExactly(0)) return true;
       const now = Date.now();
       const ipAllowed = rt.allowRateLimitedAction(
         `password-recovery:ip:${session.remoteIp}`,

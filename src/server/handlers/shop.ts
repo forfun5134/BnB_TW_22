@@ -576,11 +576,19 @@ function handleShopGift(rt: RouterRuntime, session: ClientSession, r: PacketRead
     session.sendPacket(buildS2C238PresentResult("", 0, Date.now(), SHOP_BUY_RESULT.ERROR_BUYING));
     return;
   }
+  // Native senders (C2S 279): `u32 str str u8` (0052C5A2, no KR gate) or `u32 str str str u8` (0058EBFE, or the
+  // 0052C5A2 KR gate sub_5CDBD9(1)/(64) arm, which adds one str). The trailing u8 is always present natively, so a
+  // missing u8 or any other length is rejected as a whole packet instead of defaulting.
   const stockSn = r.u32();
-  const targetId = r.str();
-  const msg = (r.remaining >= 2 ? r.str() : "").slice(0, 256);
-  if (r.remaining >= 3 && 2 + r.peekU16At(0) <= r.remaining) r.str(); // optional KR sub_5CDBD9(1) gift password
-  const confirmFlag = r.remaining >= 1 ? r.u8() : 1; // CA.exe trailing confirm flag (0=initial check, 1=confirmed)
+  const targetId = r.tryStr();
+  const msgRaw = targetId === null ? null : r.tryStr();
+  if (targetId === null || msgRaw === null) return;
+  const msg = msgRaw.slice(0, 256);
+  if (r.remaining > 1) {
+    if (r.tryStr() === null) return; // optional third str (gate arm); must be fully present
+  }
+  if (!r.hasExactly(1)) return;
+  const confirmFlag = r.u8(); // CA.exe trailing confirm flag (0=initial check, 1=confirmed)
   const isSelfBuy =
     targetId.trim().length === 0 || targetId === session.activeChar.char_id || targetId === session.activeChar.nick;
   const prevLucci = session.activeChar.lucci;
@@ -698,21 +706,23 @@ function handleSyncEquips(rt: RouterRuntime, session: ClientSession, r: PacketRe
 function handleDeleteItem(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
   if (!session.activeChar || r.remaining < 4) return;
   const first = r.u32();
-  // CA.exe (`sub_58013E`, gated by `sub_5CEA88(26) != 0`) inserts `str secPass` before `u32 bagIndex`.
-  // The string is read and discarded: no secondary-password store exists (OPEN_ITEMS 10.10).
-  if (r.remaining >= 6 && 2 + r.peekU16At(0) + 4 === r.remaining) {
-    r.str();
+  // Native senders (C2S 271, 0058013E L342800-L342807): `u32 u32` (sub_5CEA88(26)==0) or `u32 str u32` (gate
+  // sub_5CEA88(26)!=0, which inserts `str secPass`). The bag index u32 is always present, so any other length is
+  // rejected as a whole packet. The string is read and discarded: no secondary-password store exists (OPEN_ITEMS 10.10).
+  if (!r.hasExactly(4)) {
+    if (r.tryStr() === null || !r.hasExactly(4)) return;
   }
-  const second = r.remaining >= 4 ? r.u32() : undefined;
+  const second = r.u32();
   const { targetChar, idOrSn } = resolveShopInventoryTarget(rt, session, first, second);
   rt.ctx.store.deleteInventoryItem(targetChar.sn, idOrSn);
   rt.syncAfterInventoryChange(session, targetChar.sn);
 }
 
 function handleResellItem(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
-  if (!session.activeChar || r.remaining < 4) return;
+  // Native sender (C2S 283, 0058BFE0) writes exactly `u32 u32`; any other length is rejected as a whole packet.
+  if (!session.activeChar || !r.hasExactly(8)) return;
   const first = r.u32();
-  const second = r.remaining >= 4 ? r.u32() : undefined;
+  const second = r.u32();
   const { targetChar, idOrSn } = resolveShopInventoryTarget(rt, session, first, second);
   const prevLucci = targetChar.lucci;
   const res = rt.ctx.store.resellInventoryItem(targetChar.sn, idOrSn);

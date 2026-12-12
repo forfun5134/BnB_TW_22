@@ -8,6 +8,13 @@ Method (see this docstring):
    Writers are resolved from their vtable slots: sub_695630=u8 (+64), sub_695650=u16 (+68), sub_695670=u32 (+72),
    sub_695690=8 bytes (+76), sub_6956C0=str (+80).
 3. Server reads come from scripts/native-layouts/server_reads.ts (heuristic textual classification).
+4. (round 40) `CSendPacket::sub_57B69C(obj, opcode)` = `CSendPacketBase::sub_695DF0(obj, opcode, 2)`, which re-opens
+   an existing packet object with a new opcode; the writes after it up to sub_57B757 are that opcode's payload. These
+   sites are now included. Writes through vtable slots (`(*v5 + N)`) are listed as `vt+N`; the slot-to-width mapping is
+   not established, so no width is inferred. A reopen site with no writer found is labelled UNRESOLVED.
+5. KNOWN LIMITATION: the layout scan is linear. It merges the two arms of an if/else (e.g. 46 shows `str str str str`
+   for branches that each write three strings in total). Rows with branches must be verified per branch before use.
+   Stop rule (round 40 fix): the scan stops only at the end of THIS object (its send or its own ctor/dtor).
 Run: python3 scripts/native-layouts/gen_table.py  (needs references/decompilation/CA.exe.c and bun via npx)
 """
 import bisect, collections, json, re, subprocess, sys, os
@@ -24,33 +31,51 @@ def fn_addr(i):
 W = {"sub_695630": "u8", "sub_695650": "u16", "sub_695670": "u32", "sub_695690": "u64", "sub_6956C0": "str"}
 CTOR = re.compile(r"CSendPacket::possible_ctor_or_dtor_[23]\(\s*(\w+)\s*,\s*(\w+)\s*\)")
 
+# `CSendPacketBase::sub_695DF0(this, opcode, 2)` via `sub_57B69C(obj, opcode)` re-opens an existing packet object with a
+# new opcode; the writes that follow up to sub_57B757 form that opcode's payload. Missing from the ctor scan before round 40.
+REOPEN = re.compile(r"(?:CSendPacket(?:Base)?::)?sub_57B69C\(\s*(?:\(int \*\))?\s*(.+?)\s*,\s*(\d+)\s*\)")
+
 sites = collections.defaultdict(list)  # opcode -> [(line_index, var)]
 for i, l in enumerate(L):
     m = CTOR.search(l)
-    if not m:
+    if m:
+        var, token = m.group(1), m.group(2)
+        if token.isdigit():
+            op = int(token)
+        else:
+            op = None
+            for j in range(i - 1, max(0, i - 40), -1):
+                a = re.search(r"\b%s\s*=\s*(\d+)\s*;" % re.escape(token), L[j])
+                if a:
+                    op = int(a.group(1)); break
+            if op is None:
+                continue  # non-opcode overload (e.g. flag arguments)
+        sites[op].append((i, var))
         continue
-    var, token = m.group(1), m.group(2)
-    if token.isdigit():
-        op = int(token)
-    else:
-        op = None
-        for j in range(i - 1, max(0, i - 40), -1):
-            a = re.search(r"\b%s\s*=\s*(\d+)\s*;" % re.escape(token), L[j])
-            if a:
-                op = int(a.group(1)); break
-        if op is None:
-            continue  # non-opcode overload (e.g. flag arguments)
-    sites[op].append((i, var))
+    r = REOPEN.search(l)
+    if r:
+        sites[int(r.group(2))].append((i, r.group(1)))
 
 def layout(i, var):
     seq = []
     j = i + 1
     while j < len(L) and j < i + 120:
         s = L[j]
-        if "CSendPacket::sub_57B757(" in s or "possible_ctor_or_dtor_0(" in s or "possible_ctor_or_dtor_" in s:
+        # Stop only at the end of THIS payload object: its send (sub_57B757) or its own ctor/dtor. A ctor/dtor
+        # of an unrelated object in the same function (e.g. `CMD5::possible_ctor_or_dtor_0(&v9)`) must not stop the scan.
+        # A reopen (`sub_57B69C`) starts the next payload; its own call is not a writer.
+        if REOPEN.search(s):
+            break
+        if re.search(r"CSendPacket::sub_57B757\(\s*%s\s*\)" % re.escape(var), s) or re.search(
+            r"possible_ctor_or_dtor_\d\(\s*(?:\([^()]*\*\)\s*)?%s\s*[,)]" % re.escape(var), s
+        ):
             break
         for mm in re.finditer(r"(?:CSendPacket(?:Base)?::)?(sub_[0-9A-F]+)\(\s*%s\s*," % re.escape(var), s):
             seq.append(W.get(mm.group(1), mm.group(1) + "?"))
+        # Virtual writes on the reopened object: `(*(void (__thiscall **)(...))(*v5 + 32))(v5, ...)`. The slot-to-width
+        # mapping is NOT established (OPEN_ITEMS), so the slot is recorded as-is, never as a width.
+        for mm in re.finditer(r"\(\*%s \+ (\d+)\)\)\(%s\s*[,)]" % (re.escape(var), re.escape(var)), s):
+            seq.append(f"vt+{mm.group(1)}")
         j += 1
     return " ".join(seq) if seq else "(empty)"
 
@@ -65,7 +90,11 @@ for op in sorted(opc, key=int):
     ss = sites.get(int(op), [])
     lays = collections.OrderedDict()
     for i, var in ss:
-        lays.setdefault(layout(i, var), []).append(f"{fn_addr(i)}")
+        lay = layout(i, var)
+        # A reopen site with no static or vtable writer found is UNRESOLVED, not verified empty.
+        if lay == "(empty)" and REOPEN.search(L[i]):
+            lay = "（未解析：sub_57B69C 重開點，未找到寫入；未證實為空）"
+        lays.setdefault(lay, []).append(f"{fn_addr(i)}")
     # Manual overrides, verified by reading the decompiled branches (the linear scan above merges
     # branches). C2S 4: 00496D15 TW path (sub_5CDBF2(4)==0) writes `u8 str u8` or `u8 str u8 str u8`
     # depending on this+5148; 004985CD writes `str*5 u8`. The branch condition is in the
@@ -76,6 +105,43 @@ for op in sorted(opc, key=int):
     if op == "309":
         lays = collections.OrderedDict([
             ("台版不可達（韓國遮罩 sub_5CDBD9(1) 門控）；布局未逐欄核對", ["0058EAEF"]),
+        ])
+    # Round 40, verified per branch (the linear scan merges if/else arms):
+    # C2S 29 (0046BABD L101522-L101547): `str`, then one of two `str` arms (sub_5CDBF2(64)), so `str str`.
+    if op == "29":
+        lays = collections.OrderedDict([("str str (0046BABD L101522-L101547, per branch)", ["0046BABD"])])
+    # C2S 46 (00495C32 L135215-L135250): `str` loginId, one of two `str` arms (sub_5CDBF2(64)), `str` email: `str str str`.
+    if op == "46":
+        lays = collections.OrderedDict([("str str str (00495C32 L135215-L135250, per branch)", ["00495C32"])])
+    # C2S 279 (0052C5A2 L272432-L272473): `u32 str str`, optional `str` if sub_5CDBD9(1) or sub_5CDBD9(64), then `u8` always.
+    if op == "279":
+        lays = collections.OrderedDict([
+            ("u32 str str u8 (no KR gate)", ["0052C5A2"]),
+            ("u32 str str str u8 (sub_5CDBD9(1) or (64) gate)", ["0052C5A2"]),
+        ])
+    # C2S 5 (0056AF39 L324963-L324982): `u8 u32`, then `u16` only if sub_5CEA88(6) != 0.
+    if op == "5":
+        lays = collections.OrderedDict([
+            ("u8 u32 (sub_5CEA88(6)==0, L324969)", ["0056AF39"]),
+            ("u8 u32 u16 (sub_5CEA88(6)!=0, L324969-L324980)", ["0056AF39"]),
+        ])
+    # C2S 38 (00529D8E L269623-L269645): `u8 mode, u8 count`, `count` times `str, u32`, then `u8` and `u32` unconditionally.
+    if op == "38":
+        lays = collections.OrderedDict([("u8 u8 (str u32)×count u8 u32 (count = second u8)", ["00529D8E"])])
+    # C2S 77 (004C83BA L180198-L180208): `u8 count`, `count` × `u8`, then `u8` filter.
+    if op == "77":
+        lays = collections.OrderedDict([("u8 (count) (u8)×count u8 (004C83BA L180198-L180208)", ["004C83BA"])])
+    # C2S 271 (0058013E L342800-L342807): `u32`, `str` only if sub_5CEA88(26) != 0 (secPass gate), then `u32`.
+    if op == "271":
+        lays = collections.OrderedDict([
+            ("u32 u32 (sub_5CEA88(26)==0)", ["0058013E"]),
+            ("u32 str u32 (sub_5CEA88(26)!=0, L342804-L342806)", ["0058013E"]),
+        ])
+    # C2S 274 (00541682 L289436-L289449): `u8 u8 u32`, `str` only if v22 != &v21 (L289442-L289446). Other three sites: unconditional.
+    if op == "274":
+        lays = collections.OrderedDict([
+            ("u8 u8 u32 [str] (00541682; str iff v22 != &v21)", ["00541682"]),
+            ("u8 u8 u32 str (00594F84, 005BA899, 005BBB54)", ["00594F84", "005BA899", "005BBB54"]),
         ])
     if op == "4":
         lays = collections.OrderedDict([

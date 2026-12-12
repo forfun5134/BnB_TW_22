@@ -122,11 +122,17 @@ function handleWhisper(rt: RouterRuntime, session: ClientSession, r: PacketReade
 
 function handleRoomInvite(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
   if (session.role !== "channel") return;
-  if (r.remaining >= 2) r.u16();
-  if (r.remaining >= 4) r.u32();
-  const targetId = r.remaining >= 2 ? r.str() : "";
+  // Native senders (C2S 21): `u16 u32 str u8` (004B4F83, 0055AAF0) or `u16 u32 str` (004DB16C, 005E9F86).
+  // The room index and sn are not used (the session's own room is authoritative). Other lengths are rejected whole.
+  if (r.remaining < 6) return;
+  r.u16();
+  r.u32();
+  const targetIdRaw = r.tryStr();
+  if (targetIdRaw === null) return;
+  if (!r.hasExactly(0) && !r.hasExactly(1)) return;
+  const targetId = targetIdRaw;
   const inviteKind: 0 | 1 =
-    r.remaining >= 1 && r.u8() === ROOM_INVITE_KIND.GUILD ? ROOM_INVITE_KIND.GUILD : ROOM_INVITE_KIND.NORMAL;
+    r.hasExactly(1) && r.u8() === ROOM_INVITE_KIND.GUILD ? ROOM_INVITE_KIND.GUILD : ROOM_INVITE_KIND.NORMAL;
   const isSelf =
     targetId.length === 0 ||
     session.activeChars.some((c) => c.char_id === targetId || c.nick === targetId);
@@ -255,13 +261,14 @@ function handleJoinRoom(rt: RouterRuntime, session: ClientSession, r: PacketRead
 }
 
 function handleQuickJoin(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
-  if (r.remaining === 0) {
-    rt.ctx.rooms.syncLobbyListTo(session);
-    return;
-  }
+  // Native sender (C2S 77, 004C83BA L180198-L180208): `u8 count, count x u8, u8 filter` (count is written first, from
+  // the same sub_5D949D value that sizes the vector). Any other length, including the former empty-payload lobby sync,
+  // is rejected as a whole packet.
+  if (r.remaining < 2) return;
   const localCnt = r.u8();
-  r.skip(Math.min(localCnt, r.remaining));
-  const filterMode = r.remaining >= 1 ? r.u8() : ROOM_MODE.NORMAL;
+  if (!r.hasExactly(localCnt + 1)) return;
+  r.skip(localCnt);
+  const filterMode = r.u8();
   const candidate = rt.ctx.rooms.listRooms(session.channelEntryIndex ?? 0).find((rm) => {
     if (rm.mode === ROOM_MODE.PRACTICE || rm.stateFlag !== ROOM_STATE_FLAG.WAITING || rm.password.length > 0) {
       return false;
@@ -310,11 +317,12 @@ function handlePracticeRoom(rt: RouterRuntime, session: ClientSession, r: Packet
 }
 
 function handleReturnFromShop(rt: RouterRuntime, session: ClientSession, r: PacketReader): void {
-  if (r.remaining < 2) return;
+  // Native senders (C2S 82, 00536E2E L280916 and 0057271B L330264) write exactly `u16 u32`; other lengths are rejected whole.
+  if (!r.hasExactly(6)) return;
   session.inShop = false;
   session.pendingShopExit = false;
   const firstU16 = r.u16();
-  const secondU32 = r.remaining >= 4 ? r.u32() : 0;
+  const secondU32 = r.u32();
   const returnRoom =
     secondU32 > 0
       ? (rt.ctx.rooms.getRoomForSession(session, secondU32) ??
@@ -545,10 +553,15 @@ export function handleLobbyPacket(rt: RouterRuntime, session: ClientSession, op:
 
     case C2S_OP.UPDATE_ROOM_SETTINGS: {
       if (!session.activeChar || session.roomSn === null) return true;
-      const title = r.str();
-      const password = r.remaining >= 2 ? r.str() : "";
-      const mannerFlag = r.remaining >= 1 ? r.u8() !== 0 : undefined;
-      const mode = r.remaining >= 1 ? r.u8() : undefined;
+      // Native senders (C2S 84: 004D688D L192213 writes `str str u8 u8`; 004D696C writes `str str`). Any other
+      // remainder after the two strings is rejected as a whole packet; the former optional single-byte reads were not native.
+      const title = r.tryStr();
+      const password = title === null ? null : r.tryStr();
+      if (title === null || password === null) return true;
+      if (!r.hasExactly(0) && !r.hasExactly(2)) return true;
+      const hasModeBytes = r.hasExactly(2);
+      const mannerFlag = hasModeBytes ? r.u8() !== 0 : undefined;
+      const mode = hasModeBytes ? r.u8() : undefined;
       rt.ctx.rooms.updateSettings(session, { title, password, mannerFlag, mode });
       return true;
     }
@@ -559,7 +572,8 @@ export function handleLobbyPacket(rt: RouterRuntime, session: ClientSession, op:
       return true;
 
     case C2S_OP.CHANGE_ROOM_MAP: {
-      if (r.remaining < 2) return true;
+      // Native sender (C2S 87): 004B247D writes `u16`; 004D1E59 writes `u16 u32`. Other lengths are rejected whole.
+      if (!r.hasExactly(2) && !r.hasExactly(6)) return true;
       const mapId = r.u16();
       const flags = r.remaining >= 4 ? r.u32() : 0;
       rt.ctx.rooms.setMap(session, mapId, flags);

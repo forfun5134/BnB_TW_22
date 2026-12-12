@@ -3,7 +3,7 @@
 由 `scripts/native-layouts/gen_table.py` 自 `references/decompilation/CA.exe.c` 產生；請勿手動編輯。
 方法與限制見 `scripts/native-layouts/gen_table.py` 的 docstring。已證實的錯位見 `docs/OPEN_ITEMS.md` 10.11。`服務器讀取` 欄為文字啟發式（strict／lenient／none），不取代逐項判斷；`none` 表示 handler 不讀取負載，`-` 表示 handler 不存在。
 
-- 送出點總數：281；有送出點的 opcode：161／181
+- 送出點總數：301；有送出點的 opcode：176／181
 
 | op | 名稱 | 送出點 | 原生布局（每個變體一行；括號為送出函式） | 服務器讀取 |
 |---:|---|---:|---|---|
@@ -11,7 +11,7 @@
 | 2 | LOGIN_REQUEST | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | none |
 | 3 | CHECK_CHAR_ID_AVAILABILITY | 2 | `str u8` (00496AA6)<br>`str` (00498367) | strict |
 | 4 | CREATE_ACCOUNT_REQUEST | 2 | `u8 str u8 [str u8] (TW branch, 00496D15 L136092)` (00496D15)<br>`str str str str str u8 (004985CD L137249)` (004985CD) | strict |
-| 5 | SELECT_CHANNEL_SERVER | 1 | `u8 u32 u16` (0056AF39) | none |
+| 5 | SELECT_CHANNEL_SERVER | 1 | `u8 u32 (sub_5CEA88(6)==0, L324969)` (0056AF39)<br>`u8 u32 u16 (sub_5CEA88(6)!=0, L324969-L324980)` (0056AF39) | none |
 | 6 | ENTER_CHANNEL_AUTH | 1 | `u8 str u32` (004C55BA) | none |
 | 7 | CLIENT_DIAGNOSTIC_LOG | 2 | `str` (005A885A, 005D090B) | strict |
 | 8 | CRASH_DUMP_CHUNK_UPLOAD | 2 | `u8 u32 sub_695710?` (005D06FA)<br>`u8 u32` (005D137C) | none |
@@ -28,23 +28,23 @@
 | 22 | STAGE_CHAT | 7 | `u8 str` (0044E8A1, 004B2B37, 004B3EB0, 004D3EED, 004D9A28, 004EF58C, 004F18E1) | none |
 | 27 | FETCH_GUILD_ICON_VIA_ICON_SOCKET | 1 | `u32 u16` (0059A700) | none |
 | 28 | FETCH_GUILD_ICON_PRIMARY | 1 | `u32 u16` (0059B5A2) | min-guard |
-| 29 | CHANGE_PASSWORD | 1 | `str str` (0046BABD) | none |
+| 29 | CHANGE_PASSWORD | 1 | `str str (0046BABD L101522-L101547, per branch)` (0046BABD) | none |
 | 31 | CHANNEL_REAUTH_CREDENTIALS | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | none |
 | 32 | CLIENT_SETTINGS_SYNC | 1 | `u8 str str u8 u32` (0055FB0B) | none |
 | 34 | CHECK_REGISTER_ID_OR_PT_ID | 2 | `u8 str` (0049A5CA, 0049A7F4) | min-guard |
 | 35 | REGISTER_ACCOUNT_AND_PT_ID | 1 | `str str str str str u8 str str` (0049AB07) | lenient |
 | 36 | REGISTER_PT_ID | 1 | `str str u8` (0049B6E4) | lenient |
 | 37 | STAGE_TRANSITION_REQUEST | 1 | `u8 u32` (00529AFB) | strict |
-| 38 | SHOP_SERVER_AUTH | 1 | `u8 u8 str u32 u8 u32` (00529D8E) | none |
+| 38 | SHOP_SERVER_AUTH | 1 | `u8 u8 (str u32)×count u8 u32 (count = second u8)` (00529D8E) | none |
 | 40 | REQUEST_PERMISSION_TABLE | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | none |
 | 44 | REQUEST_QUEST_DATA | 1 | `u8 u32 u32` (00551AE2) | min-guard |
-| 46 | RECOVER_PASSWORD_QUERY | 1 | `str str` (00495C32) | lenient |
+| 46 | RECOVER_PASSWORD_QUERY | 1 | `str str str (00495C32 L135215-L135250, per branch)` (00495C32) | lenient |
 | 47 | CHECK_SSN | 1 | `str str` (00493A3F) | strict |
 | 64 | REQUEST_ONLINE_USER_LIST | 1 | `u16` (004A48F2) | strict |
 | 65 | SAVE_MY_PAGE_PROFILE | 1 | `u8 str str u8 str u8 str u16 str u8` (005495CD) | none |
 | 66 | QUERY_USER_INFO | 6 | `str u8` (00465373, 0047E9F0, 004BABA0, 005BDD85)<br>`str u8 u8` (004BC193, 004BC236) | min-guard |
 | 67 | QUERY_ROOM_DETAIL | 2 | `u16 u32` (004C266D, 004C50C4) | min-guard |
-| 68 | FIND_USER | 3 | `str` (004AEB10, 0053DF86, 0054ABB7) | min-guard |
+| 68 | FIND_USER | 4 | `str` (004AEB10, 0053DEEA, 0053DF86, 0054ABB7) | min-guard |
 | 69 | QUERY_GUILD_ICON_META | 1 | `u32` (004A0321) | min-guard |
 | 70 | EXCHANGE_INVITE_ACTION | 5 | `u8 str` (004ABBDE, 004AF840, 004AF840, 004AF840, 004AF840) | none |
 | 71 | CHANNEL_CHAT_TOGGLE | 1 | `u8` (004A63C9) | strict |
@@ -53,7 +53,7 @@
 | 74 | SET_PREMIUM_ITEM_STATUS | 1 | `u8 u8` (005ED25A) | min-guard |
 | 75 | CREATE_ROOM | 5 | `u8 str str u8 u8 u8 u8` (004CAC9F)<br>`u8 str u8 u8 u8` (004CAC9F)<br>`str str u8 u8 u8 u8 u32` (004CB60D, 004CD379)<br>`str str u8 u8 u8 u8 u8 u32` (004CC28E) | none |
 | 76 | JOIN_ROOM | 2 | `u16 u32 u8 str u8 u8` (004C4D93)<br>`u16 u32 u8 u8 u8` (004C7D37) | none |
-| 77 | QUICK_JOIN_ROOM | 1 | `u8 u8 u8` (004C83BA) | none |
+| 77 | QUICK_JOIN_ROOM | 1 | `u8 (count) (u8)×count u8 (004C83BA L180198-L180208)` (004C83BA) | none |
 | 78 | LEAVE_ROOM | 1 | `(empty)` (005AA580) | none |
 | 79 | FOLLOW_USER_INTO_ROOM | 1 | `str u8 u8 u8 u8 u8 u32` (004C070B) | min-guard |
 | 80 | REQUEST_FRIEND_OR_GUILD_LIST | 1 | `u16` (004A496F) | strict |
@@ -81,20 +81,20 @@
 | 104 | PREVIEW_ROOM_INFO | 1 | `u16 u32 u8` (004BE3C5) | min-guard |
 | 105 | REPORT_PLAYER | 1 | `str u16 u8 str` (00476AD6) | strict |
 | 106 | REFRESH_INVENTORY | 1 | `(empty)` (0049DC34) | none |
-| 107 | GAME_PLACE_BOMB | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | min-guard |
-| 108 | GAME_BOMB_MOVE_OR_PUSH | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | min-guard |
+| 107 | GAME_PLACE_BOMB | 1 | `vt+32 vt+40 vt+32 vt+32 vt+32 vt+32 vt+32 vt+32 vt+32 vt+36 vt+32 vt+100` (004E8AEF) | min-guard |
+| 108 | GAME_BOMB_MOVE_OR_PUSH | 1 | `（未解析：sub_57B69C 重開點，未找到寫入；未證實為空）` (004E8DC1) | min-guard |
 | 109 | GAME_BOMB_EXPLODE | 5 | `u16 u8 u8 u16` (00443339, 0044846F, 0044B172, 004EE238, 004F0C84) | strict |
-| 110 | GAME_BOMB_CHAIN_SYNC | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | min-guard |
-| 111 | GAME_TRAP_OR_ITEM_TRIGGER | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | none |
-| 112 | GAME_DESTROY_TILE | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | min-guard |
+| 110 | GAME_BOMB_CHAIN_SYNC | 1 | `（未解析：sub_57B69C 重開點，未找到寫入；未證實為空）` (004E8D41) | min-guard |
+| 111 | GAME_TRAP_OR_ITEM_TRIGGER | 1 | `（未解析：sub_57B69C 重開點，未找到寫入；未證實為空）` (004E8BEA) | none |
+| 112 | GAME_DESTROY_TILE | 1 | `（未解析：sub_57B69C 重開點，未找到寫入；未證實為空）` (004E8C5B) | min-guard |
 | 113 | GAME_PLAYER_EVENT_ACTION | 14 | `u8 u16 u16 u8 u8` (00449AAA, 004EE839, 004F3C7B, 004F3D22)<br>`u8 u16 u16` (00449DEF, 004EDF1F)<br>`u8 u16 u16 u8 u8 u8` (0044B432)<br>`u8 u16 u16 u8 u8 u8 u32` (0044E498, 00508BE0, 0051D02B)<br>`u8 u16 u16 u8 u32` (0044E8A1)<br>`u8 u16 u16 u8 u8 u8 u32 u8 str u8` (0044EB32)<br>`u8 u16 u16 u32 u32` (004F3D22)<br>`u8 u16 u16 u8` (004F3D22) | min-guard |
 | 114 | STAGE_CLEAR_MAP_SYNC | 1 | `u16 u16 u16 u8 u8` (0050EA21) | min-guard |
 | 115 | NPC_STATE_SYNC_115 | 4 | `u16 u16` (005193BA, 0051A5D8, 0051B4A0, 0051C412) | min-guard |
 | 116 | NPC_ACTION_FLAG | 1 | `u8 u16` (00518C4F) | min-guard |
 | 117 | NPC_SCRIPT_EMOTE | 11 | `u16 u16 str` (0045B999, 0051FFA0)<br>`u16 u16` (0051B933, 0051BBDA, 0051C5C4, 0051C657)<br>`u16 u16 u32 u16 u16 u16` (0051D5C5)<br>`u16 u16 u8` (0051F5CD)<br>`u16 u16 u16 u16` (0051F5CD, 0051F5CD, 0051F5CD) | min-guard |
 | 118 | NPC_AI_EVENT | 4 | `u8 u8 u8 u8 u8 u8` (004EA34D)<br>`u8 u8 u8 u8 u8` (004EA3CD, 004EA457)<br>`u8 u8 u8 u8 u8 u8 u16 u8 u8` (004EA4E1) | min-guard |
-| 119 | NPC_BOSS_OR_GHOST_ACTION | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | min-guard |
-| 120 | GAME_THROW_DART | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | min-guard |
+| 119 | NPC_BOSS_OR_GHOST_ACTION | 5 | `（未解析：sub_57B69C 重開點，未找到寫入；未證實為空）` (00522107, 00522252, 005222B5, 0052230E, 005223AF) | min-guard |
+| 120 | GAME_THROW_DART | 1 | `（未解析：sub_57B69C 重開點，未找到寫入；未證實為空）` (004E8CCC) | min-guard |
 | 121 | GAME_KICK_BOMB | 1 | `u8 u8 u8` (0044B89A) | min-guard |
 | 122 | GAME_CHAT_BALLOON | 1 | `u8 str` (0044E413) | none |
 | 123 | GAME_BUBBLE_POP_NEEDLE | 1 | `u8 u8 u8` (0044B65D) | min-guard |
@@ -107,7 +107,7 @@
 | 131 | GAME_SPAWN_DROPPED_ITEMS | 2 | `u8 u8 u8 u8` (004F1525, 004F17A1) | min-guard |
 | 132 | GAME_SPAWN_TILE_ITEM_BATCH | 1 | `u8 u16 u16 u8 u16 u8 u8` (004F165D) | min-guard |
 | 133 | GAME_SPAWN_TIMED_TILE_ITEM | 1 | `u8 u32 u32 u8 u8` (0050CC40) | min-guard |
-| 134 | GAME_THROW_OR_DROP_ITEM | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | min-guard |
+| 134 | GAME_THROW_OR_DROP_ITEM | 1 | `（未解析：sub_57B69C 重開點，未找到寫入；未證實為空）` (004E8E54) | min-guard |
 | 135 | GAME_LATENCY_TIMING_SYNC | 1 | `u32 u32 u32 u32 u32` (004EA8FA) | strict |
 | 136 | NET_SYNC_CREATE_OBJECT | 1 | `u16 sub_695710?` (00578D03) | strict |
 | 137 | NET_SYNC_DESTROY_OBJECT | 1 | `u16 u32` (00579EE3) | strict |
@@ -115,7 +115,7 @@
 | 139 | BULA_CAPTURE_TERRITORY | 1 | `u8 u8 u8 u8 u8 u8 u8 u8` (004FAF56) | min-guard |
 | 140 | BULA_REQUEST_BOARD_SYNC | 1 | `u8` (004FB764) | none |
 | 141 | GAME_ITEM_SYNC_MISMATCH | 1 | `u8 u8 u8` (0058585E) | strict |
-| 142 | GAME_PICKUP_ITEM | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | min-guard |
+| 142 | GAME_PICKUP_ITEM | 1 | `（未解析：sub_57B69C 重開點，未找到寫入；未證實為空）` (004E8A8A) | min-guard |
 | 143 | GAME_INTEGRITY_WARNING_LOG | 1 | `str u8 u8` (00587967) | lenient |
 | 144 | GAME_PLAYER_ELIMINATED | 2 | `u8` (00506A9B, 0050E5BE) | min-guard |
 | 145 | GAME_MATCH_START_READY_ACK | 1 | `u8` (004EA141) | strict |
@@ -127,15 +127,15 @@
 | 153 | STAGE_CLEAR_FINISH | 1 | `u8 u8 u8` (0050E705) | strict |
 | 261 | LOBBY_STAGE_ENTER_ACK | 1 | `(empty)` (004C99DC) | none |
 | 269 | SHOP_OPEN_OR_TAB_READY | 3 | `u8` (00536555, 0053885C, 00589DB9) | none |
-| 270 | SHOP_BUY_ITEM | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | none |
-| 271 | INVENTORY_DELETE_ITEM | 1 | `u32 str u32` (0058013E) | none |
+| 270 | SHOP_BUY_ITEM | 1 | `u32` (0058EAEF) | none |
+| 271 | INVENTORY_DELETE_ITEM | 1 | `u32 u32 (sub_5CEA88(26)==0)` (0058013E)<br>`u32 str u32 (sub_5CEA88(26)!=0, L342804-L342806)` (0058013E) | none |
 | 273 | EQUIP_BATCH_SYNC | 6 | `u8 u8` (00468FCA, 0053614A, 00536271, 0053C550)<br>`u8 u8 u8 u8` (005363A0, 0054467A) | none |
-| 274 | EQUIP_OR_UNEQUIP_ITEM | 4 | `u8 u8 u32 str` (00541682, 00594F84, 005BA899, 005BBB54) | none |
+| 274 | EQUIP_OR_UNEQUIP_ITEM | 4 | `u8 u8 u32 [str] (00541682; str iff v22 != &v21)` (00541682)<br>`u8 u8 u32 str (00594F84, 005BA899, 005BBB54)` (00594F84, 005BA899, 005BBB54) | none |
 | 275 | SET_CUSTOM_ITEM_META_TEXT | 1 | `u8 u8 u32 str` (0048ED44) | min-guard |
 | 276 | REQUEST_SHOP_CATALOG_FXSTOCK | 1 | `(empty)` (00594353) | none |
 | 277 | REFRESH_CASH_BALANCE | 1 | `(empty)` (00589D78) | none |
 | 278 | REQUEST_STRING_TABLE | 1 | `(empty)` (0059449A) | none |
-| 279 | SHOP_GIFT_OR_PRESENT_ITEM | 2 | `u32 str str str str` (0052C5A2)<br>`u32 str str str u8` (0058EBFE) | none |
+| 279 | SHOP_GIFT_OR_PRESENT_ITEM | 2 | `u32 str str u8 (no KR gate)` (0052C5A2)<br>`u32 str str str u8 (sub_5CDBD9(1) or (64) gate)` (0052C5A2) | none |
 | 280 | REDEEM_COUPON | 2 | `str str` (00492CD9, 00492E5C) | strict |
 | 281 | REQUEST_PACKAGE_MAP | 1 | `(empty)` (005943FB) | none |
 | 282 | QUICK_ACTION_ACK | 1 | `(empty)` (004DD5D3) | none |
@@ -146,10 +146,10 @@
 | 288 | SHOP_CART_CHECKOUT_SAVE_FXITEM | 1 | `u32 u32 u32 u32 u32` (0053809C) | none |
 | 289 | QUERY_USER_PAGE_PROFILE | 1 | `str` (00549904) | strict |
 | 290 | QUERY_COUPLE_AVATAR_PAGE | 1 | `str` (0053DEEA) | min-guard |
-| 292 | SAVE_COUPLE_MESSAGE | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | min-guard |
-| 293 | QUERY_COUPLE_MESSAGE | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | min-guard |
+| 292 | SAVE_COUPLE_MESSAGE | 1 | `u8 str` (005495CD) | min-guard |
+| 293 | QUERY_COUPLE_MESSAGE | 1 | `str` (0053DEEA) | min-guard |
 | 294 | LOBBY_STATS_CHECK | 1 | `(empty)` (004C135B) | none |
-| 295 | SHOP_ENTRY_SYNC_ACK | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | strict |
+| 295 | SHOP_ENTRY_SYNC_ACK | 1 | `u8` (005365B3) | strict |
 | 296 | REFRESH_LOBBY_SOCIAL_LISTS | 1 | `(empty)` (004A49D8) | none |
 | 297 | MEMO_SEND | 1 | `str str str` (004810F3) | none |
 | 298 | MEMO_LIST_INBOX | 3 | `str u8` (0047F58F, 005E415C, 005E415C) | strict |
@@ -163,12 +163,12 @@
 | 306 | COUPLE_DIVORCE | 1 | `u8` (005BA899) | none |
 | 307 | GACHAPON_SPIN | 1 | `u32` (005C3330) | none |
 | 308 | CLOSE_GACHAPON_OR_BASKET_UI | 2 | `(empty)` (005BF559, 005C2A43) | none |
-| 309 | SHOP_BUY_ITEM_WITH_PASSWORD | 0 | `台版不可達（韓國遮罩 sub_5CDBD9(1) 門控）；布局未逐欄核對` (0058EAEF) | lenient |
+| 309 | SHOP_BUY_ITEM_WITH_PASSWORD | 1 | `台版不可達（韓國遮罩 sub_5CDBD9(1) 門控）；布局未逐欄核對` (0058EAEF) | lenient |
 | 310 | SHOP_SLOT_CONFIRM | 1 | `u8` (0058EBFE) | strict |
 | 311 | REQUEST_LOCAL_GUILD_AND_USER_SYNC | 1 | `(empty)` (004A4A0F) | none |
 | 312 | MAGIC_BASKET_SPIN | 1 | `u8 u32 u32 u32 u32` (005C1CBD) | none |
-| 313 | MAGIC_BASKET_QUERY_POOL | 1 | `u8` (005C0C05) | none |
-| 314 | MAGIC_BASKET_QUERY_CONTENTS | 0 | （無 CSendPacket 送出點；可能由其他路徑或對話框送出，見 OPEN_ITEMS） | none |
+| 313 | MAGIC_BASKET_QUERY_POOL | 1 | `(empty)` (005C0C05) | none |
+| 314 | MAGIC_BASKET_QUERY_CONTENTS | 1 | `u8` (005C0C05) | none |
 | 315 | MAGIC_BASKET_QUERY_ITEM | 1 | `u32 u8` (005BF4F8) | none |
 | 316 | SINGLE_SERVER_ENTER_SHOP | 1 | `u8` (00529AFB) | strict |
 | 317 | LEAVE_SHOP | 1 | `u8` (00529A40) | strict |

@@ -2235,7 +2235,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     expect(invAfterCart.opcode).toBe(S2C_OP.INVENTORY_SYNC);
 
     // Gift item 2001 from alpha99 to beta99 (`C2S 279` -> `S2C 238` + `S2C 198`)
-    gameA.send(PacketWriter.base(C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM, 2).u32(2001).str("beta99").str("送給你！"));
+    gameA.send(PacketWriter.base(C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM, 2).u32(2001).str("beta99").str("送給你！").u8(1));
     const gift238 = await gameA.waitForOpcode(S2C_OP.SHOP_PRESENT_RESULT);
     const rGift238 = new PacketReader(gift238.payload, 3);
     rGift238.u16();
@@ -3697,7 +3697,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     gA.drainQueue();
     gB.drainQueue();
     const invABefore = server.store.getInventory(snA).length;
-    gA.send(PacketWriter.base(C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM, 2).u32(2001).str("").str("自購測試"));
+    gA.send(PacketWriter.base(C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM, 2).u32(2001).str("").str("自購測試").u8(1));
     const s238Self = await gA.waitForOpcode(S2C_OP.SHOP_PRESENT_RESULT);
     const r238Self = new PacketReader(s238Self.payload, 3);
     r238Self.u16();
@@ -3712,7 +3712,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
     expect(server.store.getInventory(snA).length).toBe(invABefore + 1);
 
     const invBBefore = server.store.getInventory(snB).length;
-    gA.send(PacketWriter.base(C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM, 2).u32(2002).str("exUserB").str("送給你！"));
+    gA.send(PacketWriter.base(C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM, 2).u32(2002).str("exUserB").str("送給你！").u8(1));
     const s238 = await gA.waitForOpcode(S2C_OP.SHOP_PRESENT_RESULT);
     const r238 = new PacketReader(s238.payload, 3);
     r238.u16();
@@ -4625,7 +4625,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       // C2S 279 1P -> 2P local gift updates 2P inventory & pushes S2C 194 locally
       const p2CountBeforeGift = server.store.getInventory(p2.charSn).length;
       c2p.drainQueue();
-      c2p.send(PacketWriter.base(C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM, 2).u32(2001).str(p2.charId).str("給2P禮物"));
+      c2p.send(PacketWriter.base(C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM, 2).u32(2001).str(p2.charId).str("給2P禮物").u8(1));
       await c2p.waitForOpcode(S2C_OP.SHOP_PRESENT_RESULT);
       await c2p.waitForOpcode(S2C_OP.INVENTORY_SYNC);
       expect(server.store.getInventory(p2.charSn).length).toBe(p2CountBeforeGift + 1);
@@ -6736,7 +6736,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
 
       // C2S 279 with unknown recipient -> NOT_REGISTERED_USER (3)
       gShop.drainQueue();
-      gShop.send(PacketWriter.base(C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM, 2).u32(2001).str("noSuchGiftUser15").str("送你"));
+      gShop.send(PacketWriter.base(C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM, 2).u32(2001).str("noSuchGiftUser15").str("送你").u8(1));
       const r238 = new PacketReader((await gShop.waitForOpcode(S2C_OP.SHOP_PRESENT_RESULT)).payload, 3);
       expect([r238.u16(), r238.str(), r238.u32()]).toEqual([S2C_OP.SHOP_PRESENT_RESULT, "送你", 2001]);
       r238.oleDate();
@@ -9480,7 +9480,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       // 2. Cross-socket Shop Gift (S2C 194 on both channel+shop + S2C 246 new-mail flag) & Coupon Gift
       cRcp.drainQueue();
       sRcp.drainQueue();
-      cSnd.send(PacketWriter.base(C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM, 2).u32(2001).str(rcpChar.char_id).str("雙線禮"));
+      cSnd.send(PacketWriter.base(C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM, 2).u32(2001).str(rcpChar.char_id).str("雙線禮").u8(1));
       await cSnd.waitForOpcode(S2C_OP.SHOP_PRESENT_RESULT);
       await cRcp.waitForOpcode(S2C_OP.INVENTORY_SYNC);
       await sRcp.waitForOpcode(S2C_OP.INVENTORY_SYNC);
@@ -11023,7 +11023,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM, 2)
           .u32(2001)
           .str("p33Recv")
-          .str("gift must not bypass inbox cap"),
+          .str("gift must not bypass inbox cap")
+          .u8(1),
       );
       const r238Full = new PacketReader((await cS.waitForOpcode(S2C_OP.SHOP_PRESENT_RESULT)).payload, 3);
       expect(r238Full.u16()).toBe(S2C_OP.SHOP_PRESENT_RESULT);
@@ -11083,7 +11084,8 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
         PacketWriter.base(C2S_OP.SHOP_GIFT_OR_PRESENT_ITEM, 2)
           .u32(2001)
           .str("p33Recv")
-          .str(longGiftMessage),
+          .str(longGiftMessage)
+          .u8(1),
       );
       const r238Gift = new PacketReader((await cS.waitForOpcode(S2C_OP.SHOP_PRESENT_RESULT)).payload, 3);
       expect(r238Gift.u16()).toBe(S2C_OP.SHOP_PRESENT_RESULT);
@@ -14264,7 +14266,7 @@ describe("End-to-End Multi-Client BnB TW v22 Server", () => {
       expect(cG2.drainQueue().some((frame) => frame.opcode === S2C_OP.LOBBY_ROOM_DELTA)).toBe(false);
 
       // Quick join, follow, and invite must not treat another configured entry as the same channel.
-      cG2.send(PacketWriter.base(C2S_OP.QUICK_JOIN_ROOM, 2).u8(0));
+      cG2.send(PacketWriter.base(C2S_OP.QUICK_JOIN_ROOM, 2).u8(0).u8(0));
       const r81CrossChannel = new PacketReader((await cG2.waitForOpcode(S2C_OP.QUICK_JOIN_RESULT)).payload, 3);
       expect([r81CrossChannel.u16(), r81CrossChannel.u8()]).toEqual([
         S2C_OP.QUICK_JOIN_RESULT,
