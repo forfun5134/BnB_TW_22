@@ -11,9 +11,11 @@
  *       sub 255 (unset) or a `0` return means the item is not drawn.
  *   - `CA.exe.c` `sub_593CA5` (L362258) skips top 6 and sub 255 when it builds the visible lists.
  *
- * Top tab names (`SubMyItem00..04`): 0 超值優惠, 1 道具欄 (項目), 2 角色, 3 情緒表情, 4 櫥窗佈置.
- * Sub tab names: top 1 -> `Item00..02` (超值優惠 / 功能 / 其它); top 2 -> `Character00..06`
- * (水球 / 頭部 / 服飾 / 整容 / 裝飾品 / 特殊效果 / 表情); top 4 -> `Set00..04`.
+ * Shop top tab labels as drawn (screenshots): 特殊 / 項目 / 販賣 / 角色 / 櫥窗佈置 for top 0..4 in that order.
+ * Verified on screen: top 1 = 項目 (kind 2 under 超值優惠), top 3 = 角色 (kind 14 under 水球). Top 2 (販賣) and
+ * top 0 (特殊) are not confirmed on screen. Sub tab names: top 1 -> `Item00..02` (超值優惠 / 功能 / 其它);
+ * top 3 -> `Character00..06` (水球 / 頭部 / 服飾 / 整容 / 裝飾品 / 特殊效果 / 表情); top 4 -> `Set00..04`.
+ * `SubMyItem00..04` in Fx.idd (超值優惠 / 道具欄 / 角色 / 情緒表情 / 櫥窗佈置) is NOT the shop tab bar; do not use it.
  *
  * `paramA` and `paramB` are the template values the server sends for the item (`toUserItemTemplate`). Every
  * placement below is a function of (kind, flags, paramA, paramB) and nothing else, so the server can predict what
