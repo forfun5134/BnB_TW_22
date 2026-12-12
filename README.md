@@ -1,6 +1,6 @@
 # 爆爆王 BnB TW v22 私人伺服器模擬器
 
-本專案以 **TypeScript + Bun + SQLite** 實作 **Crazy Arcade / 爆爆王（台版 v22）** 伺服器，依 `CA.exe` 反組譯資料重建客戶端通訊格式與遊戲流程；協定細節見 [技術規格書](docs/PROTOCOL_SPEC.md)。
+本專案以 **TypeScript + Bun + SQLite** 實作 **Crazy Arcade / 爆爆王（台版 v22）** 伺服器，依 `CA.exe` 反組譯資料重建客戶端通訊格式與遊戲流程；協定細節見 [技術規格書](server/docs/PROTOCOL_SPEC.md)。
 
 > **驗證範圍：**自動化測試使用專案內的 `SimClient`，固定 wire vectors 依反組譯公式推導；目前沒有真實 `CA.exe` 封包擷取或實機互通驗證。測試通過代表伺服器、協定模擬器與已推導規格彼此一致，不代表已認證可與官方客戶端互通。
 
@@ -23,7 +23,7 @@
 - **握手與動態金鑰**：涵蓋 Primary `Connect deg0`、GuildIcon／Shop `Base deg0` 問候封包、方向性 byte0、`byte_923D10` / `byte_924D10` 16×256 互逆 S-Box、rolling key（初值 `40`、步進 `3`）、`0x63CAACE3` 串流加密、明文 CRC，以及 C2S `deg 2` / S2C `deg 3` 訊框。
 - **編碼與壓縮資料格式**：支援 Big5 / CP950 中文編碼、OLE `VariantTime`（`f64 LE`）時間戳記、`CCRC8` / `CCRC32` / `Adler32`，以及 `ssi1` + `0x18` `COSmartStream` zlib 壓縮封包。
 - **遊戲資源同步**：即時同步 `stringtable.ini`、解密 `Fx.idx` / `Fx.idd`（`sub_673110` / `sub_6731A0`，涵蓋 319 張地圖，如 `mapId=302` → `"Village10"`，並支援 `CItemMan` LCG 掉寶索引模擬）、以及動態重建 19 欄位的 `fxstock.ini` 商城目錄。
-- **UDP 連線與中繼轉發**：支援登入階段 NAT 探測（`00 05 -> 00 02`）、階級檢測探測（客戶端線上為 `00 05`，伺服器回 `00 02`，與客戶端接受的回覆一致；`05 00` 回聲無已知消費端，見 `docs/PROJECT_AUDIT.md` UDP C.21）、進場同步（`sub_4ED400` 自動回應 `[0x04]` 並觸發 `S2C 135/136/137`），以及 P2P 與伺服器中繼（`[0x00/0x01]` 支援 2P 副角格位綁定／轉發且防自回音，及 `[senderSn, destSn, ...]`）。
+- **UDP 連線與中繼轉發**：支援登入階段 NAT 探測（`00 05 -> 00 02`）、階級檢測探測（客戶端線上為 `00 05`，伺服器回 `00 02`，與客戶端接受的回覆一致；`05 00` 回聲無已知消費端，見 `server/docs/PROJECT_AUDIT.md` UDP C.21）、進場同步（`sub_4ED400` 自動回應 `[0x04]` 並觸發 `S2C 135/136/137`），以及 P2P 與伺服器中繼（`[0x00/0x01]` 支援 2P 副角格位綁定／轉發且防自回音，及 `[senderSn, destSn, ...]`）。
 
 ### 2. 帳號認證、頻道、單機雙人（2P）與特殊對戰模式
 - **完整登入流程**：支援帳號登入（`C2S 2` 含單帳號 2P 與雙獨立帳號 2P 認證；`C2S 11` 的 `GI=` 封包格式已辨識，但本專案沒有已驗證的可信簽發者／驗票流程，預設 fail-closed，不把 token 當密碼或用於自動註冊）、自動註冊與客戶端內註冊（`C2S 3/34 -> S2C 5`、`C2S 4/35/36 -> S2C 6`）、重複登入踢除（`S2C 4(3) -> C2S 10`，涵蓋 2P 副帳號）、已登記 SSN 核對（`C2S 47 -> S2C 62`；姓名欄僅要求非空，資料模型無可信已驗證法定姓名，故不宣稱完整姓名驗證）、變更密碼（`C2S 29 -> S2C 34`）、頻道人數刷新（`C2S 15 -> S2C 12`）與頻道切換（`C2S 5 -> S2C 7`）。C2S opcode registry 列出 181 個值；其中 `181/181` 路由測試只送 opcode-only payload，確認每個已知 opcode 都進入一條分派辨識路徑；這些測試的封包 body 是刻意不完整，Router 會關閉該連線而不把它視為有效功能。此測試不代表全部封包格式、回應、狀態轉移或功能均已實作，也不是 `CA.exe` 實機互通證據。缺少 2-byte opcode 或讀取超出完整 TCP frame 的 payload 會記錄截斷警告並關閉該 session；未知但完整的 opcode 仍回報未辨識，不會因本項檢查而關閉連線。
@@ -38,14 +38,14 @@
 - **一對一玩家交易**：支援交易邀請（`C2S 70 -> S2C 73`）與 `Stage 18` 交易確認/鎖定/完成（`C2S 94/95/100/101 -> S2C 126/127/128`）。
 - **商城與轉蛋**：單件購買/購物車結帳/送禮（`C2S 270/279/288/309`，跨連線送禮同步雙方頻道＋商店背包 `S2C 194` 並於頻道推播新紙條燈 `S2C 246`）、道具販賣/刪除/穿戴/自訂文字（`C2S 271/273/274/275/283`）、問號箱抽獎（`C2S 285 -> S2C 214`；台版功能預設停用，未明確配置已確認的 token ID 與正數獎勵前 fail-closed）、轉蛋與魔力籃（`C2S 307/312..315 -> S2C 255/257/258/259`）、序號兌換（`C2S 280/286/328`，含跨帳號/商店連線即時同步）與現金點數轉換。每角色背包上限為 400 列（本地政策，確保 S2C 194 不超過單一 TCP frame）；滿箱時購買、送禮、序號、交易與轉蛋會以通用錯誤拒絕且不扣款。
 - **每角色背包上限（本地政策）**：每角色最多 `400` 列道具（`MAX_INVENTORY_ITEMS_PER_CHARACTER`），超過時購買、送禮、轉蛋、交易、序號與管理發放皆以通用錯誤拒絕（不扣款、不改背包）。這是為了讓 S2C 194 背包同步不超過封包上限而設的本地政策，並非官方數值；既有超量角色不會被刪除，啟動時會寫入警告。
-- **C2S 329 現金轉 Lucci 的證據界線**：客戶端封包僅含本地角色格位與輸入金額；目前本專案以 primary session 帳號扣 Cash、依格位給角色 Lucci，採 100:1。雙獨立帳號 2P 測試覆蓋這個現行伺服器行為，但付款者／比率尚非已證實的官方規則，詳見[協定規格](docs/PROTOCOL_SPEC.md)；未取得可信服務端依據前不任意變更。
+- **C2S 329 現金轉 Lucci 的證據界線**：客戶端封包僅含本地角色格位與輸入金額；目前本專案以 primary session 帳號扣 Cash、依格位給角色 Lucci，採 100:1。雙獨立帳號 2P 測試覆蓋這個現行伺服器行為，但付款者／比率尚非已證實的官方規則，詳見[協定規格](server/docs/PROTOCOL_SPEC.md)；未取得可信服務端依據前不任意變更。
 
 ---
 
 ## 專案架構與模組說明
 
 ```text
-src/
+server/src/
 ├── index.ts                      啟動 GameServer 與優雅關閉訊號處理
 ├── config.ts                     環境變數、連接埠與 IPv4 工具
 ├── db/                           SQLite schema 與交易安全的 GameStore
@@ -60,13 +60,13 @@ src/
     ├── setup.ts                  從範本建立 .env；保留既有設定
     └── gen_multisvr.ts            產生 multisvr.ssd
 
-tests/
+server/tests/
 ├── client_harness.ts             專案內的 SimClient 協定測試工具
 ├── protocol.test.ts              協定、編碼器與資料格式測試
 └── e2e.test.ts                   SimClient 驅動的多用戶端端對端測試
 ```
 
-完整檔案分布與文件索引見 [`docs/README.md`](docs/README.md)。根目錄保留既有 CA TW v22 客戶端與資源檔；伺服器及測試目前以專案根目錄作為相對路徑基準，搬移這些資源前需先統一改為可設定的資產路徑。反編譯參考已整理至 Git 追蹤的 `references/decompilation/CA.exe.c`；協定 call-site 核對使用此版本，詳見[文件索引與來源說明](docs/README.md)。
+完整檔案分布與文件索引見 [`server/docs/README.md`](server/docs/README.md)。根目錄保留既有 CA TW v22 客戶端與資源檔；伺服器及測試目前以專案根目錄作為相對路徑基準，搬移這些資源前需先統一改為可設定的資產路徑。反編譯參考已整理至 Git 追蹤的 `CA.exe.c`；協定 call-site 核對使用此版本，詳見[文件索引與來源說明](server/docs/README.md)。
 
 ---
 
@@ -118,7 +118,7 @@ bun run backup <dest.sqlite>  # 線上 SQLite 快照（VACUUM INTO + integrity_c
 
 Bun TCP 部分寫入由 session queue 保持 frame 順序並在 drain 後續送；單一連線未送資料最多 1 MiB，整個程序的應用層 queue 預設合計最多 64 MiB，超過任一上限會關閉觸發的慢速 peer。四個 TCP listener 共用 `BNB_MAX_TCP_SESSIONS` 預設 2,048 條活動連線上限，達上限時新 socket 會立即關閉；`BNB_IDLE_TIMEOUT_MS` 另負責清除閒置連線。這些都是可調整的本地資源政策，不是協定或官方服務限制。仍沒有每來源 IP 上限；作業系統 accept backlog、核心 socket buffer 也不包含在應用層 queue 預算內，須配合防火牆／反向代理／主機資源限制，並以目標部署做負載與慢速讀取測試。檢舉記錄目前沒有自動保留期限，需由營運者規劃資料庫備份與清理。一般玩家私訊與商城贈禮通知共用 `memos` 表及每收件角色 20 筆本地容量政策；兩種寫入都在 SQLite transaction 內檢查，滿箱時拒絕，送禮不扣款、不發物、不寫通知，且禮物通知會裁切至 200 CP950 bytes。此 20 封是本專案資源／相容政策，雖與 CA.exe 的 `ReceiverMsgBoxFull` 回應分支相符，仍沒有官方伺服器閾值證據。Memo 沒有 TTL，亦無帳號／角色刪除工作流；使用者可刪除自己的收件匣，但跨角色資料保留與備份同步清理需由營運者另訂政策。上述 rate limit 是記憶體內，程序重啟時重置。
 
-本專案也對本機資源檔設防護上限：SmartStream 解壓後最多 16 MiB、SSI1 整檔最多 17 MiB、`Fx.idx` 最多 64 MiB／100,000 entries，單一 `Fx.idd` entry 最多 32 MiB；Map BMD 維度最多 256x256、spawn point 最多 256、override/fixed-drop 各最多 512 筆，解析後地圖快取以 512 筆 LRU 限制。超限資源會拒絕或停用相關 metadata，而不會宣稱符合官方格式 maxima；缺少／無法解析 `Fx.idx` 時會記錄 warning，地圖路徑可能退回內嵌 TW map 名稱或 `Village10`；缺少／無法解析 `Fx.idd` 或必要 metadata 時會停用掉落／地圖 metadata 模擬，spawn count 退回 8、match item table 為空。正式部署應提供與客戶端一致的素材。實際 TW v22 本機素材與目前 guard 已交叉檢查，詳見 [協定規格](docs/PROTOCOL_SPEC.md) 與 [專案稽核](docs/PROJECT_AUDIT.md)。
+本專案也對本機資源檔設防護上限：SmartStream 解壓後最多 16 MiB、SSI1 整檔最多 17 MiB、`Fx.idx` 最多 64 MiB／100,000 entries，單一 `Fx.idd` entry 最多 32 MiB；Map BMD 維度最多 256x256、spawn point 最多 256、override/fixed-drop 各最多 512 筆，解析後地圖快取以 512 筆 LRU 限制。超限資源會拒絕或停用相關 metadata，而不會宣稱符合官方格式 maxima；缺少／無法解析 `Fx.idx` 時會記錄 warning，地圖路徑可能退回內嵌 TW map 名稱或 `Village10`；缺少／無法解析 `Fx.idd` 或必要 metadata 時會停用掉落／地圖 metadata 模擬，spawn count 退回 8、match item table 為空。正式部署應提供與客戶端一致的素材。實際 TW v22 本機素材與目前 guard 已交叉檢查，詳見 [協定規格](server/docs/PROTOCOL_SPEC.md) 與 [專案稽核](server/docs/PROJECT_AUDIT.md)。
 
 ---
 
@@ -126,7 +126,7 @@ Bun TCP 部分寫入由 session queue 保持 frame 順序並在 drain 後續送�
 
 Bun 會自動載入專案根目錄的 `.env`。初次設定可執行 `bun run setup`，它會從 `.env.example` 建立 `.env`，但絕不覆寫既有設定；`.env` 已加入 Git 忽略清單，不會被提交。依賴版本由 `bun.lock` 固定，請使用 `bun install --frozen-lockfile` 安裝。
 
-下表列的是程式內建預設值（沒有相應環境變數時）。空白值（`BNB_X=`，例如從 env 範本複製後未填寫）與未設定相同，`tests/env-defaults.test.ts` 對全部變數驗證此點，並驗證表中的字面預設值與未設定時的行為完全一致；`bun run setup` 建立的本機 `.env` 會另外覆寫 `BNB_BIND_HOST`、`BNB_PUBLIC_IP` 與 `BNB_EMIT_MULTISVR`。若略過 setup，內建 `BNB_BIND_HOST=0.0.0.0` 搭配少於 32 個合法 Bearer-token 字元的管理 Token 會觸發安全檢查並拒絕啟動；請改用 loopback bind，或設定隨機產生的強 `BNB_ADMIN_TOKEN`。
+下表列的是程式內建預設值（沒有相應環境變數時）。空白值（`BNB_X=`，例如從 env 範本複製後未填寫）與未設定相同，`server/tests/env-defaults.test.ts` 對全部變數驗證此點，並驗證表中的字面預設值與未設定時的行為完全一致；`bun run setup` 建立的本機 `.env` 會另外覆寫 `BNB_BIND_HOST`、`BNB_PUBLIC_IP` 與 `BNB_EMIT_MULTISVR`。若略過 setup，內建 `BNB_BIND_HOST=0.0.0.0` 搭配少於 32 個合法 Bearer-token 字元的管理 Token 會觸發安全檢查並拒絕啟動；請改用 loopback bind，或設定隨機產生的強 `BNB_ADMIN_TOKEN`。
 
 | 環境變數 | 程式內建預設值 | 說明 |
 | :--- | :--- | :--- |
@@ -246,7 +246,7 @@ Bun 會自動載入專案根目錄的 `.env`。初次設定可執行 `bun run se
 | `BNB_KART_MIN_PROGRESS_INTERVAL_MS` | `1000` | Kart 客戶端進度更新最小間隔（毫秒），必須為 `1..2147483647`；`0` 會停用節流且不接受 |
 | `BNB_STAGE_CLEAR_RESPAWN_DELAY_MS` | `3000` | StageClear 復活冷卻時間（毫秒），有效範圍 `0..2147483647` |
 | `BNB_SURVIVAL_RESPAWN_DELAY_MS` | `1000` | Survival 復活冷卻時間（毫秒），有效範圍 `0..2147483647` |
-| `BNB_SURVIVAL_DEFAULT_LIVES` | `3` | Survival 每位玩家初始命數，有效範圍 `1..99`。預設 3 為伺服器端政策，客戶端來源未驗證（見 `docs/OPEN_ITEMS.md`） |
+| `BNB_SURVIVAL_DEFAULT_LIVES` | `3` | Survival 每位玩家初始命數，有效範圍 `1..99`。預設 3 為伺服器端政策，客戶端來源未驗證（見 `server/docs/OPEN_ITEMS.md`） |
 | `BNB_GROUP_NAME` | `TW-BnB-v22` | `multisvr.ssd` 伺服器群組名稱 |
 | `BNB_CHANNEL_NAME` | `自由頻道 1` | 選服畫面顯示的頻道名稱（`S2C 10`）；必須可往返 CP950 編碼，且編碼後不超過 31 bytes |
 | `BNB_CHANNEL_TYPE` | `10` | 未設定 `BNB_CHANNELS` 時使用的預設頻道類型（`CHANNEL_TYPE.LADDER_SOLO`）；有效範圍 `0..255`（u8） |
@@ -267,7 +267,7 @@ BNB_CHANNELS='[{"name":"自由頻道","chType":18,"maxUsers":500,"tabIndex":0},{
 
 `3838` 是反編譯確認的 `CA.exe` 內建登入預設；`27020`、`27025`、`27026` 與 `8080` 是本伺服器的部署預設，並非協定固定埠。`CA.exe` 依登入 / 遊戲 TCP 埠加一使用 UDP 探測／中繼；若手動覆寫 UDP 埠，請確保客戶端送往的 `TCP + 1` 目的埠可經由網路轉送到該 listener。由於客戶端必須使用 `TCP + 1`，登入與遊戲 TCP 埠不可設為 `65535`，即使另有指定 UDP 埠也一樣。TCP 埠設為 `0` 時，伺服器先讓作業系統分配 TCP ephemeral port，再將對應 UDP listener 綁在該實際 TCP 埠 `+1`（若加一超出 `1..65535` 或 UDP 綁定失敗，啟動會回滾並關閉已建立 listener）。`BNB_UDP_*_PORT=0` 亦採用同一個 TCP+1 推導，不是另一個隨機 UDP 埠。正式部署應使用固定 TCP/UDP 埠；即使採 TCP ephemeral，仍須把實際埠對外公布並設定防火牆／NAT。指定非零 UDP override 時，仍須確保客戶端的 `TCP + 1` 封包會被轉送到該 listener。
 
-UDP 的 ICMP 拒絕（目的埠已關閉）以 socket 錯誤回報，伺服器會把錯誤計入 `socketErrors`，並在 `send` 遇到 `ECONNREFUSED`／`ECONNRESET` 時立即重試一次；仍失敗者計入 `sendFailures`，不會中斷同房其他對端的中繼。最後一次錯誤的 scope 與代碼記錄於 `lastErrorScope`／`lastErrorCode`（不含位址或 payload），皆可由 `/api/udp`（另有 `legacyRelayFrames` 與 `relayRejectedFrames`，定義見 `docs/PROTOCOL_SPEC.md` §3.8） 檢視。UDP 的來源及全域 packet/byte/frame 限制涵蓋 NAT probe、keepalive、hole-punch、match-entry 與 relay 等 MTUDP 控制及遊戲 datagram；來源必須可正規化為 IPv4，且 datagram 不得超過 frame 上限對應的封包大小。符合這兩項前置條件的 datagram 仍會先消耗 packet/byte token；framing 與 CRC 依 CA.exe 的前綴語意處理：長度位元組為 `0` 的子訊框視為空操作並跳過該 byte（CA.exe 行為，不計入子訊框上限）；截斷或 CRC 錯誤的子訊框即停止，之前已驗證的子訊框照常處理，全部無效者才整包拒絕。無效來源與超大 datagram 會直接拒絕。各限制的 `0` 代表停用該單項限制，relay rate 與 burst 必須同為 `0` 才會停用 relay。`BNB_UDP_MAX_FRAMES_PER_DATAGRAM` 和速率數值是伺服器操作政策，不是 MTUDP 協定常數。UDP endpoint 閒置租約預設五分鐘；Session 進入已初始化對局後（包含初始化後才晚到綁定的 endpoint），綁定會固定到該對局結束、Session 離房或斷線，避免對局中清除 endpoint 或重送完整初始化封包。`S2C 135` 在 CA.exe 端進入完整對局初始化，不會因 late UDP bind 或 endpoint 閒置而重送；對局結束會清除所有參與 Session 的 UDP 綁定，下一局重新建立。
+UDP 的 ICMP 拒絕（目的埠已關閉）以 socket 錯誤回報，伺服器會把錯誤計入 `socketErrors`，並在 `send` 遇到 `ECONNREFUSED`／`ECONNRESET` 時立即重試一次；仍失敗者計入 `sendFailures`，不會中斷同房其他對端的中繼。最後一次錯誤的 scope 與代碼記錄於 `lastErrorScope`／`lastErrorCode`（不含位址或 payload），皆可由 `/api/udp`（另有 `legacyRelayFrames` 與 `relayRejectedFrames`，定義見 `server/docs/PROTOCOL_SPEC.md` §3.8） 檢視。UDP 的來源及全域 packet/byte/frame 限制涵蓋 NAT probe、keepalive、hole-punch、match-entry 與 relay 等 MTUDP 控制及遊戲 datagram；來源必須可正規化為 IPv4，且 datagram 不得超過 frame 上限對應的封包大小。符合這兩項前置條件的 datagram 仍會先消耗 packet/byte token；framing 與 CRC 依 CA.exe 的前綴語意處理：長度位元組為 `0` 的子訊框視為空操作並跳過該 byte（CA.exe 行為，不計入子訊框上限）；截斷或 CRC 錯誤的子訊框即停止，之前已驗證的子訊框照常處理，全部無效者才整包拒絕。無效來源與超大 datagram 會直接拒絕。各限制的 `0` 代表停用該單項限制，relay rate 與 burst 必須同為 `0` 才會停用 relay。`BNB_UDP_MAX_FRAMES_PER_DATAGRAM` 和速率數值是伺服器操作政策，不是 MTUDP 協定常數。UDP endpoint 閒置租約預設五分鐘；Session 進入已初始化對局後（包含初始化後才晚到綁定的 endpoint），綁定會固定到該對局結束、Session 離房或斷線，避免對局中清除 endpoint 或重送完整初始化封包。`S2C 135` 在 CA.exe 端進入完整對局初始化，不會因 late UDP bind 或 endpoint 閒置而重送；對局結束會清除所有參與 Session 的 UDP 綁定，下一局重新建立。
 
 伺服器會在開始 bind 前拒絕本伺服器設定內同一傳輸層的重複非零埠；TCP 與 UDP 使用相同數字不構成此類衝突。這項檢查不會預先探測其他程序是否已占用埠，外部占用仍會在實際 bind 時由作業系統回報。
 
@@ -324,6 +324,6 @@ UDP 的 ICMP 拒絕（目的埠已關閉）以 socket 錯誤回報，伺服器�
 
 ## 相關技術文件
 
-- [`docs/README.md`](docs/README.md) — 文件索引、驗證界線與目錄用途說明。
-- [`docs/PROJECT_AUDIT.md`](docs/PROJECT_AUDIT.md) — 本地可確認的修正、硬編碼政策、刻意停用路徑及仍需外部證據的未知事項。
-- [`docs/PROTOCOL_SPEC.md`](docs/PROTOCOL_SPEC.md) — `CA.exe`（台版 v22）反編譯網路協定技術參考，含多 Socket 拓撲、封包加解密演算法、S-Box、Stage 狀態機與 S2C/C2S 封包目錄。
+- [`server/docs/README.md`](server/docs/README.md) — 文件索引、驗證界線與目錄用途說明。
+- [`server/docs/PROJECT_AUDIT.md`](server/docs/PROJECT_AUDIT.md) — 本地可確認的修正、硬編碼政策、刻意停用路徑及仍需外部證據的未知事項。
+- [`server/docs/PROTOCOL_SPEC.md`](server/docs/PROTOCOL_SPEC.md) — `CA.exe`（台版 v22）反編譯網路協定技術參考，含多 Socket 拓撲、封包加解密演算法、S-Box、Stage 狀態機與 S2C/C2S 封包目錄。
